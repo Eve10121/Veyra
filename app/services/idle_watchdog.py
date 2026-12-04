@@ -133,7 +133,7 @@ def focus_window(titles: str | list[str], attempts: int = 6) -> bool:
 
     **标题按顺序试**：`window_titles()` 第一个是完整的「人设 · 本地对话」，泛的 "MineAgent"
     排在后面。顺序不能反 —— 2026-10-28 实测：DSH 的窗口标题是会话名
-    「你现在接手 MineAgent（桌面版叫「人格A」）…」，泛标题先匹配就会把它叫上来。
+    「你现在接手 MineAgent（桌面版叫「旧人设名」）…」，泛标题先匹配就会把它叫上来。
     """
     wanted = [titles] if isinstance(titles, str) else [item for item in titles if item]
     for _ in range(max(1, attempts)):
@@ -149,11 +149,11 @@ def focus_window(titles: str | list[str], attempts: int = 6) -> bool:
 def window_titles(settings: Settings) -> list[str]:
     """找窗口用的标题候选：页面加载后 JS 会把 title 固定写成「Veyra · 本地对话」。
 
-    2026-11-03 改名：窗口标题不再含人设名（「人格A · 本地对话」→「Veyra · 本地对话」），
+    2026-11-03 改名：窗口标题不再含人设名，统一写成「Veyra · 本地对话」，
     所以这里也不能再用 `bot_name(settings)` 拼——两边对不上就找不到自己的窗口了。
 
     注意：这里**绝不能用光秃秃的机器人名字**。匹配是子串匹配，
-    一个标题为「人格A · 表情橱窗 …」的普通 Chrome 标签页就会被当成我们的窗口，
+    一个标题为「某角色名 · 表情橱窗 …」的普通 Chrome 标签页就会被当成我们的窗口，
     于是重复双击时只会把那个标签页叫到前面，然后自己退出——看起来就是「打不开」。
     """
     return ["Veyra · 本地对话"]

@@ -201,7 +201,7 @@ def _match_titles(
     `visible_only=False` 连隐藏的也算——托盘模式窗口收起来时，重复打开要能把它叫回来。
 
     认三条：**标题前缀 + 窗口类 + 进程**。2026-10-28 血案：DSH 的窗口类也是
-    `Chrome_WidgetWin_1`，标题是会话名「你现在接手 MineAgent（桌面版叫「人格A」）…」，
+    `Chrome_WidgetWin_1`，标题是会话名「你现在接手 MineAgent（桌面版叫「旧人设名」）…」，
     旧代码用子串匹配就把 DSH 认成了我们的窗口 —— 双击 Ctrl 把 DSH 叫到前面。
     """
     if not hasattr(ctypes, "windll"):

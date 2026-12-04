@@ -46,7 +46,7 @@ CHAT_MODE_PROMPT = """【现在是「对话」模式】
 def bot_name(settings: Settings) -> str:
     """人设里的名字，给窗口/顶栏当默认值。
 
-    老格式是第一段写 `【角色名字】人格A`；markdown 那种档案写的是 `- 姓名：Veyra`，
+    老格式是第一段写 `【角色名字】<名字>`；markdown 那种档案写的是 `- 姓名：Veyra`，
     两种都认，都读不到就叫「她」。
     """
     text = settings.system_prompt or ""

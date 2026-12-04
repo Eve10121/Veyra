@@ -169,7 +169,7 @@ def format_results(results: list[dict]) -> str:
 # `agent\tools.py` 里的 search_memory 只认「本会话的归档文件」；
 # 但一个人格的记忆可能分散在：archive\<key>.json（归档批次）、
 # imported\<key>.json（导入的旧记忆副本，结构是 {"key","turns":[…] }）。
-# 这里给 app 侧用，**按 key 隔离**：`web:main` 绝不碰 `web:persona-a` 的文件。
+# 这里给 app 侧用，**按 key 隔离**：`web:main` 绝不碰 `web:<人格名>` 的文件。
 
 
 def imported_path(imported_dir: str | Path, key: str) -> Path:
