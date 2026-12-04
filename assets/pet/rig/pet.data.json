@@ -1,0 +1,860 @@
+{
+  "schema": 1,
+  "generated": "2026-11-23T18:43:49+08:00",
+  "canvas": [
+    1536,
+    1536
+  ],
+  "base": [
+    {
+      "name": "shadow",
+      "slot": "shadow",
+      "ord": 0,
+      "file": "rig/parts/00_shadow.png",
+      "x": 341,
+      "y": 1255,
+      "w": 821,
+      "h": 264
+    },
+    {
+      "name": "back_hair",
+      "slot": "back_hair",
+      "ord": 1,
+      "file": "rig/parts/01_back_hair.png",
+      "x": 365,
+      "y": 159,
+      "w": 767,
+      "h": 806
+    },
+    {
+      "name": "leg-r",
+      "slot": "leg-r",
+      "ord": 2,
+      "file": "rig/parts/02_leg-r.png",
+      "x": 531,
+      "y": 1032,
+      "w": 217,
+      "h": 394
+    },
+    {
+      "name": "leg-l",
+      "slot": "leg-l",
+      "ord": 3,
+      "file": "rig/parts/03_leg-l.png",
+      "x": 684,
+      "y": 1030,
+      "w": 206,
+      "h": 412
+    },
+    {
+      "name": "handwear-r",
+      "slot": "handwear-r",
+      "ord": 4,
+      "file": "rig/parts/04_handwear-r.png",
+      "x": 438,
+      "y": 729,
+      "w": 235,
+      "h": 306
+    },
+    {
+      "name": "ears",
+      "slot": "ears",
+      "ord": 5,
+      "file": "rig/parts/05_ears.png",
+      "x": 929,
+      "y": 504,
+      "w": 52,
+      "h": 105
+    },
+    {
+      "name": "topwear",
+      "slot": "topwear",
+      "ord": 6,
+      "file": "rig/parts/06_topwear.png",
+      "x": 474,
+      "y": 686,
+      "w": 556,
+      "h": 537
+    },
+    {
+      "name": "neck",
+      "slot": "neck",
+      "ord": 7,
+      "file": "rig/parts/07_neck.png",
+      "x": 699,
+      "y": 646,
+      "w": 70,
+      "h": 69
+    },
+    {
+      "name": "face",
+      "slot": "face",
+      "ord": 8,
+      "file": "rig/parts/08_face.png",
+      "x": 515,
+      "y": 384,
+      "w": 379,
+      "h": 303
+    },
+    {
+      "name": "mouth",
+      "slot": "mouth",
+      "ord": 9,
+      "file": "rig/parts/09_mouth.png",
+      "x": 664,
+      "y": 634,
+      "w": 49,
+      "h": 20
+    },
+    {
+      "name": "eyebrow-r",
+      "slot": "eyebrow-r",
+      "ord": 10,
+      "file": "rig/parts/10_eyebrow-r.png",
+      "x": 516,
+      "y": 454,
+      "w": 98,
+      "h": 28
+    },
+    {
+      "name": "eyewhite-r",
+      "slot": "eyewhite-r",
+      "ord": 11,
+      "file": "rig/parts/11_eyewhite-r.png",
+      "x": 539,
+      "y": 514,
+      "w": 94,
+      "h": 95
+    },
+    {
+      "name": "eyewhite-l",
+      "slot": "eyewhite-l",
+      "ord": 12,
+      "file": "rig/parts/12_eyewhite-l.png",
+      "x": 740,
+      "y": 497,
+      "w": 117,
+      "h": 98
+    },
+    {
+      "name": "irides-r",
+      "slot": "irides-r",
+      "ord": 13,
+      "file": "rig/parts/13_irides-r.png",
+      "x": 567,
+      "y": 521,
+      "w": 63,
+      "h": 88
+    },
+    {
+      "name": "eyebrow-l",
+      "slot": "eyebrow-l",
+      "ord": 14,
+      "file": "rig/parts/14_eyebrow-l.png",
+      "x": 720,
+      "y": 435,
+      "w": 119,
+      "h": 20
+    },
+    {
+      "name": "irides-l",
+      "slot": "irides-l",
+      "ord": 15,
+      "file": "rig/parts/15_irides-l.png",
+      "x": 757,
+      "y": 505,
+      "w": 84,
+      "h": 91
+    },
+    {
+      "name": "eyelash-r",
+      "slot": "eyelash-r",
+      "ord": 16,
+      "file": "rig/parts/16_eyelash-r.png",
+      "x": 515,
+      "y": 503,
+      "w": 111,
+      "h": 79
+    },
+    {
+      "name": "eyelash-l",
+      "slot": "eyelash-l",
+      "ord": 17,
+      "file": "rig/parts/17_eyelash-l.png",
+      "x": 734,
+      "y": 483,
+      "w": 157,
+      "h": 83
+    },
+    {
+      "name": "handwear-l",
+      "slot": "handwear-l",
+      "ord": 18,
+      "file": "rig/parts/18_handwear-l.png",
+      "x": 794,
+      "y": 729,
+      "w": 178,
+      "h": 345
+    },
+    {
+      "name": "fronthair",
+      "slot": "fronthair",
+      "ord": 19,
+      "file": "rig/parts/19_fronthair.png",
+      "x": 340,
+      "y": 151,
+      "w": 784,
+      "h": 594
+    },
+    {
+      "name": "hat",
+      "slot": "hat",
+      "ord": 20,
+      "file": "rig/parts/20_hat.png",
+      "x": 455,
+      "y": 21,
+      "w": 722,
+      "h": 624
+    }
+  ],
+  "exprs": [
+    {
+      "id": "兴奋",
+      "deltas": [
+        {
+          "name": "face",
+          "file": "rig_excited/parts/00_face.png",
+          "x": 504,
+          "y": 300,
+          "w": 413,
+          "h": 387,
+          "replaces": "face",
+          "overlays": ""
+        },
+        {
+          "name": "mouth",
+          "file": "rig_excited/parts/01_mouth.png",
+          "x": 669,
+          "y": 622,
+          "w": 56,
+          "h": 43,
+          "replaces": "mouth",
+          "overlays": ""
+        },
+        {
+          "name": "irides-r",
+          "file": "rig_excited/parts/02_irides-r.png",
+          "x": 565,
+          "y": 512,
+          "w": 67,
+          "h": 93,
+          "replaces": "irides-r",
+          "overlays": ""
+        },
+        {
+          "name": "irides-l",
+          "file": "rig_excited/parts/03_irides-l.png",
+          "x": 767,
+          "y": 495,
+          "w": 89,
+          "h": 97,
+          "replaces": "irides-l",
+          "overlays": ""
+        },
+        {
+          "name": "heart_shape-l",
+          "file": "rig_excited/parts/04_heart_shape-l.png",
+          "x": 791,
+          "y": 520,
+          "w": 47,
+          "h": 48,
+          "replaces": "",
+          "overlays": "irides-l"
+        },
+        {
+          "name": "heart_shape-r",
+          "file": "rig_excited/parts/05_heart_shape-r.png",
+          "x": 581,
+          "y": 536,
+          "w": 40,
+          "h": 46,
+          "replaces": "",
+          "overlays": "irides-r"
+        }
+      ]
+    },
+    {
+      "id": "害羞",
+      "deltas": [
+        {
+          "name": "face",
+          "file": "rig_shy/parts/00_face.png",
+          "x": 516,
+          "y": 400,
+          "w": 373,
+          "h": 290,
+          "replaces": "face",
+          "overlays": ""
+        },
+        {
+          "name": "eyelash-r",
+          "file": "rig_shy/parts/06_eyelash-r.png",
+          "x": 515,
+          "y": 514,
+          "w": 109,
+          "h": 63,
+          "replaces": "eyelash-r",
+          "overlays": ""
+        },
+        {
+          "name": "eyelash-l",
+          "file": "rig_shy/parts/07_eyelash-l.png",
+          "x": 738,
+          "y": 490,
+          "w": 151,
+          "h": 66,
+          "replaces": "eyelash-l",
+          "overlays": ""
+        },
+        {
+          "name": "eyebrow-l",
+          "file": "rig_shy/parts/08_eyebrow-l.png",
+          "x": 731,
+          "y": 435,
+          "w": 126,
+          "h": 21,
+          "replaces": "eyebrow-l",
+          "overlays": ""
+        },
+        {
+          "name": "eyebrow-r",
+          "file": "rig_shy/parts/09_eyebrow-r.png",
+          "x": 515,
+          "y": 455,
+          "w": 90,
+          "h": 35,
+          "replaces": "eyebrow-r",
+          "overlays": ""
+        }
+      ]
+    },
+    {
+      "id": "开心",
+      "deltas": [
+        {
+          "name": "mouth-smile",
+          "file": "rig_happy/parts/00_mouth-smile.png",
+          "x": 667,
+          "y": 621,
+          "w": 53,
+          "h": 20,
+          "replaces": "mouth",
+          "overlays": ""
+        },
+        {
+          "name": "eyelash-r",
+          "file": "rig_happy/parts/01_eyelash-r.png",
+          "x": 542,
+          "y": 554,
+          "w": 97,
+          "h": 44,
+          "replaces": "eyelash-r",
+          "overlays": ""
+        },
+        {
+          "name": "eyelash-l",
+          "file": "rig_happy/parts/02_eyelash-l.png",
+          "x": 742,
+          "y": 529,
+          "w": 129,
+          "h": 45,
+          "replaces": "eyelash-l",
+          "overlays": ""
+        },
+        {
+          "name": "eyebrow-l",
+          "file": "rig_happy/parts/03_eyebrow-l.png",
+          "x": 731,
+          "y": 447,
+          "w": 108,
+          "h": 28,
+          "replaces": "eyebrow-l",
+          "overlays": ""
+        },
+        {
+          "name": "eyebrow-r",
+          "file": "rig_happy/parts/04_eyebrow-r.png",
+          "x": 535,
+          "y": 464,
+          "w": 77,
+          "h": 39,
+          "replaces": "eyebrow-r",
+          "overlays": ""
+        },
+        {
+          "name": "eyewhite-r",
+          "hide": true
+        },
+        {
+          "name": "eyewhite-l",
+          "hide": true
+        },
+        {
+          "name": "irides-r",
+          "hide": true
+        },
+        {
+          "name": "irides-l",
+          "hide": true
+        }
+      ]
+    },
+    {
+      "id": "生气",
+      "deltas": [
+        {
+          "name": "face",
+          "file": "rig_angry/parts/00_face.png",
+          "x": 504,
+          "y": 288,
+          "w": 415,
+          "h": 402,
+          "replaces": "face",
+          "overlays": ""
+        },
+        {
+          "name": "mouth-angry",
+          "file": "rig_angry/parts/01_mouth-angry.png",
+          "x": 663,
+          "y": 628,
+          "w": 45,
+          "h": 26,
+          "replaces": "mouth",
+          "overlays": ""
+        },
+        {
+          "name": "eyewhite-r",
+          "file": "rig_angry/parts/02_eyewhite-r.png",
+          "x": 544,
+          "y": 525,
+          "w": 90,
+          "h": 81,
+          "replaces": "eyewhite-r",
+          "overlays": ""
+        },
+        {
+          "name": "eyewhite-l",
+          "file": "rig_angry/parts/03_eyewhite-l.png",
+          "x": 740,
+          "y": 506,
+          "w": 118,
+          "h": 81,
+          "replaces": "eyewhite-l",
+          "overlays": ""
+        },
+        {
+          "name": "irides-r",
+          "file": "rig_angry/parts/04_irides-r.png",
+          "x": 569,
+          "y": 527,
+          "w": 63,
+          "h": 80,
+          "replaces": "irides-r",
+          "overlays": ""
+        },
+        {
+          "name": "eyelash-r",
+          "file": "rig_angry/parts/05_eyelash-r.png",
+          "x": 517,
+          "y": 510,
+          "w": 114,
+          "h": 71,
+          "replaces": "eyelash-r",
+          "overlays": ""
+        },
+        {
+          "name": "irides-l",
+          "file": "rig_angry/parts/06_irides-l.png",
+          "x": 756,
+          "y": 508,
+          "w": 85,
+          "h": 81,
+          "replaces": "irides-l",
+          "overlays": ""
+        },
+        {
+          "name": "eyebrow-r",
+          "file": "rig_angry/parts/07_eyebrow-r.png",
+          "x": 534,
+          "y": 460,
+          "w": 91,
+          "h": 46,
+          "replaces": "eyebrow-r",
+          "overlays": ""
+        },
+        {
+          "name": "eyelash-l",
+          "file": "rig_angry/parts/08_eyelash-l.png",
+          "x": 734,
+          "y": 488,
+          "w": 158,
+          "h": 71,
+          "replaces": "eyelash-l",
+          "overlays": ""
+        },
+        {
+          "name": "eyebrow-l",
+          "file": "rig_angry/parts/09_eyebrow-l.png",
+          "x": 719,
+          "y": 431,
+          "w": 103,
+          "h": 65,
+          "replaces": "eyebrow-l",
+          "overlays": ""
+        }
+      ]
+    },
+    {
+      "id": "张嘴",
+      "deltas": [
+        {
+          "name": "mouth-open",
+          "file": "rig_open/parts/00_mouth-open.png",
+          "x": 678,
+          "y": 626,
+          "w": 42,
+          "h": 38,
+          "replaces": "",
+          "overlays": "mouth"
+        }
+      ]
+    }
+  ],
+  "poses": [
+    {
+      "id": "sit",
+      "parts": [
+        {
+          "name": "shadow",
+          "slot": "shadow",
+          "ord": 0,
+          "file": "rig_sit/parts/00_shadow.png",
+          "x": 267,
+          "y": 1169,
+          "w": 1098,
+          "h": 353
+        },
+        {
+          "name": "back_hair",
+          "slot": "back_hair",
+          "ord": 1,
+          "file": "rig_sit/parts/01_back_hair.png",
+          "x": 362,
+          "y": 278,
+          "w": 857,
+          "h": 802
+        },
+        {
+          "name": "handwear-r",
+          "slot": "handwear-r",
+          "ord": 2,
+          "file": "rig_sit/parts/02_handwear-r.png",
+          "x": 458,
+          "y": 833,
+          "w": 276,
+          "h": 312
+        },
+        {
+          "name": "neck",
+          "slot": "neck",
+          "ord": 3,
+          "file": "rig_sit/parts/03_neck.png",
+          "x": 748,
+          "y": 755,
+          "w": 91,
+          "h": 78
+        },
+        {
+          "name": "topwear-",
+          "slot": "topwear-",
+          "ord": 4,
+          "file": "rig_sit/parts/04_topwear-.png",
+          "x": 341,
+          "y": 796,
+          "w": 992,
+          "h": 522
+        },
+        {
+          "name": "leg-r",
+          "slot": "leg-r",
+          "ord": 5,
+          "file": "rig_sit/parts/05_leg-r.png",
+          "x": 269,
+          "y": 1099,
+          "w": 508,
+          "h": 358
+        },
+        {
+          "name": "leg-l",
+          "slot": "leg-l",
+          "ord": 6,
+          "file": "rig_sit/parts/06_leg-l.png",
+          "x": 434,
+          "y": 1142,
+          "w": 405,
+          "h": 380
+        },
+        {
+          "name": "topwear-",
+          "slot": "topwear-",
+          "ord": 7,
+          "file": "rig_sit/parts/07_topwear-.png",
+          "x": 341,
+          "y": 796,
+          "w": 992,
+          "h": 522
+        },
+        {
+          "name": "ears-r",
+          "slot": "ears-r",
+          "ord": 8,
+          "file": "rig_sit/parts/08_ears-r.png",
+          "x": 570,
+          "y": 669,
+          "w": 45,
+          "h": 90
+        },
+        {
+          "name": "ears-l",
+          "slot": "ears-l",
+          "ord": 9,
+          "file": "rig_sit/parts/09_ears-l.png",
+          "x": 959,
+          "y": 625,
+          "w": 75,
+          "h": 109
+        },
+        {
+          "name": "face",
+          "slot": "face",
+          "ord": 10,
+          "file": "rig_sit/parts/10_face.png",
+          "x": 506,
+          "y": 431,
+          "w": 457,
+          "h": 393
+        },
+        {
+          "name": "nose",
+          "slot": "nose",
+          "ord": 11,
+          "file": "rig_sit/parts/11_nose.png",
+          "x": 693,
+          "y": 760,
+          "w": 6,
+          "h": 6
+        },
+        {
+          "name": "mouth",
+          "slot": "mouth",
+          "ord": 12,
+          "file": "rig_sit/parts/12_mouth.png",
+          "x": 707,
+          "y": 787,
+          "w": 36,
+          "h": 10
+        },
+        {
+          "name": "eyewhite-r",
+          "slot": "eyewhite-r",
+          "ord": 13,
+          "file": "rig_sit/parts/13_eyewhite-r.png",
+          "x": 553,
+          "y": 688,
+          "w": 105,
+          "h": 67
+        },
+        {
+          "name": "irides-r",
+          "slot": "irides-r",
+          "ord": 14,
+          "file": "rig_sit/parts/14_irides-r.png",
+          "x": 581,
+          "y": 693,
+          "w": 75,
+          "h": 59
+        },
+        {
+          "name": "eyewhite-l",
+          "slot": "eyewhite-l",
+          "ord": 15,
+          "file": "rig_sit/parts/15_eyewhite-l.png",
+          "x": 771,
+          "y": 659,
+          "w": 127,
+          "h": 72
+        },
+        {
+          "name": "irides-l",
+          "slot": "irides-l",
+          "ord": 16,
+          "file": "rig_sit/parts/16_irides-l.png",
+          "x": 791,
+          "y": 664,
+          "w": 88,
+          "h": 65
+        },
+        {
+          "name": "eyebrow-r",
+          "slot": "eyebrow-r",
+          "ord": 17,
+          "file": "rig_sit/parts/17_eyebrow-r.png",
+          "x": 533,
+          "y": 609,
+          "w": 87,
+          "h": 31
+        },
+        {
+          "name": "eyelash-r",
+          "slot": "eyelash-r",
+          "ord": 18,
+          "file": "rig_sit/parts/18_eyelash-r.png",
+          "x": 533,
+          "y": 678,
+          "w": 119,
+          "h": 57
+        },
+        {
+          "name": "eyebrow-l",
+          "slot": "eyebrow-l",
+          "ord": 19,
+          "file": "rig_sit/parts/19_eyebrow-l.png",
+          "x": 751,
+          "y": 592,
+          "w": 125,
+          "h": 17
+        },
+        {
+          "name": "eyelash-l",
+          "slot": "eyelash-l",
+          "ord": 20,
+          "file": "rig_sit/parts/20_eyelash-l.png",
+          "x": 761,
+          "y": 649,
+          "w": 168,
+          "h": 55
+        },
+        {
+          "name": "fronthair",
+          "slot": "fronthair",
+          "ord": 21,
+          "file": "rig_sit/parts/21_fronthair.png",
+          "x": 345,
+          "y": 260,
+          "w": 651,
+          "h": 619
+        },
+        {
+          "name": "handwear-l",
+          "slot": "handwear-l",
+          "ord": 22,
+          "file": "rig_sit/parts/22_handwear-l.png",
+          "x": 862,
+          "y": 817,
+          "w": 257,
+          "h": 490
+        },
+        {
+          "name": "headwear",
+          "slot": "headwear",
+          "ord": 23,
+          "file": "rig_sit/parts/23_headwear.png",
+          "x": 897,
+          "y": 384,
+          "w": 198,
+          "h": 181
+        },
+        {
+          "name": "hat",
+          "slot": "hat",
+          "ord": 24,
+          "file": "rig_sit/parts/24_hat.png",
+          "x": 455,
+          "y": 150,
+          "w": 722,
+          "h": 624
+        }
+      ],
+      "pivot": "sit"
+    }
+  ],
+  "talk": {
+    "part": {
+      "name": "mouth-open",
+      "file": "rig_talk/parts/00_mouth-open.png",
+      "x": 665,
+      "y": 632,
+      "w": 46,
+      "h": 18
+    },
+    "sx": 1.0,
+    "sy0": 0.15,
+    "sy1": 1.0,
+    "anchorY": 650.0
+  },
+  "pivots": {
+    "stand": {
+      "feet": [
+        737,
+        1405
+      ],
+      "hip": [
+        728,
+        1032
+      ],
+      "neck": [
+        734,
+        660
+      ],
+      "shoulderL": [
+        844,
+        742
+      ],
+      "shoulderR": [
+        644,
+        733
+      ]
+    },
+    "sit": {
+      "feet": [
+        816,
+        1470
+      ],
+      "hip": [
+        800,
+        1120
+      ],
+      "neck": [
+        793,
+        794
+      ]
+    }
+  },
+  "timing": {
+    "xfDefault": 0.16,
+    "xfExprToExpr": 0.2,
+    "xfPerExpr": {
+      "生气": 0.12,
+      "害羞": 0.26,
+      "开心": 0.16
+    },
+    "maskClose": 0.08,
+    "maskOpen": 0.09,
+    "maskCooldownMs": 450.0,
+    "poseSquash": 0.03,
+    "poseDur": 0.28,
+    "lashDrop": 68,
+    "talkRateMs": 90.0,
+    "shadowAlpha": 0.34
+  }
+}

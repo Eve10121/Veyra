@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>ASR:boot</title>
+<style>
+  body { background: #0a0d13; color: #e6edf7; font: 14px/1.7 Consolas, monospace; padding: 18px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head><body>
+<h3>语音识别自检</h3>
+<p>加载本地 whisper-base 并跑一段合成音频，只验证「引擎能起、推理能跑」，不指望出字。</p>
+<pre id="log">启动…</pre>
+<script>
+  // 这个页面不走 app.js，令牌要自己从 ?t= 写进 cookie，否则 /asr/ 的资源会 401
+  (function () {
+    const token = new URL(window.location.href).searchParams.get('t');
+    if (token) document.cookie = 'ma_token=' + encodeURIComponent(token) + '; Path=/; SameSite=Strict';
+  })();
+</script>
+<script src="/static/voice.js"></script>
+<script>
+  // 进度直接写进 document.title：这样即使页面里没有可视化，外面也能从窗口标题看到走到哪一步
+  const out = document.getElementById('log');
+  function say(line) { out.textContent += '\n' + line; }
+  function title(t) { document.title = ('ASR:' + t).slice(0, 90); }
+
+  (async () => {
+    try {
+      say('环境：crossOriginIsolated=' + self.crossOriginIsolated +
+          ' SAB=' + (typeof SharedArrayBuffer !== 'undefined') +
+          ' cores=' + (navigator.hardwareConcurrency || '?') +
+          ' model=' + (window.MineAgentVoice && window.MineAgentVoice.model));
+      title('loading-lib');
+      say('1) 加载 transformers.js');
+      const pipe = await window.MineAgentVoice.getPipeline((p) => {
+        if (p && p.file) title('load ' + String(p.file).split('/').pop());
+      });
+      say('2) 模型就绪');
+
+      // 1 秒 16kHz 单声道：一个很轻的 440Hz 正弦。只为跑通推理链路。
+      const sr = 16000;
+      const pcm = new Float32Array(sr);
+      for (let i = 0; i < pcm.length; i += 1) pcm[i] = 0.02 * Math.sin((2 * Math.PI * 440 * i) / sr);
+
+      title('inferring');
+      say('3) 推理中…');
+      const t0 = performance.now();
+      const result = await pipe(pcm, { language: 'chinese', task: 'transcribe' });
+      const ms = Math.round(performance.now() - t0);
+      const text = (result && result.text) || '';
+      say('4) 完成 ' + ms + 'ms，输出 ' + JSON.stringify(text));
+      title('ok ' + ms + 'ms len=' + text.length);
+
+      // ?mic=1：走产品自己的接口（voice.js 的 start/stop），顺便验权限与录音链路
+      if (location.search.indexOf('mic=1') >= 0) {
+        title('mic-start');
+        say('5) 用 voice.js 的 start() 录音 2.5s');
+        await window.MineAgentVoice.start();
+        await new Promise((r) => setTimeout(r, 2500));
+        title('mic-transcribing');
+        say('6) stop() 识别中…');
+        const t1 = performance.now();
+        const said = await window.MineAgentVoice.stop();
+        say('7) 识别耗时 ' + Math.round(performance.now() - t1) + 'ms，结果 ' + JSON.stringify(said));
+        title('mic-ok len=' + said.length);
+      }
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      say('失败：' + msg);
+      title('fail ' + msg.slice(0, 60));
+    }
+  })();
+</script>
+</body></html>

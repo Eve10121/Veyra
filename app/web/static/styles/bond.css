@@ -1,0 +1,648 @@
+/* ════════════════════════════════════════════════════════════════
+   25. 羁绊：聊天区右下角的小悬浮球 + 点开的事实档案浮窗（2026-11-29）
+   球贴着输入舱上沿（bottom 由 app.js 按 composer 真实高度写），点开后在球上方
+   展开浮窗（app.js 的 place() 把坐标夹进视口）；点外面 / Esc / 再点一次关闭。
+   浮窗关着时 opacity:0 + pointer-events:none，不挡任何点击，也不用全屏遮罩。
+   不改任何颜色令牌。
+   ════════════════════════════════════════════════════════════════ */
+.bond-ball {
+  position: fixed;
+  right: 18px;
+  bottom: 96px;            /* 兜底值，JS 会用输入舱真实高度覆盖 */
+  z-index: 115;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--accent);
+  box-shadow: var(--shadow-card);
+  cursor: grab;
+  touch-action: none;      /* 拖动时别让页面跟着滚（2026-11-30） */
+  user-select: none;
+  transition:
+    transform 160ms var(--ease-spring),
+    box-shadow 160ms var(--ease-smooth),
+    background 160ms var(--ease-smooth),
+    color 160ms var(--ease-smooth);
+}
+.bond-ball svg {
+  width: 20px;
+  height: 20px;
+}
+/* 悬浮球用她的头像（2026-11-30 用户提议）；没有头像时退回心形 SVG */
+.bond-ball-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+  /* 图片别抢 pointer 事件，也别让浏览器原生拖图（会把拖动弄断） */
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+/* 抓取范围放大到 60×60（视觉仍是 44）：手不好点准时更容易拖起来 */
+.bond-ball::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+.bond-ball.is-dragging {
+  transform: scale(1.06);
+  box-shadow: var(--shadow-float);
+  z-index: 130;
+}
+.bond-ball.is-moving {
+  transition:
+    left 220ms var(--ease-spring),
+    top 220ms var(--ease-spring),
+    transform 160ms var(--ease-spring),
+    box-shadow 160ms var(--ease-smooth),
+    background 160ms var(--ease-smooth),
+    color 160ms var(--ease-smooth);
+}
+/* 环形展开/收起期间让球盖在花瓣之上，花瓣视觉上从球背后长出并缩回球后 */
+.bond-ball.is-ring-host {
+  z-index: 121;
+}
+/* 拖动（2026-11-30）：缩在边上时露个小箭头；按下时手型变成抓取 */
+.bond-ball:active {
+  cursor: grabbing;
+}
+.bond-ball.is-tucked {
+  opacity: 0.95;
+}
+.bond-ball.is-tucked::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform: translateY(-50%);
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+}
+.bond-ball.tuck-left::after {
+  right: 5px;
+  border-left: 7px solid var(--muted);
+}
+.bond-ball.tuck-right::after {
+  left: 5px;
+  border-right: 7px solid var(--muted);
+}
+.bond-ball:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-float);
+}
+.bond-ball:active {
+  transform: scale(0.95);
+}
+.bond-ball:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent);
+  outline-offset: 2px;
+}
+.bond-ball.is-open {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+  box-shadow: var(--shadow-float);
+}
+/* 面板铺满 .app 时（设置/记忆…）把球藏起来，别浮在面板上 */
+.app:has(#panel:not([hidden])) .bond-ball {
+  display: none;
+}
+
+.bond-pop {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 120;
+  width: 336px;
+  max-width: min(336px, calc(100vw - 24px));
+  max-height: min(68vh, 560px);
+  display: flex;
+  flex-direction: column;
+  background:
+    linear-gradient(165deg,
+      color-mix(in srgb, var(--panel) 92%, var(--accent) 5%),
+      color-mix(in srgb, var(--panel) 84%, transparent));
+  /* 毛玻璃：下半截是半透明的，才看得见背后的模糊；不支持 backdrop-filter 的 WebView
+     会退化成半透明面板（依然比纯白生硬感好） */
+  backdrop-filter: blur(14px) saturate(1.08);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+  border: 0;
+  border-radius: 18px;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--line) 55%, transparent),
+    0 12px 32px rgba(8, 12, 24, 0.10),
+    0 2px 8px rgba(8, 12, 24, 0.05);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(8px) scale(0.98);
+  transform-origin: right bottom;
+  transition:
+    opacity 140ms var(--ease-smooth),
+    transform 200ms var(--ease-spring),
+    visibility 0s linear 200ms;
+}
+.bond-pop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition:
+    opacity 140ms var(--ease-smooth),
+    transform 200ms var(--ease-spring),
+    visibility 0s;
+}
+/* 浮窗自己拿焦点（tabindex=-1）只是为了给读屏一个落点，不画焦点环 */
+.bond-pop:focus {
+  outline: none;
+}
+
+.bond-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 20px 10px;
+}
+.bond-title-wrap {
+  min-width: 0;
+}
+.bond-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  line-height: 1.25;
+}
+.bond-sub {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--muted) 72%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bond-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 0;
+  background: color-mix(in srgb, var(--panel-2) 78%, transparent);
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition:
+    background 180ms var(--ease-smooth),
+    color 180ms var(--ease-smooth),
+    transform 200ms cubic-bezier(0.3, 1.4, 0.6, 1);
+}
+.bond-close:hover {
+  background: color-mix(in srgb, var(--panel-2) 55%, var(--text) 12%);
+  color: var(--text);
+  transform: scale(0.95);
+}
+.bond-close:active {
+  transform: scale(0.9);
+}
+.bond-close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent);
+  outline-offset: 2px;
+}
+
+.bond-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 18px calc(22px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+/* 两段式花菜单（2026-11-30 用户提议）：
+   点球 → 四片花瓣只露「图标 + 分类 + 数量」；悬停/点击某片 → 它展开成整行显示条目。
+   为什么不是严格意义的「环状」：球在右下角，往右/往下摆花瓣会出屏；改成 2×2 的花瓣阵，
+   展开时那片横跨整行，读长句才不会挤成竖排。 */
+.bond-petals {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 10px;
+}
+.bond-petal {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--panel-2) 55%, var(--panel));
+  box-shadow:
+    0 1px 2px rgba(8, 12, 24, 0.03),
+    0 4px 12px rgba(8, 12, 24, 0.04);
+  overflow: hidden;
+  transition:
+    background 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
+    box-shadow 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+/* 只认「点开」：悬停展开会被下一行胶囊压住（2026-11-30 用户反馈），
+   所以 hover 只做高亮，展开交给点击 */
+.bond-petal.is-open {
+  grid-column: 1 / -1;
+  background: color-mix(in srgb, var(--panel) 92%, var(--accent) 4%);
+  box-shadow:
+    0 2px 4px rgba(8, 12, 24, 0.04),
+    0 10px 24px rgba(8, 12, 24, 0.09);
+}
+/* 绽开动效（2026-11-30）：从球的左下角、按顺时针顺序一片片长出来。
+   顺序由 JS 写在 --bloom 上：约定(0) → 关系(1) → 偏好(2) → 进行中(3)。 */
+@keyframes bond-bloom {
+  from {
+    opacity: 0;
+    transform: translate(-6px, 12px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+.bond-pop.open .bond-petal {
+  transform-origin: 0% 100%;
+  animation: bond-bloom 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--bloom, 0) * 70ms);
+}
+.bond-petal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 12px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bond-petal-icon {
+  flex: none;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.9;
+}
+.bond-petal-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--accent) 50%, var(--text));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bond-petal-count {
+  flex: none;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: color-mix(in srgb, var(--accent) 70%, var(--text));
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.bond-petal-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.bond-petal.is-open .bond-petal-body {
+  grid-template-rows: 1fr;
+}
+.bond-petal.is-empty .bond-petal-body {
+  display: none;
+}
+.bond-petal-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px;
+  transition: padding-bottom 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.bond-petal.is-open .bond-petal-inner {
+  padding-bottom: 10px;
+}
+/* 环形模式（2026-11-30）：空间够时以球为圆心铺四片；
+   面板本身变成一整层透明定位层，花瓣绝对定位，点空白处仍然能关掉。 */
+.bond-pop.is-ring {
+  left: 0 !important;
+  top: 0 !important;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none !important;   /* place() 之前写的 inline maxHeight 会把它压扁 */
+  overflow: visible;
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+  border-radius: 0;
+  transform: none;
+  transition: none;
+}
+.bond-pop.open.is-ring {
+  pointer-events: none;   /* 空白处的点击要能穿透，用来关闭 */
+}
+.bond-pop.is-ring .bond-head {
+  display: none;
+}
+.bond-pop.is-ring .bond-body {
+  padding: 0;
+  overflow: visible;
+}
+.bond-pop.is-ring .bond-petals {
+  display: block;
+}
+.bond-pop.is-ring .bond-petal {
+  position: absolute;
+  width: 176px;
+  /* 四片必须一模一样宽：子内容（计数徽章、长条目）无论怎么变都撑不开它 */
+  min-width: 176px;
+  max-width: 176px;
+  /* 环里不做绽开缩放：动画的 fill-mode 会锁住 transform，把定位和尺寸都带偏 */
+  animation: none;
+  margin: -22px 0 0 -88px;
+  pointer-events: auto;
+  transition:
+    background 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
+    box-shadow 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+@keyframes bond-ring-in {
+  from {
+    opacity: 0;
+    transform: translate(calc(var(--from-x, 0px) * 0.72), calc(var(--from-y, 0px) * 0.72)) scale(0.36);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+@keyframes bond-ring-out {
+  from {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(calc(var(--from-x, 0px) * 0.72), calc(var(--from-y, 0px) * 0.72)) scale(0.36);
+  }
+}
+/* 球滑向画面中央期间，花瓣先隐藏待命 */
+.bond-pop.is-ring.is-staging .bond-petal {
+  opacity: 0;
+  pointer-events: none;
+  animation: none;
+}
+/* 球到位后：从左下角(约定)顺时针绕球依次绽开 */
+.bond-pop.is-ring.is-bloomed .bond-petal {
+  animation: bond-ring-in 260ms cubic-bezier(0.22, 1.15, 0.36, 1) both;
+  animation-delay: calc(var(--bloom, 0) * 55ms);
+}
+/* 关闭时：从右上角(偏好)逆时针绕球依次收起，收完再让球归位 */
+.bond-pop.is-ring.is-closing .bond-petal {
+  pointer-events: none;
+  animation: bond-ring-out 200ms cubic-bezier(0.4, 0, 0.85, 0.4) both;
+  animation-delay: calc(var(--fold, 0) * 45ms);
+}
+.bond-pop.is-ring .bond-petal-head {
+  padding: 14px 16px 13px;
+  gap: 10px;
+}
+.bond-pop.is-ring .bond-petal-icon {
+  font-size: 17px;
+}
+.bond-pop.is-ring .bond-petal-name {
+  font-size: 16px;
+}
+.bond-pop.is-ring .bond-petal-count {
+  font-size: 12px;
+  min-width: 22px;
+  padding: 2px 8px;
+}
+.bond-pop.is-ring .bond-petal-body {
+  display: none;
+}
+/* 环里点选中的花瓣高亮，胶囊宽度始终固定 */
+.bond-pop.is-ring .bond-petal:hover,
+.bond-pop.is-ring .bond-petal.is-active {
+  background: color-mix(in srgb, var(--panel) 92%, var(--accent) 4%);
+  box-shadow:
+    0 2px 4px rgba(8, 12, 24, 0.04),
+    0 10px 24px rgba(8, 12, 24, 0.09);
+}
+
+/* 详情面板（2026-11-30）：环里点花瓣时另开的浮层，胶囊本身保持等宽 */
+.bond-detail {
+  position: fixed;
+  z-index: 122;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  max-height: min(56vh, 420px);
+  overflow-y: auto;
+  padding: 14px 16px 16px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--panel) 94%, var(--accent) 4%);
+  backdrop-filter: blur(14px) saturate(1.08);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--line) 55%, transparent),
+    0 12px 32px rgba(8, 12, 24, 0.10),
+    0 2px 8px rgba(8, 12, 24, 0.05);
+  opacity: 0;
+  transform: translate3d(var(--dx, 0px), var(--dy, -12px), 0) scale(0.92);
+  transform-origin: center top;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1.18, 0.36, 1);
+}
+.bond-detail[data-side="bottom"] {
+  --dx: 0px;
+  --dy: -12px;
+  transform-origin: center top;
+}
+.bond-detail[data-side="top"] {
+  --dx: 0px;
+  --dy: 12px;
+  transform-origin: center bottom;
+}
+.bond-detail[data-side="right"] {
+  --dx: -12px;
+  --dy: 0px;
+  transform-origin: left center;
+}
+.bond-detail[data-side="left"] {
+  --dx: 12px;
+  --dy: 0px;
+  transform-origin: right center;
+}
+.bond-detail.is-open {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+}
+.bond-detail.is-closing {
+  opacity: 0;
+  transform: translate3d(var(--dx, 0px), var(--dy, -12px), 0) scale(0.93);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease-in,
+    transform 180ms cubic-bezier(0.4, 0, 1, 1);
+}
+.bond-detail[hidden] {
+  display: none;
+}
+.bond-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.bond-detail-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--accent) 55%, var(--text));
+}
+.bond-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@keyframes bond-detail-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.bond-detail-body.is-swap {
+  animation: bond-detail-swap 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bond-detail,
+  .bond-detail.is-closing {
+    transition: none;
+  }
+  .bond-detail-body.is-swap {
+    animation: none;
+  }
+}
+.bond-card {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--panel-2) 55%, var(--panel));
+  border: 0;
+  border-radius: var(--r-md);
+  box-shadow:
+    0 1px 2px rgba(8, 12, 24, 0.03),
+    0 4px 12px rgba(8, 12, 24, 0.04);
+  transition:
+    transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
+    box-shadow 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
+    background 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.bond-card:hover {
+  transform: translateY(-2px);
+  background: color-mix(in srgb, var(--panel) 92%, var(--accent) 4%);
+  box-shadow:
+    0 2px 4px rgba(8, 12, 24, 0.04),
+    0 10px 24px rgba(8, 12, 24, 0.09);
+}
+.bond-card-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bond-badge {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.bond-badge.is-pinned {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.bond-badge.is-retired {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.bond-card.is-retired {
+  opacity: 0.65;
+  background: var(--panel-2);
+  box-shadow: none;
+}
+.bond-card.is-retired .bond-card-text {
+  color: var(--muted);
+}
+.bond-slot-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--muted) 68%, transparent);
+  padding: 6px 2px 8px;
+}
+.bond-slot-empty::before {
+  content: "☾";
+  font-size: 12px;
+  opacity: 0.7;
+}
+.bond-empty {
+  flex: none;
+  padding: 56px 16px;
+  text-align: center;
+  font-size: 13.5px;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+.bond-empty::before {
+  content: "☾";
+  display: block;
+  font-size: 26px;
+  margin-bottom: 10px;
+  opacity: 0.4;
+}
+

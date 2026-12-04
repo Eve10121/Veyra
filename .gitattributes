@@ -1,0 +1,3 @@
+# Windows 批处理必须是 CRLF，否则 cmd.exe 偶尔会把行首吞掉
+*.cmd text eol=crlf
+*.bat text eol=crlf

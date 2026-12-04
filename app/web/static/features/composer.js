@@ -1,0 +1,279 @@
+// 特性模块（由 app.js 经 window.VeyraFeatures 装配）：输入框自适应高度、图片/文档附件与发送/停止锁
+(() => {
+  window.VeyraFeatures = window.VeyraFeatures || {};
+  window.VeyraFeatures.composer = function (ctx) {
+    const {
+      input,
+      sendBtn,
+      attachBtn,
+      fileInput,
+      docInput,
+      attachSheet,
+      footer,
+      getBusy,
+      setBusyState,
+      addRow,
+      clearStreamRow,
+      showTyping,
+      refreshTurnActions,
+      touchLike,
+      setActiveTurnLog,
+    } = ctx;
+
+    const MAX_ATTACH = 4;
+    const DOC_SUFFIXES = [
+      '.doc', '.docx', '.docm', '.xlsx', '.xlsm', '.pdf',
+      '.txt', '.md', '.markdown', '.csv', '.log', '.json', '.yaml', '.yml',
+    ];
+    let pendingImages = [];
+    let pendingDocs = [];   // [{name, data(dataURL)}]
+    // 本页刚发出去的那句话：服务端会把同一条以 `user` 事件推回来（给别的窗口看），
+    // 本页已经画过了，靠它认出来别画第二遍。
+    let pendingLocalUser = '';
+
+    function setBusy(on) {
+      const next = Boolean(on);
+      setBusyState(next);
+      sendBtn.disabled = false;
+      sendBtn.classList.toggle('is-stop', next);
+      const label = next ? '停止' : '发送';
+      const title = next ? '停止生成' : '发送';
+      sendBtn.textContent = label;
+      sendBtn.title = title;
+      sendBtn.setAttribute('aria-label', title);
+    }
+
+    async function cancelTurn() {
+      if (!getBusy()) return;
+      sendBtn.disabled = true;
+      try {
+        await fetch('/api/cancel', { method: 'POST' });
+      } catch (_) {
+        setBusy(false);
+        clearStreamRow();
+        showTyping(false);
+      }
+    }
+
+    function renderAttachments() {
+      const box = document.getElementById('attachPreview');
+      if (!box) return;
+      box.innerHTML = '';
+      box.hidden = pendingImages.length === 0 && pendingDocs.length === 0;
+      pendingImages.forEach((src, index) => {
+        const item = document.createElement('div');
+        item.className = 'attach-item';
+        const img = document.createElement('img');
+        img.src = src;
+        img.alt = '';
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = '去掉这张';
+        del.onclick = () => {
+          pendingImages.splice(index, 1);
+          renderAttachments();
+        };
+        item.append(img, del);
+        box.appendChild(item);
+      });
+      pendingDocs.forEach((doc, index) => {
+        const item = document.createElement('div');
+        item.className = 'attach-doc';
+        const name = document.createElement('span');
+        name.className = 'attach-doc-name';
+        name.textContent = doc.name;
+        name.title = doc.name;
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = '去掉这个文件';
+        del.onclick = () => {
+          pendingDocs.splice(index, 1);
+          renderAttachments();
+        };
+        item.append(name, del);
+        box.appendChild(item);
+      });
+    }
+
+    function addImageFiles(files) {
+      const images = Array.from(files || []).filter((file) => file.type.startsWith('image/'));
+      if (!images.length) return;
+      const room = MAX_ATTACH - pendingImages.length - pendingDocs.length;
+      if (room <= 0) return;
+      images.slice(0, room).forEach((file) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') return;
+          pendingImages.push(reader.result);
+          renderAttachments();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function addDocFiles(files) {
+      const docs = Array.from(files || []).filter((file) => {
+        const lowered = String(file.name || '').toLowerCase();
+        return DOC_SUFFIXES.some((suffix) => lowered.endsWith(suffix));
+      });
+      if (!docs.length) {
+        addRow('bot', '这个格式还不支持。现在能读：Word（.doc / .docx）/ Excel（.xlsx）/ PDF，以及 txt / md / csv / json / yaml', { error: true });
+        return;
+      }
+      const room = MAX_ATTACH - pendingImages.length - pendingDocs.length;
+      if (room <= 0) return;
+      docs.slice(0, room).forEach((file) => {
+        if (file.size > 20 * 1024 * 1024) {
+          addRow('bot', `${file.name} 超过 20MB 了`, { error: true });
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') return;
+          pendingDocs.push({ name: file.name, data: reader.result });
+          renderAttachments();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function autosize() {
+      input.style.height = 'auto';
+      input.style.height = Math.min(160, input.scrollHeight) + 'px';
+    }
+
+    async function send() {
+      const text = input.value.trim();
+      const shots = pendingImages.slice();
+      const docs = pendingDocs.slice();
+      if ((!text && !shots.length && !docs.length) || getBusy()) return;
+      input.value = '';
+      autosize();
+      // 手机端：发完就收软键盘，否则她的回复一到就被键盘挡住（2026-11-21 用户反馈）
+      if (touchLike()) input.blur();
+      if (docs.length) {
+        // 带文档时不在本地画气泡：服务端会把「原话 + 📄 文件名（N 字）」推回来，
+        // 那边才知道抽出来多少字，本地猜不准就得画两遍。
+        pendingLocalUser = '';
+      } else {
+        addRow('user', text, { images: shots });
+        pendingLocalUser = text;
+      }
+      pendingImages = [];
+      pendingDocs = [];
+      setActiveTurnLog([]);
+      renderAttachments();
+      setBusy(true);
+      refreshTurnActions();
+      showTyping(true, '');
+      try {
+        const resp = await fetch('/api/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, images: shots, docs: docs.map((doc) => ({ name: doc.name, data: doc.data })) }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          setBusy(false);
+          showTyping(false);
+          addRow('bot', data.error || `请求失败（${resp.status}）`, { error: true });
+        }
+      } catch (err) {
+        setBusy(false);
+        showTyping(false);
+        addRow('bot', '连不上本地服务：' + err, { error: true });
+      }
+    }
+
+    // 附件面板（2026-11-28）：点回形针弹一层「照片 / 文档 / 取消」
+    if (attachBtn && attachSheet) {
+      attachBtn.addEventListener('click', () => {
+        attachSheet.hidden = false;
+        attachSheet.classList.add('open');
+      });
+      const closeSheet = () => {
+        attachSheet.classList.remove('open');
+        attachSheet.hidden = true;
+      };
+      attachSheet.addEventListener('click', (event) => {
+        if (event.target === attachSheet) closeSheet();
+      });
+      const cancel = document.getElementById('attachCancel');
+      if (cancel) cancel.addEventListener('click', closeSheet);
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !attachSheet.hidden) closeSheet();
+      });
+      attachSheet.querySelectorAll('.sheet-item').forEach((item) => {
+        item.addEventListener('click', () => {
+          const kind = item.dataset.pick;
+          closeSheet();
+          if (kind === 'image' && fileInput) fileInput.click();
+          if (kind === 'doc' && docInput) docInput.click();
+        });
+      });
+      if (fileInput) {
+        fileInput.addEventListener('change', () => {
+          addImageFiles(fileInput.files);
+          fileInput.value = '';
+        });
+      }
+      if (docInput) {
+        docInput.addEventListener('change', () => {
+          addDocFiles(docInput.files);
+          docInput.value = '';
+        });
+      }
+    }
+
+    input.addEventListener('paste', (event) => {
+      const files = Array.from((event.clipboardData && event.clipboardData.files) || []);
+      if (files.some((file) => file.type.startsWith('image/'))) {
+        event.preventDefault();
+        addImageFiles(files);
+      }
+    });
+    if (footer) {
+      ['dragenter', 'dragover'].forEach((name) => {
+        footer.addEventListener(name, (event) => {
+          event.preventDefault();
+          footer.classList.add('drop-target');
+        });
+      });
+      ['dragleave', 'drop'].forEach((name) => {
+        footer.addEventListener(name, (event) => {
+          event.preventDefault();
+          footer.classList.remove('drop-target');
+        });
+      });
+      footer.addEventListener('drop', (event) => {
+        if (event.dataTransfer) addImageFiles(event.dataTransfer.files);
+      });
+    }
+
+    input.addEventListener('input', autosize);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        send();
+      }
+    });
+    sendBtn.addEventListener('click', () => {
+      if (getBusy()) cancelTurn();
+      else send();
+    });
+
+    return {
+      setBusy,
+      cancelTurn,
+      renderAttachments,
+      addImageFiles,
+      addDocFiles,
+      autosize,
+      send,
+      getPendingLocalUser: () => pendingLocalUser,
+      setPendingLocalUser: (v) => { pendingLocalUser = v; },
+    };
+  };
+})();

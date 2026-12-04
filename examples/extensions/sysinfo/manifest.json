@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "description": "看这台电脑的状态：内存、磁盘、CPU 占用、开机多久",
+  "envPrompt": "你能看这台电脑的状态。master 说「电脑卡不卡」「磁盘还有多少」「开了多久」时调用 sys_status，用一句话说结论，再补关键数字。",
+  "tools": [
+    {
+      "name": "sys_status",
+      "description": "查看本机内存、磁盘、CPU 占用和开机时长。",
+      "parameters": {},
+      "handler": "sysinfo.py:sys_status"
+    }
+  ]
+}

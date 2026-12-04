@@ -1,0 +1,550 @@
+// 面板模块（由 app.js 经 window.VeyraPanels 装配）
+(() => {
+  window.VeyraPanels = window.VeyraPanels || {};
+  window.VeyraPanels.voice = function (ctx) {
+    const { panelEl, state, applyUi, saveUi, escapeHtml } = ctx;
+
+    // —— 语音输入：按住说话，本地 whisper 识别 ——
+    async function renderVoice() {
+      try {
+        const ui = await (await fetch('/api/ui')).json();
+        // 2026-11-28：面板打开时重新拉一次偏好，并且真正应用（原来只更新了 voicePrefs 变量，
+        // 麦克风按钮还是旧状态 —— 面板显示"已启用"，输入框却没有麦克风）。
+        applyUi(ui);
+        state.voicePrefs = Object.assign({}, state.voicePrefs, ui.values || {});
+      } catch (_) { /* 偏好读不到就用默认 */ }
+      const on = !!state.voicePrefs.voice_enabled;
+      const ready = !!window.MineAgentVoice;
+      const VC_TABS = [
+        ['input', '语音输入'],
+        ['tts', '语音朗读'],
+      ];
+      let vcTab = 'input';
+      try { vcTab = localStorage.getItem('veyra.voice.tab') || 'input'; } catch (_) { vcTab = 'input'; }
+      if (!VC_TABS.some(([key]) => key === vcTab)) vcTab = 'input';
+      const vcGroup = (key) => '<div class="hb-pane" data-vcgroup="' + key + '"' +
+        (key === vcTab ? '' : ' hidden') + '>';
+
+      panelEl.innerHTML =
+        '<h2>语音与朗读</h2>' +
+        '<div class="hb-tabs" role="tablist">' +
+          VC_TABS.map(([key, label]) =>
+            '<button type="button" class="hb-tab' + (key === vcTab ? ' active' : '') +
+            '" data-vctab="' + key + '" role="tab">' + label + '</button>').join('') +
+        '</div>' +
+        vcGroup('input') +
+          '<div class="form-card">' +
+            (ready
+              ? ''
+              : '<p class="muted" style="margin:0 0 14px">本地模型还没拉下来：跑一次 <code>tools\\asr-fetch.py</code> 再重启。</p>') +
+            '<div class="hb-section">' +
+              '<h3 class="hb-section-title">基础开关</h3>' +
+              '<div class="vc-switch-grid">' +
+                '<label class="vc-switch-row">' +
+                  '<span class="vc-switch-meta">' +
+                    '<span class="vc-switch-title">启用麦克风按钮</span>' +
+                    '<span class="vc-switch-desc">在输入框旁显示语音按钮</span>' +
+                  '</span>' +
+                  `<input type="checkbox" id="vcOn" ${on ? 'checked' : ''} />` +
+                '</label>' +
+                '<label class="vc-switch-row">' +
+                  '<span class="vc-switch-meta">' +
+                    '<span class="vc-switch-title">热键识别后直接发送</span>' +
+                    '<span class="vc-switch-desc">松开热键识别完自动发出</span>' +
+                  '</span>' +
+                  `<input type="checkbox" id="vcAutoSend" ${state.voicePrefs.voice_auto_send !== false ? 'checked' : ''} />` +
+                '</label>' +
+              '</div>' +
+            '</div>' +
+            '<div class="hb-section">' +
+              '<h3 class="hb-section-title">收音与热键</h3>' +
+              '<div class="form-grid">' +
+                '<label class="span-2">收音方式<select id="vcMode"><option value="hold">按住说话（松开识别）</option><option value="toggle">按一下开关</option></select></label>' +
+                '<label>全局打字热键<select id="vcTypeHotkey">' +
+                  '<option value="LeftCtrl*2">LeftCtrl*2（双击打开打字）</option>' +
+                  '<option value="Alt+Space">Alt+Space</option>' +
+                  '<option value="off">关闭</option>' +
+                '</select><span class="vc-field-hint">任意窗口快速呼出打字框</span></label>' +
+                '<label>全局说话热键<select id="vcTalkHotkey">' +
+                  '<option value="LeftAlt*2">LeftAlt*2（双击后按住）</option>' +
+                  '<option value="F8">F8（按住说）</option>' +
+                  '<option value="Ctrl+Space">Ctrl+Space（按住说）</option>' +
+                  '<option value="off">关闭</option>' +
+                '</select><span class="vc-field-hint">任意窗口按住语音对话</span></label>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="row hb-save">' +
+            '<span class="status" id="vcStatus"></span>' +
+            '<button type="button" class="primary" id="vcSave">保存语音设置</button>' +
+          '</div>' +
+        '</div>' +
+        vcGroup('tts') +
+          '<div class="form-card">' +
+            '<div class="hb-section">' +
+              '<h3 class="hb-section-title">基础朗读</h3>' +
+              '<div class="vc-grid-3">' +
+                '<label>后端<select id="ttsBackend">' +
+                  '<option value="off">关闭</option>' +
+                  '<option value="system">系统声音（离线）</option>' +
+                  '<option value="gpt_sovits">GPT-SoVITS</option>' +
+                  '<option value="cloud">云端 TTS</option>' +
+                '</select></label>' +
+                '<label>什么时候念<select id="ttsMode">' +
+                  '<option value="click">点她的消息才念</option>' +
+                  '<option value="auto">回复到了自动念</option>' +
+                '</select></label>' +
+                '<label>点消息时<select id="ttsClickScope">' +
+                  '<option value="line">只念这一条</option>' +
+                  '<option value="reply">念整段回复</option>' +
+                '</select></label>' +
+                '<label>最多念多少字<input type="number" id="ttsChars" min="20" max="400" step="10" /></label>' +
+              '</div>' +
+            '</div>' +
+            '<div id="ttsLocalBox" class="hb-section">' +
+              '<h3 class="hb-section-title">本地服务配置</h3>' +
+              '<div class="form-grid">' +
+                '<label class="span-2">合成服务<input id="ttsEndpoint" placeholder="http://127.0.0.1:9880" /></label>' +
+                '<label class="span-2">参考音频<input id="ttsRef" placeholder="D:\\参考音频\\试听\\0_参考音频.wav" /></label>' +
+                '<details class="span-2"><summary class="muted">本地服务（自动拉起）</summary>' +
+                  '<div class="form-grid">' +
+                    '<label class="check-inline span-2">' +
+                      '<input type="checkbox" id="ttsAuto" /> 打开应用时自动拉起' +
+                    '</label>' +
+                    '<label class="span-2">GPT-SoVITS 目录<input id="ttsHome" placeholder="D:\\gpt-sovits\\GPT-SoVITS-main" /></label>' +
+                    '<label class="span-2">它的 python.exe<input id="ttsPython" placeholder="D:\\gpt-sovits\\venv\\Scripts\\python.exe" /></label>' +
+                    '<label class="span-2">推理配置（模型）<input id="ttsYaml" list="ttsVariants" placeholder="tts_infer_v4.yaml" /></label>' +
+                  '</div>' +
+                  '<datalist id="ttsVariants"></datalist>' +
+                  '<p class="muted" id="ttsYamlInfo"></p>' +
+                  '<div class="form-actions">' +
+                    '<button type="button" id="ttsStart">启动服务</button>' +
+                    '<button type="button" id="ttsStop">关闭服务</button>' +
+                    '<span class="status" id="ttsSrvStatus"></span>' +
+                  '</div>' +
+                '</details>' +
+                '<div id="ttsRefTextBox" class="span-2">' +
+                  '<label>参考音频里说的是<textarea id="ttsRefText" rows="2" placeholder="这段音频逐字对应的原文，日语/中文都行"></textarea></label>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div id="ttsCloudBox" class="hb-section" hidden>' +
+              '<h3 class="hb-section-title">云端接口配置</h3>' +
+              '<div class="form-grid">' +
+                '<label>接口风格<select id="ttsCloudStyle">' +
+                  '<option value="openai">OpenAI 兼容（/audio/speech）</option>' +
+                  '<option value="qwen">千问AI平台（DashScope）</option>' +
+                '</select></label>' +
+                '<label>接口地址<input id="ttsCloudBase" placeholder="https://anyaigc.ai/v1" /></label>' +
+                '<label>模型<input id="ttsCloudModel" placeholder="gpt-4o-mini-tts" /></label>' +
+                '<label>API Key<input type="password" id="ttsCloudKey" placeholder="sk-…" autocomplete="off" /></label>' +
+                '<label class="span-2">音色<input id="ttsCloudVoice" list="ttsVoiceOptions" placeholder="alloy 或复刻后的音色 ID" /></label>' +
+                '<datalist id="ttsVoiceOptions"></datalist>' +
+                '<label class="span-2">复刻用的参考音频' +
+                  '<div class="vc-inline-field">' +
+                    '<input id="ttsCloudRef" placeholder="本地音频路径，例如 D:\\参考音频\\样例.wav" />' +
+                    '<button type="button" id="ttsClone">用参考音频复刻</button>' +
+                  '</div>' +
+                '</label>' +
+              '</div>' +
+            '</div>' +
+            '<div class="vc-health-bar" id="ttsHealth"><span class="vc-pill">读取中…</span></div>' +
+          '</div>' +
+          '<div class="row hb-save">' +
+            '<span class="status" id="ttsStatus"></span>' +
+            '<div class="vc-save-actions">' +
+              '<button type="button" id="ttsTest">试听一句</button>' +
+              '<button type="button" class="primary" id="ttsSave">保存朗读设置</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+
+      panelEl.querySelectorAll('.hb-tab[data-vctab]').forEach((btn) => {
+        btn.onclick = () => {
+          const key = btn.getAttribute('data-vctab') || 'input';
+          try { localStorage.setItem('veyra.voice.tab', key); } catch (_) { /* 隐私模式算了 */ }
+          panelEl.querySelectorAll('.hb-tab[data-vctab]').forEach((other) => {
+            other.classList.toggle('active', other === btn);
+          });
+          panelEl.querySelectorAll('.hb-pane[data-vcgroup]').forEach((node) => {
+            node.hidden = node.getAttribute('data-vcgroup') !== key;
+          });
+        };
+      });
+
+      document.getElementById('vcMode').value = state.voicePrefs.voice_mode || 'hold';
+      document.getElementById('vcTalkHotkey').value = state.voicePrefs.talk_hotkey || 'LeftAlt*2';
+      document.getElementById('vcTypeHotkey').value = state.voicePrefs.type_hotkey || 'LeftCtrl*2';
+
+      const vcSaveBtn = document.getElementById('vcSave');
+      const vcStatusEl = document.getElementById('vcStatus');
+      const markVcDirty = () => {
+        if (vcSaveBtn) vcSaveBtn.classList.add('is-dirty');
+        if (vcStatusEl) {
+          vcStatusEl.className = 'status';
+          vcStatusEl.textContent = '有未保存的修改';
+        }
+      };
+      ['vcOn', 'vcAutoSend', 'vcMode', 'vcTypeHotkey', 'vcTalkHotkey'].forEach((id) => {
+        const node = document.getElementById(id);
+        if (node) node.addEventListener('change', markVcDirty);
+      });
+
+      vcSaveBtn.onclick = async () => {
+        const el = vcStatusEl;
+        const enabled = document.getElementById('vcOn').checked;
+        try {
+          await saveUi({
+            voice_enabled: enabled,
+            voice_mode: document.getElementById('vcMode').value,
+            voice_auto_send: document.getElementById('vcAutoSend').checked,
+            talk_hotkey: document.getElementById('vcTalkHotkey').value,
+            type_hotkey: document.getElementById('vcTypeHotkey').value,
+          });
+          const mic = document.getElementById('micBtn');
+          if (mic) mic.hidden = !enabled;
+          if (vcSaveBtn) vcSaveBtn.classList.remove('is-dirty');
+          el.className = 'status good';
+          el.textContent = '语音设置已保存并立即生效';
+        } catch (err) {
+          el.className = 'status bad';
+          el.textContent = err.message;
+        }
+      };
+
+      // —— 语音朗读的设置 ——
+      const ttsEl = (id) => document.getElementById(id);
+      let ttsReady = false;
+      const pillHtml = (text, tone) =>
+        `<span class="vc-pill${tone ? ' ' + tone : ''}">${escapeHtml(text)}</span>`;
+      async function loadTtsPanel() {
+        try {
+          const [cfg, st] = await Promise.all([
+            (await fetch('/api/tts/config')).json(),
+            (await fetch('/api/tts/status')).json(),
+          ]);
+          ttsEl('ttsBackend').value = cfg.backend || 'off';
+          ttsEl('ttsMode').value = cfg.mode || 'click';
+          ttsEl('ttsClickScope').value = cfg.click_scope || 'line';
+          ttsEl('ttsEndpoint').value = cfg.endpoint || '';
+          ttsEl('ttsRef').value = cfg.ref_audio || '';
+          ttsEl('ttsCloudRef').value = cfg.ref_audio || '';
+          ttsEl('ttsRefText').value = cfg.ref_text || '';
+          ttsEl('ttsChars').value = cfg.max_chars || 120;
+          ttsEl('ttsAuto').checked = !!cfg.autostart;
+          ttsEl('ttsHome').value = cfg.home || '';
+          ttsEl('ttsPython').value = cfg.python || '';
+          ttsEl('ttsYaml').value = cfg.server_config || '';
+          ttsEl('ttsCloudBase').value = cfg.cloud_base_url || '';
+          ttsEl('ttsCloudStyle').value = cfg.cloud_style || 'openai';
+          ttsEl('ttsCloudModel').value = cfg.cloud_model || '';
+          ttsEl('ttsCloudVoice').value = cfg.cloud_voice || '';
+          ttsEl('ttsCloudKey').value = '';
+          ttsEl('ttsCloudKey').placeholder = cfg.cloud_api_key_set ? cfg.cloud_api_key : 'sk-…';
+          const syncCloud = () => {
+            const backend = ttsEl('ttsBackend').value;
+            // 合成服务 / 参考音频 / 本地服务 这一整块只有 GPT-SoVITS 用得上
+            ttsEl('ttsLocalBox').hidden = backend !== 'gpt_sovits';
+            ttsEl('ttsCloudBox').hidden = backend !== 'cloud';
+          };
+          ttsEl('ttsBackend').onchange = syncCloud;
+          syncCloud();
+          // 音色框挂上账号里的复刻音色（控制台建的也在里面），点一下就能选
+          if (cfg.cloud_api_key_set) {
+            fetch('/api/tts/voices')
+              .then((r) => r.json())
+              .then((d) => {
+                if (!d.voices || !d.voices.length) return;
+                ttsEl('ttsVoiceOptions').innerHTML = d.voices
+                  .map((v) => {
+                    const short = String(v.id).replace(/^qwen-audio-[\d.]+-tts-[a-z]+-/, '');
+                    const when = String(v.created || '').slice(5, 16);
+                    return `<option value="${v.id}" label="${short}${when ? ' · ' + when : ''}"></option>`;
+                  })
+                  .join('');
+              })
+              .catch(() => { /* 拿不到就手填 id */ });
+          }
+          // 参考音频的文件名通常就是那句话（【默认】xxx.wav），空着就自动带出来
+          ttsEl('ttsRef').onchange = () => {
+            const box = ttsEl('ttsRefText');
+            if (box.value.trim()) return;
+            const path = ttsEl('ttsRef').value.trim();
+            const name = path.split(/[\\/]/).pop() || '';
+            const guess = name.replace(/\.(wav|mp3|m4a)$/i, '').replace(/^【[^】]*】/, '');
+            if (guess) box.value = guess;
+          };
+          // 用「参考音频」那个 wav 在云端复刻一个音色（千问：免费，绑定模型）
+          ttsEl('ttsClone').onclick = async () => {
+            const el = ttsEl('ttsStatus');
+            el.className = 'status';
+            el.textContent = '正在复刻音色…（要十几秒，别关窗口）';
+            ttsEl('ttsClone').disabled = true;
+            try {
+              const resp = await fetch('/api/tts/clone', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ref_audio: ttsEl('ttsCloudRef').value }),
+              });
+              const data = await resp.json().catch(() => ({}));
+              if (!resp.ok || data.error) {
+                el.className = 'status bad';
+                el.textContent = data.error || `复刻失败（${resp.status}）`;
+                return;
+              }
+              ttsEl('ttsCloudVoice').value = data.voice_id;
+              el.className = 'status good';
+              el.textContent = `复刻完成，音色已填好：${data.voice_id}`;
+              loadTtsPanel();
+            } catch (err) {
+              el.className = 'status bad';
+              el.textContent = '复刻失败：' + err;
+            } finally {
+              ttsEl('ttsClone').disabled = false;
+            }
+          };
+          const variants = st.variants || [];
+          ttsEl('ttsVariants').innerHTML = variants
+            .map((v) => `<option value="${v.name}">${v.version || ''} ${v.weights || ''}</option>`)
+            .join('');
+          const showVariant = () => {
+            const cur = ttsEl('ttsYaml').value.trim();
+            const hit = variants.find((v) => v.name === cur);
+            ttsEl('ttsYamlInfo').textContent = hit
+              ? `会用：${hit.version || '版本未知'}｜${hit.weights || '权重未知'}。改了要重启服务才生效（保存时会自动重启）。`
+              : (variants.length
+                  ? `目录里有 ${variants.length} 个配置可选：${variants.map((v) => v.name).join('、')}`
+                  : '目录里没找到 tts_infer*.yaml');
+          };
+          ttsEl('ttsYaml').oninput = showVariant;
+          showVariant();
+          const sv = st.server || {};
+          ttsEl('ttsSrvStatus').textContent = ({
+            starting: '正在启动…（约 40~60 秒）',
+            ready: '服务就绪' + (sv.pid ? `（pid ${sv.pid}）` : ''),
+            failed: '启动失败：' + (sv.error || '见日志'),
+            stopped: '已关闭',
+            idle: '没起过',
+          })[sv.state] || '';
+          ttsEl('ttsHealth').innerHTML = cfg.backend === 'gpt_sovits'
+            ? (st.reachable
+                ? pillHtml('合成服务在线', 'is-good') +
+                  pillHtml(cfg.endpoint || 'http://127.0.0.1:9880') +
+                  pillHtml(`已缓存 ${st.cached} 句`)
+                : pillHtml('服务未连接', 'is-bad') +
+                  pillHtml(cfg.endpoint || 'http://127.0.0.1:9880') +
+                  pillHtml('需先启动 GPT-SoVITS 的 api_v2.py'))
+            : (cfg.backend === 'cloud'
+                ? pillHtml(`云端 TTS · ${cfg.cloud_model || '未填模型'}`, 'is-good') +
+                  pillHtml(`已缓存 ${st.cached} 句`) +
+                  pillHtml('支持参考音频复刻')
+                : (cfg.backend === 'system'
+                    ? pillHtml('系统声音 · 离线可用')
+                    : pillHtml('朗读已关闭')));
+        } catch (err) {
+          ttsEl('ttsHealth').innerHTML = pillHtml('读不到语音配置：' + err, 'is-bad');
+        } finally {
+          ttsReady = true;
+        }
+      }
+      loadTtsPanel();
+
+      const ttsSaveBtn = ttsEl('ttsSave');
+      const markTtsDirty = () => {
+        if (!ttsReady) return;
+        if (ttsSaveBtn) ttsSaveBtn.classList.add('is-dirty');
+        const el = ttsEl('ttsStatus');
+        if (el) {
+          el.className = 'status';
+          el.textContent = '有未保存的修改';
+        }
+      };
+      ['ttsBackend', 'ttsChars', 'ttsEndpoint', 'ttsRef', 'ttsRefText',
+       'ttsAuto', 'ttsHome', 'ttsPython', 'ttsYaml', 'ttsCloudStyle',
+       'ttsCloudBase', 'ttsCloudModel', 'ttsCloudVoice', 'ttsCloudRef', 'ttsCloudKey'].forEach((id) => {
+        const node = ttsEl(id);
+        if (!node) return;
+        node.addEventListener('input', markTtsDirty);
+        node.addEventListener('change', markTtsDirty);
+      });
+
+      // 「什么时候念」是两选一的开关，**选中即保存**。
+      // 原来只能靠下面那个「保存」按钮，而这一页有两个保存按钮（上面是语音输入的），
+      // 点错就只在内存里改了、打开面板又变回存储值 —— 2026-10-27 用户报的"老是跳回 auto"就是这个。
+      ttsEl('ttsMode').onchange = async () => {
+        const el = ttsEl('ttsStatus');
+        const want = ttsEl('ttsMode').value;
+        el.className = 'status';
+        el.textContent = '保存中…';
+        try {
+          const resp = await fetch('/api/tts/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: want }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.error) {
+            el.className = 'status bad';
+            el.textContent = data.error || `保存失败（${resp.status}）`;
+            return;
+          }
+          state.ttsMode = (data.config && data.config.mode) || want;
+          el.className = 'status good';
+          el.textContent = want === 'click' ? '已保存：点她的消息才念' : '已保存：回复到了自动念';
+        } catch (err) {
+          el.className = 'status bad';
+          el.textContent = '保存失败：' + err;
+        }
+      };
+
+      // 点消息时念这条还是念整段（2026-12-01）：和「什么时候念」一样，选中即保存
+      ttsEl('ttsClickScope').onchange = async () => {
+        const el = ttsEl('ttsStatus');
+        const want = ttsEl('ttsClickScope').value;
+        el.className = 'status';
+        el.textContent = '保存中…';
+        try {
+          const resp = await fetch('/api/tts/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ click_scope: want }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.error) {
+            el.className = 'status bad';
+            el.textContent = data.error || `保存失败（${resp.status}）`;
+            return;
+          }
+          state.ttsClickScope = (data.config && data.config.click_scope) || want;
+          el.className = 'status good';
+          el.textContent = want === 'reply' ? '已保存：点一条念整段回复' : '已保存：点哪条念哪条';
+        } catch (err) {
+          el.className = 'status bad';
+          el.textContent = '保存失败：' + err;
+        }
+      };
+
+      ttsEl('ttsSave').onclick = async () => {
+        const el = ttsEl('ttsStatus');
+        el.className = 'status';
+        el.textContent = '保存中…';
+        try {
+          const resp = await fetch('/api/tts/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              backend: ttsEl('ttsBackend').value,
+              mode: ttsEl('ttsMode').value,
+              endpoint: ttsEl('ttsEndpoint').value,
+              ref_audio: ttsEl('ttsBackend').value === 'cloud'
+                ? ttsEl('ttsCloudRef').value
+                : ttsEl('ttsRef').value,
+              ref_text: ttsEl('ttsRefText').value,
+              max_chars: ttsEl('ttsChars').value,
+              autostart: ttsEl('ttsAuto').checked,
+              home: ttsEl('ttsHome').value,
+              python: ttsEl('ttsPython').value,
+              server_config: ttsEl('ttsYaml').value,
+              cloud_base_url: ttsEl('ttsCloudBase').value,
+              cloud_style: ttsEl('ttsCloudStyle').value,
+              cloud_model: ttsEl('ttsCloudModel').value,
+              cloud_voice: ttsEl('ttsCloudVoice').value,
+              cloud_api_key: ttsEl('ttsCloudKey').value,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.error) {
+            el.className = 'status bad';
+            el.textContent = data.error || `保存失败（${resp.status}）`;
+            return;
+          }
+          state.ttsBackend = data.config.backend;
+          state.ttsMode = data.config.mode || 'click';
+          if (ttsSaveBtn) ttsSaveBtn.classList.remove('is-dirty');
+          el.className = 'status good';
+          el.textContent = '已保存';
+          loadTtsPanel();
+        } catch (err) {
+          el.className = 'status bad';
+          el.textContent = '保存失败：' + err;
+        }
+      };
+
+      async function ttsServerAction(action) {
+        const el = ttsEl('ttsSrvStatus');
+        el.className = 'status';
+        el.textContent = action === 'start' ? '正在启动…（约 40~60 秒）' : '正在关闭…';
+        try {
+          const resp = await fetch('/api/tts/server', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.error) {
+            el.className = 'status bad';
+            el.textContent = data.error || `失败（${resp.status}）`;
+            return;
+          }
+          if (action === 'stop') {
+            el.className = 'status';
+            el.textContent = '已关闭';
+            return;
+          }
+          // 启动是异步的，轮询到就绪为止
+          for (let i = 0; i < 180; i += 1) {
+            await new Promise((r) => setTimeout(r, 1000));
+            const st = await (await fetch('/api/tts/status')).json();
+            const sv = st.server || {};
+            if (sv.state === 'ready') {
+              el.className = 'status good';
+              el.textContent = '服务就绪' + (sv.pid ? `（pid ${sv.pid}）` : '');
+              loadTtsPanel();
+              return;
+            }
+            if (sv.state === 'failed') {
+              el.className = 'status bad';
+              el.textContent = '启动失败：' + (sv.error || '见日志');
+              return;
+            }
+          }
+          el.className = 'status bad';
+          el.textContent = '等了 3 分钟还没就绪，看看安装目录的日志';
+        } catch (err) {
+          el.className = 'status bad';
+          el.textContent = '请求失败：' + err;
+        }
+      }
+      ttsEl('ttsStart').onclick = () => ttsServerAction('start');
+      ttsEl('ttsStop').onclick = () => ttsServerAction('stop');
+      ttsEl('ttsTest').onclick = async () => {
+        const el = ttsEl('ttsStatus');
+        el.className = 'status';
+        el.textContent = '合成中…';
+        const started = Date.now();
+        try {
+          const resp = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: '你好呀 master。' }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.url) {
+            el.className = 'status bad';
+            el.textContent = data.error || `合成失败（${resp.status}）`;
+            return;
+          }
+          const audio = new Audio(data.url);
+          await audio.play();
+          el.className = 'status good';
+          el.textContent = `试听中（合成 ${((Date.now() - started) / 1000).toFixed(1)} 秒）`;
+        } catch (err) {
+          el.className = 'status bad';
+          el.textContent = '合成失败：' + err;
+        }
+      };
+    }
+
+    return renderVoice;
+  };
+})();

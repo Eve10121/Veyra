@@ -1,0 +1,205 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "description": "用 Windows-MCP 控制这台电脑：看屏幕、点、打字、滚动、拖、快捷键、开程序",
+  "envPrompt": "你能直接操作 master 这台 Windows 电脑（底层换成 Windows-MCP 了，工具名都是 win_ 开头）。\n- **先看再动**：`win_look` 读界面元素（带 label/id，**默认不带图**，省 token；**它要 13~15 秒**，因为要枚举 UIA 树）；只看画面用 `win_shot`（**0.6 秒**，还带缩放比）。急着看就别调 win_look。\n- **优先按元素点，不要靠坐标猜**：`win_look` 返回的界面元素带 id/label，`win_click` 直接传 `label` 比传坐标稳得多。只有没有可点元素时才用截图坐标 `loc=[x, y]`。\n- **坐标换算**：截图是整屏缩到 1024 宽（缩放比写在返回文字里，例如 0.60）。点按要用**真实屏幕坐标** = 图上坐标 ÷ 缩放比（0.60 → 除以 0.6，也就是乘以 1.67）。\n- 开程序用 `win_app`（name=程序名），别去桌面找图标点。\n- **开网站 / 站内搜索一律用 `win_open_url` / `win_search`**（拼好地址直接开）。不要自己去地址栏打字，也不要进站内点搜索框——实测那样她会编一个链接、或者点进别人的主页，还特别慢。\n- 打字用 `win_type`（中文直接打）；组合键用 `win_keys`（例如 ctrl+s、alt+tab、enter）。\n- **返回 USER_CONTROL** 表示 master 正在用键盘鼠标，控制权让给他了，还会给约 10 秒倒计时：**别硬试**，告诉他「你先忙，等你手离开我再接着弄」，等他停下来再重试一次。\n- **要截图就真的去截**：master 让你截图 / 看屏幕时，**先调用 `win_shot`（要连界面元素就用 `win_look`）把图拿到**，再连图带话说给他；截完就停，不要自己再去找别的事做。\n- **别刷工具**：一次任务 2~4 步就够；做完用一句话说结果，不要一直截图。\n- 安全线：往终端里打字、或者按 win+r，会额外单独问他一次；他说不行就别绕。\n- 这些工具只能操作界面，**碰不到** PowerShell、文件系统、注册表、进程管理（那些我故意没接）。",
+  "config": {
+    "command": {
+      "label": "Windows-MCP 可执行文件",
+      "type": "string",
+      "default": ""
+    },
+    "timeout_seconds": {
+      "label": "单次工具调用超时（秒）",
+      "type": "number",
+      "default": 120,
+      "min": 10,
+      "max": 600
+    }
+  },
+  "tools": [
+    {
+      "name": "win_look",
+      "description": "读屏幕上的可点元素（带 label/id，约 13~15 秒）。只要画面用 win_shot（0.6 秒）；image=true 时直接返回整屏截图。",
+      "parameters": {
+        "use_vision": "要不要在图上画标注框（默认 true）",
+        "region": "只看某块区域：[left, top, right, bottom]",
+        "image": "true = 这次把截图也带上（费 token，少用）"
+      },
+      "required": [],
+      "handler": "win_tools.py:win_look"
+    },
+    {
+      "name": "win_shot",
+      "description": "只要一张截图（比 win_look 快，不带界面元素树）。",
+      "parameters": {
+        "display": "显示器序号数组，例如 [0]"
+      },
+      "required": [],
+      "handler": "win_tools.py:win_shot"
+    },
+    {
+      "name": "win_click",
+      "description": "点击。优先传 label（界面元素 id），没有元素时才传 loc=[x,y]。",
+      "parameters": {
+        "label": "界面元素 id（win_look 里返回的）",
+        "loc": "坐标 [x, y]（截图坐标）",
+        "button": "left / right / middle",
+        "clicks": "点几下（1=单击，2=双击）"
+      },
+      "required": [],
+      "handler": "win_tools.py:win_click",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_type",
+      "description": "打字。中文直接打，不用管输入法。",
+      "parameters": {
+        "text": "要打的字",
+        "label": "往哪个元素里打（可选）",
+        "loc": "或者打到坐标 [x, y]",
+        "clear": "打之前先清空",
+        "press_enter": "打完按回车"
+      },
+      "required": [
+        "text"
+      ],
+      "handler": "win_tools.py:win_type",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_scroll",
+      "description": "滚动。",
+      "parameters": {
+        "direction": "up / down / left / right",
+        "wheel_times": "滚几格，默认 3",
+        "loc": "在哪个坐标滚 [x, y]（不填就当前鼠标位置）"
+      },
+      "required": [],
+      "handler": "win_tools.py:win_scroll"
+    },
+    {
+      "name": "win_move",
+      "description": "移动鼠标，或者从一个点拖到另一个点（drag=true）。",
+      "parameters": {
+        "loc": "移到哪 [x, y]",
+        "from_loc": "起点 [x, y]（拖拽时用）",
+        "drag": "true = 拖拽",
+        "duration": "拖拽时长（秒）"
+      },
+      "required": [],
+      "handler": "win_tools.py:win_move",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_keys",
+      "description": "按组合键，例如 ctrl+s、alt+tab、enter、win+r。",
+      "parameters": {
+        "shortcut": "组合键写法"
+      },
+      "required": [
+        "shortcut"
+      ],
+      "handler": "win_tools.py:win_keys",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_app",
+      "description": "打开/切换程序，或调整窗口大小位置。开程序用它，别去桌面点图标。",
+      "parameters": {
+        "mode": "launch（默认，按名字开）/ launch_executable / resize / switch",
+        "name": "程序名或窗口名，例如 浏览器 / 记事本 / chrome",
+        "executable": "mode=launch_executable 时的完整路径",
+        "window_size": "resize 时的宽高 [w, h]",
+        "window_loc": "resize 时的位置 [x, y]"
+      },
+      "required": [],
+      "handler": "win_tools.py:win_app",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_open_url",
+      "description": "打开一个网址，或常用站点首页（哔哩哔哩 / 知乎 / 淘宝 / GitHub…）。**要开网站就用它，别去地址栏打字、也别去点页面里的链接**。",
+      "parameters": {
+        "url": "完整网址（https://…）或站名（哔哩哔哩 / bilibili / 知乎…）"
+      },
+      "required": [
+        "url"
+      ],
+      "handler": "win_tools.py:win_open_url",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_search",
+      "description": "在某个站点里搜索（例如 site=bilibili, keyword=明日方舟）。拼好搜索地址直接打开，**不要进站内点搜索框**。",
+      "parameters": {
+        "site": "站点名（bilibili / 哔哩哔哩 / 百度 / 知乎 / 淘宝…）",
+        "keyword": "搜索关键词"
+      },
+      "required": [
+        "site",
+        "keyword"
+      ],
+      "handler": "win_tools.py:win_search"
+    },
+    {
+      "name": "win_wait",
+      "description": "等几秒（界面刷新用）。",
+      "parameters": {
+        "duration": "等多少秒"
+      },
+      "required": [
+        "duration"
+      ],
+      "handler": "win_tools.py:win_wait"
+    },
+    {
+      "name": "win_waitfor",
+      "description": "等到界面出现某个东西（比死等准）。",
+      "parameters": {
+        "condition": "text_exists / active_window / element_exists / element_enabled / focused_element",
+        "text": "要等的文字",
+        "window_name": "窗口名（active_window 时用）",
+        "timeout": "最多等几秒"
+      },
+      "required": [
+        "condition"
+      ],
+      "handler": "win_tools.py:win_waitfor"
+    },
+    {
+      "name": "win_clipboard",
+      "description": "读/写剪贴板。",
+      "parameters": {
+        "mode": "get / set",
+        "text": "set 时要写进去的文字"
+      },
+      "required": [
+        "mode"
+      ],
+      "handler": "win_tools.py:win_clipboard",
+      "risk": "confirm"
+    },
+    {
+      "name": "win_displays",
+      "description": "看显示器布局和 DPI（换算坐标时用）。",
+      "parameters": {},
+      "required": [],
+      "handler": "win_tools.py:win_displays"
+    },
+    {
+      "name": "win_status",
+      "description": "看桌面控制权在谁手里、还要等几秒。",
+      "parameters": {},
+      "required": [],
+      "handler": "win_tools.py:win_status"
+    }
+  ],
+  "hide_tools": [
+    "win_search"
+  ],
+  "platforms": [
+    "win32"
+  ]
+}

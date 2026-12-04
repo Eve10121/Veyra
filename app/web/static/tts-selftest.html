@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>TTS:boot</title>
+<style>body{background:#0a0d13;color:#e6edf7;font:14px/1.7 Consolas,monospace;padding:18px}</style>
+</head><body>
+<h3>TTS 自检</h3>
+<pre id="log">启动…</pre>
+<script>
+  // 结果都写进 document.title，外面从窗口标题就能读到
+  const out = document.getElementById('log');
+  function say(line) { out.textContent += '\n' + line; }
+  function title(t) { document.title = ('TTS:' + t).slice(0, 90); }
+
+  function report() {
+    let voices = [];
+    try { voices = speechSynthesis.getVoices(); } catch (e) { title('getVoices-throw'); return; }
+    say('voices = ' + voices.length);
+    voices.forEach((v) => say('  ' + v.name + ' / ' + v.lang + (v.localService ? ' (本地)' : ' (在线)')));
+    title('voices=' + voices.length);
+    if (!voices.length) { say('没有可用声音'); return; }
+
+    const zh = voices.find((v) => /zh/i.test(v.lang)) || voices[0];
+    say('用 ' + zh.name + ' 试读一句');
+    try {
+      const u = new SpeechSynthesisUtterance('你好呀 master，我是人格A。');
+      u.voice = zh;
+      u.lang = zh.lang;
+      u.rate = 1;
+      u.onend = () => title('spoke-ok voices=' + voices.length);
+      u.onerror = (e) => title('speak-error ' + (e.error || '?'));
+      speechSynthesis.speak(u);
+    } catch (e) {
+      title('speak-throw ' + String(e).slice(0, 40));
+    }
+  }
+
+  speechSynthesis.onvoiceschanged = report;
+  setTimeout(report, 400);
+  setTimeout(() => { if (document.title === 'TTS:voices=0') say('（400ms 后仍为 0）'); }, 2000);
+</script>
+</body></html>

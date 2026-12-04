@@ -1,0 +1,210 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "game": "arknights",
+  "version": "1",
+  "description": "接 MAA（明日方舟小助手）：日常一键长草、查运行状态、停手",
+  "install": {
+    "label": "下载安装 MAA（约 300 MB，解压后约 850 MB）",
+    "repo": "MaaAssistantArknights/MaaAssistantArknights",
+    "asset": "MAA-*-win-x86_64.zip",
+    "target": "data/tools/MAA",
+    "check": "MaaCore.dll",
+    "config_key": "maa_dir",
+    "hint": "从 MAA 官方 GitHub Releases 下最新版，解压到 data\\tools\\MAA，装完自动把下面的「MAA 安装目录」填好。"
+  },
+  "envPrompt": "- **设备不在线不用你操心**：`maa_daily` 自己会检查设备，不在线会先拉起模拟器并连上 adb，你**直接调 `maa_daily`** 就行。\n- **不要自己截图/点击游戏**：MAA 的「开始唤醒」会自己进游戏、自己点。2026-11-16 实测：她开好机、自己去开游戏，然后又截图又点按，打转 115 秒就放弃了，日常一步没跑。\n- **不要用 `win_*` 去开始菜单里翻 MuMu**（2026-11-16 就是这么翻到「提交反馈」弹窗卡住的）。\n你接了一个 MAA 扩展，能替 master 跑《明日方舟》的日常（开始唤醒 → 刷理智 → 自动公招 → 基建换班 → 信用收支 → 领取奖励）。\n- **这些工具只管《明日方舟》**。master 说别的游戏（崩铁 / 原神 / 绝区零 / 鸣潮…）时，绝对不要用它们，那是别的扩展的事。\n- 他说「帮我挂一下日常」「清一下日常」「长草」这类话时，直接调 `maa_daily`，不要反问、不要让他确认；跑之前先看 `maa_status` 确认设备在线、且 MAA 没开着。\n- 但**如果他说得很泛**（就一句「挂日常」）**而且他装了不止一个游戏脚本**，先问一句「哪个游戏」再动手——别替他猜。\n- 一轮日常通常 **十几到几十分钟**。`maa_daily` 会一直等到跑完（或超时）才返回，这期间你不用说话，也别反复调用它。\n- 返回里出现「XX 正在跑」，说明**另一个游戏的脚本**正在跑（它们共用一把锁），别重试、也别去停它，让他等一会儿。\n- 跑完要**用你自己的语气**说结果：哪几步做完了、哪一步没成。**说完再问一句**「还要我干别的吗 / 要不要把那步再试一次」（照【做完了怎么收尾】那条来，别只报流水账）。别照抄日志原文。\n- **失败只报一次**：把 `maa_daily` 返回的原因原话转述给他，然后**停下来等他决定**。不要连试三次，更不要转头去点鼠标/开窗口折腾——2026-11-06 就是这么把 master 的鼠标搞得动不了的。\n- 返回里出现「MAA 正开着」就先请他退出 MAA；出现「挂窗口失败 / 完整性=Low」说明权限不够，告诉他要么用管理员身份启动 Veyra、要么改用 adb 连模拟器，**不要再试**。\n- 他说「停了」「别刷了」就用 `maa_stop`，然后确认一次是不是真的停了。\n- **不要用 `win_*` 去点 MAA 的界面或游戏窗口**：MAA 的事只用 `maa_*` 工具；截图看屏幕和跑游戏日常是两件不相干的事，别串起来。\n- 这个工具只会动游戏，不会动电脑上的别的东西。\n- **汇报步骤一律用中文**：开始唤醒 / 刷理智 / 自动公招 / 基建换班 / 信用收支 / 领取奖励。工具返回里已经是中文了，**别把 `startup`、`recruit`、`infrast`、`mall`、`award` 这些内部 ID 念给主人**（2026-11-22 就这么念过一回）。",
+  "features": [
+    {
+      "key": "feat_daily",
+      "label": "一键长草（整套日常）",
+      "hint": "关掉之后 maa_daily 会拒绝执行；下面每个步骤也各自有开关",
+      "default": true
+    },
+    {
+      "key": "feat_startup",
+      "label": "开始唤醒",
+      "default": true
+    },
+    {
+      "key": "feat_fight",
+      "label": "刷理智",
+      "default": true
+    },
+    {
+      "key": "feat_recruit",
+      "label": "自动公招",
+      "default": true
+    },
+    {
+      "key": "feat_infrast",
+      "label": "基建换班",
+      "default": true
+    },
+    {
+      "key": "feat_mall",
+      "label": "信用收支",
+      "default": true
+    },
+    {
+      "key": "feat_award",
+      "label": "领取奖励",
+      "default": true
+    }
+  ],
+  "config": {
+    "maa_dir": {
+      "label": "MAA 安装目录（路径不对时会自动探测常见位置；没装会在面板里告诉你怎么办）",
+      "type": "string",
+      "default": "E:\\MAA"
+    },
+    "mode": {
+      "label": "连接方式：pc（挂游戏窗口，不用 adb）/ adb（模拟器）",
+      "type": "string",
+      "default": "pc"
+    },
+    "window_title": {
+      "label": "PC 客户端窗口标题（要精确等于或开头于它）",
+      "type": "string",
+      "default": "明日方舟"
+    },
+    "exclude_exe": {
+      "label": "排除的进程（逗号分隔）——MAA 自己的窗口标题里也带「明日方舟」，必须排除",
+      "type": "string",
+      "default": "MAA.exe"
+    },
+    "client_type": {
+      "label": "客户端版本：Official / Bilibili / txwy / YoStarEN / YoStarJP / YoStarKR",
+      "type": "string",
+      "default": "Official"
+    },
+    "stage": {
+      "label": "刷理智关卡（空 = 跟 MAA App 里配的）",
+      "type": "string",
+      "default": "",
+      "game_panel": true
+    },
+    "start_game": {
+      "label": "开局不在游戏里时自动拉起客户端",
+      "type": "bool",
+      "default": true
+    },
+    "adb_path": {
+      "label": "adb 路径（mode=adb 时用）",
+      "type": "string",
+      "default": "adb.exe"
+    },
+    "adb_address": {
+      "label": "adb 地址（mode=adb 时用，例如 127.0.0.1:16384）",
+      "type": "string",
+      "default": "127.0.0.1:16384"
+    },
+    "adb_config": {
+      "label": "adb 配置名（General / MuMuEmulator12 / LDPlayer …）",
+      "type": "string",
+      "default": "MuMuEmulator12"
+    },
+    "follow_maa_connect": {
+      "label": "连接设置跟随 MAA App（实时读它的 adb 路径/地址/机型；读不到才用上面三项）",
+      "type": "bool",
+      "default": true
+    },
+    "shot_after_run": {
+      "label": "跑完/失败后截一张游戏画面发到聊天里（adb 模式有效）",
+      "type": "bool",
+      "default": true
+    },
+    "timeout_min": {
+      "label": "单次最长等待（分钟）",
+      "type": "number",
+      "default": 40,
+      "min": 1,
+      "max": 180
+    },
+    "fight_times": {
+      "label": "刷理智次数上限（0 = 跟 MAA）",
+      "type": "number",
+      "default": 0,
+      "game_panel": true
+    },
+    "fight_medicine": {
+      "label": "刷理智吃几瓶药（0 = 跟 MAA）",
+      "type": "number",
+      "default": 0,
+      "game_panel": true
+    },
+    "recruit_times": {
+      "label": "公招次数（0 = 跟 MAA）",
+      "type": "number",
+      "default": 0,
+      "game_panel": true
+    },
+    "recruit_preserve": {
+      "label": "公招保留标签，逗号分隔（空 = 跟 MAA）",
+      "type": "string",
+      "default": "",
+      "game_panel": true
+    },
+    "infrast_mode": {
+      "label": "基建模式 rotation / normal / custom（空 = 跟 MAA）",
+      "type": "string",
+      "default": "",
+      "game_panel": true
+    },
+    "infrast_drones": {
+      "label": "无人机用途 Money / SyntheticJade / NotUse（空 = 跟 MAA）",
+      "type": "string",
+      "default": "",
+      "game_panel": true
+    },
+    "mall_first": {
+      "label": "信用收支优先买，逗号分隔（空 = 跟 MAA）",
+      "type": "string",
+      "default": "",
+      "game_panel": true
+    },
+    "mall_blacklist": {
+      "label": "信用收支黑名单，逗号分隔（空 = 跟 MAA）",
+      "type": "string",
+      "default": "",
+      "game_panel": true
+    }
+  },
+  "tools": [
+    {
+      "name": "maa_status",
+      "description": "查 MAA 能不能用：核心版本、连接方式、游戏窗口/模拟器在不在、有没有在跑。跑日常前先看这个。",
+      "parameters": {},
+      "required": [],
+      "handler": "maa_tools.py:maa_status"
+    },
+    {
+      "name": "maa_daily",
+      "description": "跑一轮明日方舟日常（开始唤醒→刷理智→自动公招→基建换班→信用收支→领取奖励）。**它会自己把模拟器开起来、自己进游戏，不需要你先 open_app 或点屏幕**。用户说「挂日常」「长草」时**直接调这个**，别先截图/点按。会一直等到结束或超时（默认 40 分钟），然后返回结果。",
+      "parameters": {
+        "tasks": "可选：只跑其中几步，逗号分隔（startup,fight,recruit,infrast,mall,award）。不填就跑全套。"
+      },
+      "required": [],
+      "handler": "maa_tools.py:maa_daily",
+      "risk": "confirm"
+    },
+    {
+      "name": "maa_stop",
+      "description": "停掉正在跑的那一轮日常。",
+      "parameters": {},
+      "required": [],
+      "handler": "maa_tools.py:maa_stop",
+      "risk": "confirm"
+    }
+  ],
+  "aliases": [
+    "明日方舟",
+    "方舟",
+    "arknights",
+    "maa"
+  ],
+  "emulator": "mumu",
+  "platforms": [
+    "win32"
+  ]
+}

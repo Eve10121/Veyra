@@ -1,0 +1,406 @@
+"""Agent：一轮对话的编排。
+
+阶段式搬迁：这一版仍然把「工具循环 / 系统提示 / 自动执行 / 摘要」借给
+dispatcher 做，Agent 只接手一轮对话的骨架（取历史 → 拼 content → 调模型 →
+记录 → 产出 Reply）。后续步骤会把这些能力逐个搬进 agent 包。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from agent_core.images import sniff_mime, text_with_images, to_block
+from agent_core.llm import LLMError, reset_stream_sink, set_stream_sink
+from agent_core.text_utils import strip_markdown
+from agent_core.tools import all_calls
+
+from . import context as ctx
+from .context import (
+    ACTION_HINTS,
+    POWER_WORDS,
+    SEARCH_HINTS,
+    THINK_WORDS,
+    Channel,
+    Reply,
+    Stimulus,
+    TurnContext,
+)
+from .persona import Persona
+from .pre_actions import PreActions
+from .memory import Memory
+from .tools import ToolRegistry
+
+logger = logging.getLogger("veyra.agent")
+
+
+class Agent:
+    """一轮对话。渠道把 Stimulus 递进来，Agent 把 Reply 递出去。"""
+
+    def __init__(
+        self,
+        settings,
+        llm,
+        *,
+        vision_llm=None,
+        tools: ToolRegistry | None = None,
+        persona: Persona | None = None,
+        pre_actions: PreActions | None = None,
+        bili_browser=None,
+        memory: Memory | None = None,
+    ) -> None:
+        self.settings = settings
+        self.llm = llm
+        self.vision_llm = vision_llm
+        self.tools = tools or ToolRegistry(settings)
+        self.persona = persona or Persona(settings)
+        self.memory = memory or Memory(settings, llm)
+        self.pre = pre_actions or PreActions(
+            settings,
+            self.tools,
+            phone=self.tools.phone,
+            emulator=self.tools.emulator,
+            search=self.tools.search,
+        )
+        self.bili_browser = bili_browser
+
+    async def turn(
+        self, stim: Stimulus, channel: Channel, conversation
+    ) -> Reply:
+        settings = self.settings
+        text = stim.text
+        tc = TurnContext(stim=stim, conversation=conversation, text=text)
+
+        # 1. 看图：先把图片转成 block，必要时让视觉模型转述一遍
+        image_blocks = list(stim.images)
+        if image_blocks:
+            tc.image_note = await self.describe_images(image_blocks, text)
+            if tc.image_note is not None:
+                image_blocks = []
+        tc.image_blocks = image_blocks
+
+        # 2. 拼这一轮的 user content
+        content = ctx.with_time(ctx.annotate(text, stim, settings), settings)
+        # 这一轮做过的事（自动执行 + 工具调用），只活在这一次 turn 里
+        actions: list[tuple[str, str]] = []
+        auto_note = await self.pre.auto_power(stim, text, conversation, actions)
+        auto_png: bytes | None = None
+        if not auto_note:
+            # 先看是不是「打开某个应用」，它比截图优先
+            auto_note, auto_png = await self.pre.auto_app(
+                stim, text, conversation, actions, channel
+            )
+        if not auto_note:
+            auto_note, auto_png = await self.pre.auto_screen(
+                stim, text, conversation, actions, channel
+            )
+        if not auto_note:
+            auto_note = await self.pre.auto_search(stim, text, conversation, actions)
+        if auto_note:
+            content = f"{auto_note}\n{content}"
+        reply_note = ctx.reply_context(self.bili_browser, stim.reply_id or "")
+        if reply_note:
+            content = f"{reply_note}\n{content}"
+        if self.bili_browser is not None:
+            try:
+                self.bili_browser.record_feedback(text, stim.reply_id or "")
+            except Exception:  # noqa: BLE001 - 记偏好失败不影响聊天
+                logger.debug("记录视频偏好失败", exc_info=True)
+        device_note = await ctx.device_note(self.tools.emulator, text, POWER_WORDS)
+        if device_note:
+            content = f"{content}\n{device_note}"
+        actions_note = conversation.actions_note()
+        if actions_note:
+            content = f"{content}\n{actions_note}"
+        # 注入钩子（2026-12-01）：资料本下线后，这里由 app 侧的 memory_recall
+        # 在运行期替换成「翻到的旧账 + 长期档案」。
+        try:
+            recall_note = conversation.recall_note(text)
+        except Exception:  # noqa: BLE001 - 注入失败绝不影响聊天
+            recall_note = ""
+        if recall_note:
+            content = f"{content}\n{recall_note}"
+        if tc.image_note:
+            content = (
+                f"（对方发来一张图片：{tc.image_note}）\n"
+                "（画面你已经看到了，不用复述图里有什么，"
+                "就像平时聊天那样接一句：可以是你的反应、联想，或者问对方一句）"
+            )
+            if text.strip():
+                content += f"\n{text}"
+        tc.content = content
+        tc.auto_note = auto_note
+        tc.auto_png = auto_png
+
+        # 3. 历史 + 这一轮
+        messages = conversation.build_messages(
+            self.persona.system_prompt(self.tools.capabilities()),
+            max_turns=settings.max_history_turns,
+            char_budget=settings.history_char_budget,
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": text_with_images(content, image_blocks),
+            }
+        )
+        if auto_png is not None:
+            # 把刚发出去的截图也给模型看一眼，不然它不知道画面上有什么
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "（这张就是你刚发出去的截图，画面如上。"
+                            "用一句话说画面里有什么，不要再承诺去截图）",
+                        },
+                        to_block(
+                            auto_png,
+                            sniff_mime(auto_png) or "image/png",
+                            settings.vision_detail,
+                        ),
+                    ],
+                }
+            )
+
+        # 这一条要不要开思考：会话里 /think on 过，或者对方明确说「认真想想」
+        effort: str | None = None
+        if settings.thinking != "enabled":
+            if stim.think or any(word in text for word in THINK_WORDS):
+                effort = "enabled"
+        tc.effort = effort
+
+        # 4. 让模型说话（工具循环）
+        started = time.monotonic()
+        if auto_note:
+            # 系统已经替她做完了，这一轮只让她说一句话，别再催她调工具
+            reply_text = await self.llm.chat(messages, thinking=effort)
+        else:
+            wants_search = any(word in text for word in SEARCH_HINTS)
+            wants_power = any(word in text for word in POWER_WORDS)
+            wants_action = any(word in text for word in ACTION_HINTS)
+            reply_text = await self._tool_loop(
+                stim,
+                messages,
+                image_blocks,
+                wants_search=wants_search,
+                wants_power=wants_power,
+                wants_action=wants_action,
+                effort=effort,
+                channel=channel,
+                conversation=conversation,
+                actions=actions,
+            )
+        elapsed = time.monotonic() - started
+
+        # 5. 收尾：去 markdown
+        if settings.strip_markdown:
+            reply_text = strip_markdown(reply_text)
+
+        # 6. 记进会话（失败和不进历史的路径由调用方拦截）
+        recorded = list(actions)
+        conversation.add_user(text)
+        conversation.add_assistant(reply_text or "（无正文）")
+        for tool_name, summary in recorded:
+            conversation.add_action(tool_name, summary)
+
+        reply = Reply(
+            text=reply_text,
+            actions=recorded,
+            elapsed=elapsed,
+        )
+        tc.actions = reply.actions
+        return reply
+
+    # —— 看图（原 dispatcher._describe_images） ——
+    async def describe_images(self, blocks: list[dict], text: str) -> str | None:
+        """先让模型"看图说话"，拿到一段客观描述，再回到正常对话流程。
+
+        即便没有独立的视觉模型也用这一套：图片直接喂给聊天模型时，
+        它容易只顾着描述画面、接不上上下文。先拆成两步就稳了。
+
+        返回 None 表示没走这条链路（关闭了描述）。
+        """
+        if not self.settings.vision_describe:
+            return None
+
+        prompt = (
+            "请把这张图片的内容如实转述出来，供另一个人参考。\n"
+            "如果图里有文字（题目、截图、文档、聊天记录、表格）：\n"
+            "- 逐字完整抄下来，保留换行、题号、选项、公式符号\n"
+            "- 不要概括，不要省略，不要改写，不要解题\n"
+            "如果是人物/场景/表情包：\n"
+            "- 三句话以内说清画面就行\n"
+            "只转述，不评价，不加语气词。"
+        )
+        if text.strip():
+            prompt += f"\n（对方配的文字：{text.strip()[:100]}）"
+
+        client = self.vision_llm or self.llm
+        model = None if self.vision_llm is not None else self.settings.vision_model
+        messages = [
+            {"role": "user", "content": [{"type": "text", "text": prompt}, *blocks]}
+        ]
+        stream_token = set_stream_sink(None)
+        try:
+            described = await client.chat(messages, model=model, max_tokens=900)
+        except LLMError as exc:
+            logger.warning("图片描述失败：%s", exc)
+            return "图片没看清"
+        finally:
+            reset_stream_sink(stream_token)
+        cleaned = (described or "").strip()[:1500]
+        return cleaned or "图片没看清"
+
+    # —— 工具循环（原 dispatcher._ask） ——
+    async def _tool_loop(
+        self,
+        stim: Stimulus,
+        messages,
+        image_blocks,
+        *,
+        wants_search: bool = False,
+        wants_power: bool = False,
+        wants_action: bool = False,
+        effort: str | None = None,
+        channel: Channel,
+        conversation,
+        actions: list[tuple[str, str]],
+    ) -> str:
+        settings = self.settings
+        client = (
+            self.vision_llm
+            if (image_blocks and self.vision_llm is not None)
+            else self.llm
+        )
+        model = settings.vision_model if (image_blocks and client is self.llm) else None
+        # 视觉模型只负责看图，不给它工具：它多半不支持 function calling
+        tools = self.tools.schemas(stim) if client is self.llm else []
+
+        # 没有工具就用最普通的一次调用
+        if not tools:
+            return await client.chat(
+                messages,
+                model=model,
+                thinking=effort,
+                max_tokens=settings.think_max_tokens if effort == "enabled" else None,
+            )
+
+        convo = list(messages)
+        last_text = ""
+        shots = 0
+        nudged = False
+        acted = False
+        for _ in range(max(1, settings.tool_rounds)):
+            message = await client.chat_raw(
+                convo,
+                model=model,
+                tools=tools,
+                thinking=effort,
+                max_tokens=settings.think_max_tokens if effort == "enabled" else None,
+            )
+            last_text = str(message.get("content") or "").strip()
+            calls = all_calls(message)
+            if not calls:
+                # 对方明说要搜 / 说开机关机，她却不调工具——推她一把
+                # 只在她一次都没动手时催，别在动完之后再催
+                if not acted and not nudged and wants_search and self.tools.search is not None:
+                    nudged = True
+                    convo.append({"role": "assistant", "content": last_text})
+                    convo.append(
+                        {
+                            "role": "user",
+                            "content": "（对方明确让你搜一下，先调用 web_search，别凭记忆回答）",
+                        }
+                    )
+                    continue
+                if (
+                    not acted
+                    and not nudged
+                    and wants_power
+                    and self.tools.emulator is not None
+                    and settings.emulator_tool
+                ):
+                    nudged = True
+                    convo.append({"role": "assistant", "content": last_text})
+                    convo.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "（你刚才只是在描述打算做什么，还没有真的动手。"
+                                "现在就调用 power_on_emulator 或 power_off_emulator，"
+                                "不要只回一句「我先试着开一下」）"
+                            ),
+                        }
+                    )
+                    continue
+                if (
+                    not acted
+                    and not nudged
+                    and wants_action
+                    and self.tools.phone is not None
+                    and settings.action_tool
+                ):
+                    nudged = True
+                    convo.append({"role": "assistant", "content": last_text})
+                    convo.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "（对方在让你操作手机，但你还一次工具都没调用。"
+                                "现在调用对应的工具：打开应用用 open_app（参数填中文名也行），"
+                                "点击用 tap，滑动用 swipe，返回用 press_key，看画面用 look_at_screen。"
+                                "不要只回一句「我点开」）"
+                            ),
+                        }
+                    )
+                    continue
+                if last_text:
+                    return last_text
+                break
+
+            assistant_turn: dict = {"role": "assistant", "content": last_text}
+            assistant_turn["tool_calls"] = calls
+            convo.append(assistant_turn)
+
+            for call in calls:
+                note, png, want_send = await self.tools.run(call, stim, conversation)
+                acted = True
+                actions.append(
+                    (
+                        str((call.get("function") or {}).get("name") or "工具"),
+                        note.replace("\n", " ").strip()[:60],
+                    )
+                )
+                if want_send and png is not None:
+                    if shots < settings.screen_shots_max:
+                        await channel.send_image(png, max_width=900)
+                        shots += 1
+                        note += "（已发给对方）"
+                    else:
+                        note += "（截图发送已达上限，这次没发出去）"
+
+                convo.append(
+                    {"role": "tool", "tool_call_id": call.get("id"), "content": note}
+                )
+                if png is not None:
+                    convo.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "（这是当前手机屏幕的截图）"},
+                                to_block(
+                                    png,
+                                    sniff_mime(png) or "image/png",
+                                    settings.vision_detail,
+                                ),
+                            ],
+                        }
+                    )
+
+        # 轮数用完还没收尾，就再要一次纯文本结论
+        try:
+            return await client.chat(convo, model=model, thinking=effort)
+        except LLMError:
+            return last_text or "我弄到一半，你可以再让我继续。"

@@ -1,0 +1,227 @@
+# Veyra
+
+跑在本机的桌面 AI 伙伴：有人格和记忆，能聊天、看图、联网搜索、读写 Word 文档、提醒日程；在 Windows 上还支持《明日方舟》与《崩坏：星穹铁道》日常脚本、桌宠小窗及桌面控制。
+
+> **只是想用起来** → 看 [使用说明.md](docs/使用说明.md)（启动、配模型、人格与记忆、扩展、手机访问、排错）。
+> 这份 README 是给**改代码**的人看的。
+
+## 现在是什么样
+
+| 能力 | 说明 |
+|---|---|
+| 入口与平台 | Windows：`Veyra.exe`（WebView2 窗口）+ 桌宠小窗；Linux / macOS：`./start.sh` 本地网页服务；三端均支持手机浏览器 / APK |
+| 人格与会话 | 每人格一套独立的人设、会话、记忆；`web:main` / `web:persona-a` / `web:<时间戳>` |
+| 记忆 | 常驻摘要（≤600 字，专名锚定）→ 批次摘要（每 20 条一句，只追加）→ 归档原文检索（SQLite FTS5 + BM25 增量索引 + 按天时间衰减）；外加精简全量注入的长期慢变量档案与可读可编辑的 Markdown 记忆笔记 |
+| 扩展 | 跨平台：提醒、待办、便签、天气、系统信息、`docgen` 写 Word；仅 Windows：MAA 明日方舟、三月七小助手（星铁）、关程序、桌宠、Windows 控制 |
+| 文档 | **收** Word（.doc/.docx）/ Excel（.xlsx）/ PDF / 纯文本 → 抽正文进对话；**产** `.docx`（`write_doc`：可按模板套排版、填占位符、指定目录） |
+| 搜索 | 三层：DeepSeek 原生服务端搜索（带引用摘要）→ 模型网关 `/tools/search` → Bing RSS / DuckDuckGo 抓取；启动日志会写走的是哪层 |
+| 语音 | TTS（本地 GPT-SoVITS / 千问云端 / 浏览器 speechSynthesis，纯标准库实现，兼容 Python 3.13+）、ASR（sherpa-onnx + SenseVoice） |
+| 手机 | 局域网 / Tailscale 浏览器直连，或 Capacitor 打包的 APK |
+
+## 快速开始
+
+### Windows
+
+```powershell
+# 正常用
+双击 D:\Veyra\Veyra.exe
+
+# 调试（纯服务模式，不自动退出）
+D:\Veyra\.python\python.exe D:\Veyra\app\chat_web.py --no-open
+```
+
+### Linux / macOS
+
+```bash
+# 安装运行依赖（Python 3.12+）
+pip install httpx python-docx
+
+# 以本地服务模式启动，浏览器打开终端打印的带令牌 URL
+./start.sh
+```
+
+### Docker（NAS / VPS 服务端部署）
+
+```bash
+# 一行启动，持久化挂载 ./data 目录，供手机或局域网浏览器访问
+docker compose up -d --build
+```
+
+### 构建 Windows 分发包
+
+```powershell
+# 生成 dist\Veyra-<版本>-win64-portable.zip；本机装有 Inno Setup 6 时同步输出 .exe 安装包
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+```
+
+> Linux / macOS 暂不提供桌宠小窗、游戏自动化与 Win32 桌面控制，相关扩展与开关会自动过滤或提示禁用。
+
+首次使用要配模型：**设置 → 开始**。细节见 [使用说明.md](docs/使用说明.md)。
+
+## 目录
+
+| 路径 | 说明 |
+|---|---|
+| `app\` | 可运行副本，**所有改动都在这里** |
+| `app\agent_core\` | 渠道无关内核：配置、会话、模型、工具表、记忆、检索、对话引擎 `engine\` |
+| `app\services\` | 服务层：`chat_bridge.py`（对话桥接）、`idle_watchdog.py`（宿主保活与单实例）、`tts/` 目录包（缓存/合成/进程管理）、记忆/档案/检索、扩展、ASR、远程访问、版本快照、游戏锁 |
+| `app\server\routes_*.py` | HTTP 接口（chat / config / memory / extensions / games / persona / versions / ui / app / pet / tts / media / proactive） |
+| `app\chat_web.py` | 精简 HTTP 服务入口（Handler、日志与启动装配；核心桥接已拆至 `services/chat_bridge.py`） |
+| `app\agent_setup.py` | 把 `Settings` 装配成 Agent（人格、记忆、工具表、扩展装载） |
+| `app\web\` | 前端：`chat.html` + `static\app.js` + `styles/*.css` + `panels/*.js` + `features/*.js`（SSE / 渲染 / 输入 / 人格 / 语音 / 朗读 / 多语言 / 外观等），**零构建、无 npm** |
+| `data\` | 运行数据：会话、记忆、归档、扩展、配置、日志、图片、版本快照 |
+| `mobile\` | Capacitor 工程（Android APK） |
+| `docs\` | 文档：`使用说明.md`（用户手册）、`ARCHITECTURE.md`、`handoff\`（开发日志）、`archive\`（历史归档） |
+| `tools\` | 统一门禁 `check.py`、构建脚本（图标、启动器、快捷方式）、真对话冒烟、QQ 记忆导入（历史用途） |
+| `examples\extensions\` | 扩展示例（`hello` 工具型、`reminder` 事件型） |
+| `runtime\` | `asr-venv`（ASR 依赖，装不进便携 Python）、`webview` 宿主运行时 |
+| `_removed\` | 下线组件与旧产物的历史副本（live2d、旧启动器、旧 exe、QQ 期的 state） |
+| `start.sh` | Linux / macOS 启动脚本（纯服务模式运行 `app/chat_web.py`） |
+| `Veyra.exe` | Windows 启动器（`launcher.cs` 编译，`/target:winexe`，无控制台） |
+| `desktop.pyw` | Windows 桌面入口：`pythonw` 跑它 → 接日志 → 进 `chat_web`（`--exit-if-idle 15`） |
+
+## 架构要点
+
+- **内核不认识渠道**：`agent_core` 只处理"一轮对话"；渠道（网页 / 终端 / 手机）只负责收与发。
+  `app\chat_local.py` 是最小渠道示例（约 200 行）。
+- **装配集中在一处**：`app\agent_setup.py`。加工具、改记忆策略、换摘要模型都从这里进。
+- **前端零构建**：标准库 `http.server` + SSE，没有打包步骤；静态资源由服务端按内容哈希自动加 `?v=`，改完刷新页面即可（不要手写版本号）。
+- **窗口双宿主**：优先 `host_webview.py`（WebView2，无 `--no-sandbox` 的安全债，支持托盘和桌宠窗）；
+  WebView2 不可用时回退 Chrome/Edge 的 `--app` 应用窗口（这条老路必须带 `--no-sandbox`，
+  原因见 [HANDOFF-T1.md](docs/handoff/HANDOFF-T1.md) §9）。参数集中在 `BROWSER_ARGS`，实际值写进日志。
+- **进程内扩展**：`data\extensions\<名字>\` 一份 `manifest.json` + 处理函数，见下节。
+
+## 安全边界
+
+| 闸 | 挡什么 |
+|---|---|
+| 只绑 `127.0.0.1` | 外部直接访问 |
+| Host 白名单 | DNS rebinding（`127.0.0.1` / `localhost`，否则 403） |
+| Origin 校验 | 任意网页偷偷 POST 到本机（带外部 Origin → 403） |
+| 启动令牌 | 别的本机程序调接口（`/api/*` 要 `?t=` 或 cookie） |
+
+- 令牌：`data\config\server.token`（首次生成，重启沿用）。`/api/health` 是唯一公开接口。
+- 手机访问是**另一个监听**（默认 8766，设置 → 习惯 → 手机访问 打开），同一套令牌；
+  远程端只放行本机/局域网/Tailscale 的 Host。
+- 扩展 = **允许它在本机跑代码**，只装自己信得过的。
+
+## 记忆（改这块之前先读）
+
+```
+L0 常驻摘要  ≤600 字，融合重写，承接当前状态、瞬时画面与近期走向
+L1 批次摘要  每归档 20 条追加一句 30~60 字，写进 archive 批次的 digest，只追加不改写
+L2 归档原文  本地 SQLite FTS5 + BM25 增量索引检索（memory_recall），命中按天衰减（半衰期 90 天、下限 0.25）
+L3 长期档案  关系 / 偏好 / 约定 / 进行中四槽慢变量（每槽 ≤4 条、总数 ≤14 条、≤550 字），未过期条目默认全量注入
+L4 记忆笔记  data\memory\notes\*.md，可读可编辑、带版本快照，自动参与每轮检索注入
+```
+
+- 一次压缩调用产出三段：`【这一批】` 一句话、`【摘要】` 当前状态、`【事实】` 跨周成立的慢变量事实（没有明确长期变化就留空）。
+- **归档不是删除**：轮次打 `archived` 标记后移出上下文，聊天记录照旧可翻。
+- **长期档案动静分离与全量注入**：瞬时场景动作归常驻摘要；长期档案只收跨周慢变量，要求写清主语并在校验层拦截瞬时画面与角色自身反应。档案收紧到 14 条 / 550 字以内，通过当轮 `recall_note` 默认全量注入未过期条目（不再靠关键词表漏召回，同时保持系统提示前缀缓存稳定）。
+- **事实档案支持更新/删除、即时记住与整表维护**：抽取结果可带 `op`（`update` 要 `target`、`delete` 只要 `target`），`pinned` 永不覆盖或删除；用户说出「记住 / 过敏 / 约好了」等线索时当轮异步写入并推前端支持一键撤销；非钉住条目满 5 条且间隔 ≥2 小时后，自动复用摘要模型整表收口（合并同义重复、保留最新矛盾约定、清理瞬时残留）。
+- **进行中 / 约定会过期**：30 / 45 天没再被提到就标 `retired`（不删、面板显示「（已过期）」、不再注入提示词）；这批对话里又提到会自动续命。
+- **摘要防漂移**：每次重写会把上一版里的专名（含大写/数字的 ASCII 词、`《书名号》`）写进提示词要求保留，模型漏了还会在代码里补回末尾 —— 不然「用 Tailscale 连 Veyra」会被压成「远程控制桌面」，几轮之后细节就没了。
+- **本地零依赖 FTS5 增量索引与快路径**：`recall_index.py` 内置 SQLite FTS5 + BM25，支持 append-only 尾部指纹增量追加、旧库自动补列与 `executemany` 批量写入，单文件与多文件检索统一走 FTS5（单字中文退回线性扫描）。每轮先走零延迟本地实体/直接关键词/笔记快路径，未命中且带旧事暗号时才调小模型改写查询；排序综合 BM25、90 天半衰期时间衰减（最低 0.25，无时间戳的导入副本不打折）、问答配对与长文本降权。
+- 摘要调用显式 `thinking="disabled"`：开思考会把 token 烧在推理上，正文变空。
+- 文件：`data\memory\{sessions,archive,imported,profiles,notes}\` 与 `data\memory\recall_fts.sqlite3`（全部按人格隔离）。
+
+## 扩展协议（api: 1）
+
+`data\extensions\<名字>\manifest.json` 声明四件事：
+
+| 字段 | 作用 |
+|---|---|
+| `tools` | 模型能调的工具，`handler` 写 `文件名:函数名` |
+| `events` | 自触发时机：`on_start` / `every N 秒` |
+| `envPrompt` | 注入系统提示词的一段能力说明 |
+| `config` | 声明式配置，界面自动出表单，存 `data\config\extensions.json` |
+| `platforms` | 可选，支持的 `sys.platform` 列表（如 `["win32"]`）；不匹配当前系统时自动禁用且不注入模型 |
+
+处理函数可多收一个 `ctx`：
+
+```python
+def tick(ctx):
+    ctx.say("到点了：喝口水")       # 以她的人设起一轮对话
+    ctx.path("state.json")          # 本扩展的数据文件
+    ctx.config.get("max_pending")   # 面板里配的值
+    ctx.bridge.emit({...})          # 需要推事件/图片给页面时
+    ctx.log.info("...")
+```
+
+装了不等于启用：默认关，在「扩展」页逐个打开；启用/改配置会重建 Agent，工具表立刻生效。
+坏 manifest 只在页面上报错，不影响其他扩展。
+
+## 跑测试与 CI
+
+```powershell
+# Windows（推荐：统一门禁，含 Python AST、JS 语法、C# 宿主编译与全量测试）
+D:\Veyra\.python\python.exe tools\check.py
+
+# Linux / macOS（自动跳过 C# 宿主编译）
+python3 tools/check.py
+```
+
+- GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三端矩阵上自动运行 `tools/check.py`。
+- 用例数**别在这里抄一份**（数字抄两处就会漂）；当前验收线统一维护在 `docs\NEW-SESSION-PROMPT.md` 铁律 2，由 `app\tests\test_doc_counts.py` 守卫。
+
+### 真对话冒烟
+
+```powershell
+D:\Veyra\.python\python.exe tools\smoke-chat.py
+```
+
+测试里的模型全是假的：接口 200、页面能渲染、窗口能开，都不代表**真的能说话**。
+宣布"做完了"之前，要么跑一次真对话，要么说明为什么没跑。
+
+## 已知坑
+
+- **便携版 Python 的 `sys.path` 里没有 `app\`**：新入口开头要自己把 `app\` 插到最前面，
+  否则 `import agent_core` 会失败或落到别的副本。
+- **`NO_PROXY` 里的 `[::1]`**：httpx 0.28 解析不了，报 `InvalidURL: Invalid port: ':1]'`；
+  改成 `127.0.0.1,localhost`。
+- **Edge 的应用窗口在这台机器上会崩**（页面灰屏）：和 Chrome 要 `--no-sandbox` 同源。
+  现在优先 WebView2 宿主，真遇到灰屏用 Chrome 打开黑窗口里打印的地址。
+- **MAA 扩展**：MAA 客户端和 Veyra 抢同一个游戏窗口，同时开着她会拒绝跑；
+  改完 MAA 配置要退出 MAA 再让她跑（配置可能还没落盘）。
+- **星铁扩展（m7a）**：走官方 `m7a.exe`（不需要管理员的 CLI），**判成败看退出码**，
+  不要从输出里猜。跑任务要管理员权限：`elevation=task`（用户开过「免 UAC」）不弹窗，`uac` 会弹。
+  它和 MAA **共用 `data\config\game-auto.lock`**，两边不会同时跑。
+  它的设置是安装目录的 `config.yaml`（413 个键、每个键带中文注释，那份注释就是键 ↔ 中文的映射）；
+  `m7a_config` 每次重读磁盘（无缓存），`m7a_set` 受 `feat_config_write` 开关控制（默认关），
+  且**定时 / 开机自启 / 完成后关机循环永远不给改**。
+- **改完代码要重启**：Python 改动重启 `pythonw.exe`；前端改动刷新页面即可（版本号由服务端按内容哈希自动注入）。
+- **`/api/quit` 不会自己关窗口**（2026-11-21 已修）：宿主每 3 秒探 `/api/health`，连续 2 次失败就自退。
+  这条探活依赖 `/api/health` 的路径且免令牌 —— 改那个端点时要同步 `tools\webview-host\host.cs`，
+  否则窗口会"刚起就退"。
+- **中文 JSON 只用「」**：`manifest.json` 的 `envPrompt` 里混进 ASCII 双引号会把 JSON 截断，
+  扩展**静默消失**（面板里看不到它，只有 `ConvertFrom-Json` 才报错）。`test_m7a.py` 里有 3 条测试盯着这点。
+- **`app_control`（关程序）只按白名单动手**：`_TARGETS` 里没有的进程永远关不掉（还带 `DENY`：
+  pythonw / Veyra / explorer / 系统进程）。另外**沙箱里 `CreateToolhelp32Snapshot` 只看到 ~32 个进程**
+  （受限视图），在 DSH 沙箱里验证 `app_find` 会误以为"没在跑" —— 要在非沙箱（MCP 的 PowerShell）里验。
+- **关 MuMu 必须连主程序一起关**：只关实例（`control … shutdown`）时主窗口 `MuMuNxMain.exe` 还在，
+  用户看到窗口没消失就是"没关"。所以还要 `MuMuManager main close`（不行再 `main kill`）。
+  更关键的是**报告由 `mumu_report()` 生成**：分项里刻意不出现「全部关闭」四个字，
+  那四个字只留给最终结论 —— 2026-11-21 就是因为分项说了"实例已全部关闭"，
+  她把半句加工成「模拟器已经全部关掉了」，而主窗口还开着。
+- **`.python\` 里现在多了 python-docx**（`docgen` 扩展要用）：靠 `tools\vendor-docx.py` 从本机别的
+  site-packages 拷进去，**每台机器一次**；`.python/` 是 gitignore 的，换机器要重跑。
+  那个目录**沙箱写不进去** —— 要用沙箱外的 MCP PowerShell 跑，脚本自带 `--check`。
+- **测网络延迟前先看系统代理**：`urllib` 默认走 Windows 系统代理。2026-11-28 开着
+  `127.0.0.1:7897` 时云端 TTS 要 4~10 秒，关掉后 1~2.6 秒 —— 那几秒全是 VPN。
+  （模型 API 可能需要代理，所以不能全局禁掉；真要禁也只针对国内服务。）
+- **带附件的用户消息，正文会进 `turn["content"]`**（模型要读），页面显示的靠
+  `services/doc_turn.display_for()` 折叠。改历史渲染时**不要直接吐 content**，否则刷新后整篇 Word 会糊在聊天里。
+
+## 文档索引
+
+| 文件 | 是什么 |
+|---|---|
+| [docs/使用说明.md](docs/使用说明.md) | 给使用者的完整手册 |
+| [docs/DOCGEN.md](docs/DOCGEN.md) | 让她写 Word：标记语法、套模板、保存目录、**来源闸**、搜索三层链 |
+| [docs/UI-CODE-MAP.md](docs/UI-CODE-MAP.md) | 前端改动定位表（含 🔒「不能换的行」） |
+| [docs/UI-BUTTON-BUBBLE.md](docs/UI-BUTTON-BUBBLE.md) | 只改按钮/气泡时的属性对照表 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 分层、契约、扩展点、现行目录与事件说明 |
+| [docs/archive/appplan.md](docs/archive/appplan.md) | 早期阶段规划归档（Phase 划分，仅作追溯） |
+| `docs\handoff\` | 开发交接日志（按日期），从 [docs/handoff/README.md](docs/handoff/README.md) 进；已归档任务单见 [docs/archive/](docs/archive/README.md) |
+| [docs/handoff/HANDOFF-T1.md](docs/handoff/HANDOFF-T1.md) | 桌面宿主阶段（Chrome `--no-sandbox` 的由来） |
+| [docs/NEW-SESSION-PROMPT.md](docs/NEW-SESSION-PROMPT.md) | 开新开发会话时贴给模型的提示词 |
