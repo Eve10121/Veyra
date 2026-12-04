@@ -1,0 +1,25 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "chat_safe": true,
+  "description": "查天气：今天/明天下不下雨、多少度、要不要带伞（open-meteo，不用 key）",
+  "envPrompt": "你能查天气。master 问「今天冷不冷」「明天要带伞吗」这类问题时，调用 get_weather（city 不填就用配置里的默认城市）。回答时用你自己的语气，把温度和要不要带伞说清楚，不要罗列字段。",
+  "config": {
+    "default_city": {
+      "label": "默认城市",
+      "type": "string",
+      "default": "盐城"
+    }
+  },
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "查某个城市现在的天气和未来两天的预报。",
+      "parameters": {
+        "city": "城市名，不填就用默认城市"
+      },
+      "handler": "weather.py:get_weather"
+    }
+  ]
+}

@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Veyra · 连接</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1c2430;
+    --muted: #6b7686;
+    --line: #e3e7ee;
+    --accent: #2f6df6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c;
+      --card: #1a2029;
+      --text: #e8edf5;
+      --muted: #8b97a8;
+      --line: #2a323d;
+      --accent: #5b8cff;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.55 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px max(20px, env(safe-area-inset-left)) 24px max(20px, env(safe-area-inset-right));
+  }
+  .card {
+    width: 100%;
+    max-width: 460px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 26px 22px 22px;
+  }
+  h1 { margin: 0 0 6px; font-size: 21px; letter-spacing: .5px; }
+  p.sub { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+  input {
+    width: 100%;
+    padding: 12px 13px;
+    font-size: 13px;
+    font-family: ui-monospace, Consolas, monospace;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  .slot { margin-bottom: 20px; }
+  .slot .row { margin-top: 10px; }
+  .row { display: flex; gap: 10px; margin-top: 16px; }
+  button {
+    flex: 1;
+    padding: 12px 14px;
+    font-size: 15px;
+    font-family: inherit;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+  }
+  button.ghost { background: transparent; border-color: var(--line); color: var(--muted); flex: 0 0 auto; }
+  button:disabled { opacity: .5; }
+  .hint { margin-top: 4px; font-size: 12.5px; color: var(--muted); line-height: 1.7; }
+  .hint code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .err { margin-top: 14px; font-size: 13px; color: #d9534f; }
+  .cur { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); word-break: break-all; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>Veyra</h1>
+  <p class="sub">连到电脑上那台 Veyra。手机和电脑共用同一段对话。</p>
+
+  <div class="slot">
+    <label for="lan" id="lanLabel">局域网（同一个 Wi-Fi）</label>
+    <input id="lan" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+           placeholder="http://192.168.x.x:8766/?t=…" />
+    <div class="row">
+      <button id="lanGo" type="button">用局域网连接</button>
+      <button id="lanFind" type="button" class="ghost" hidden>自动查找</button>
+    </div>
+  </div>
+
+  <div class="slot">
+    <label for="ts" id="tsLabel">Tailscale（在外面也能用）</label>
+    <input id="ts" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+           placeholder="https://xxxx.ts.net/?t=… 或 http://100.x.x.x:8766/?t=…" />
+    <div class="row">
+      <button id="tsGo" type="button">用 Tailscale 连接</button>
+    </div>
+  </div>
+
+  <div class="err" id="err" hidden></div>
+
+  <p class="hint">
+    在电脑的 Veyra 里打开「习惯 → 手机访问」，两条都在那儿：
+    <b>局域网</b> 那条在家用，<b>HTTPS（可安装）/ Tailscale</b> 那条在外面用。
+    整条粘进来（末尾的 <code>?t=…</code> 是访问令牌，别外传）。
+  </p>
+  <div class="cur" id="cur" hidden></div>
+  <div class="row">
+    <button id="clear" type="button" class="ghost">清除两条</button>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $lanLabel = document.getElementById('lanLabel');
+  const $tsLabel = document.getElementById('tsLabel');
+  const $lan = document.getElementById('lan');
+  const $ts = document.getElementById('ts');
+  const $lanGo = document.getElementById('lanGo');
+  const $lanFind = document.getElementById('lanFind');
+  const $tsGo = document.getElementById('tsGo');
+  const $clear = document.getElementById('clear');
+  const $err = document.getElementById('err');
+  const $cur = document.getElementById('cur');
+
+  const KEY_LAN = 'server_url_lan';
+  const KEY_TS = 'server_url_ts';
+  const KEY_LAST = 'server_url';   // 上次用的那条（开机自动连它）
+
+  // Capacitor 的偏好存储：**每次调用时现查**。
+  // 注入的 capacitor.js 有时晚于本页脚本（2026-11-19 实测：加载时 window.Capacitor 还没出现，
+  // 一次性判断会退回 localStorage，把存好的地址全读成空）。
+  function capPrefs() {
+    return (window.Capacitor && window.Capacitor.Plugins
+      && window.Capacitor.Plugins.Preferences) || null;
+  }
+  const prefs = {
+    async get(k) {
+      const cap = capPrefs();
+      if (cap) return ((await cap.get({ key: k })).value) || '';
+      return localStorage.getItem(k) || '';
+    },
+    async set(k, v) {
+      const cap = capPrefs();
+      if (cap) { await cap.set({ key: k, value: v }); } else { localStorage.setItem(k, v); }
+    },
+    async remove(k) {
+      const cap = capPrefs();
+      if (cap) { await cap.remove({ key: k }); } else { localStorage.removeItem(k); }
+    },
+  };
+
+  async function waitCapacitor(timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 3000);
+    while (!capPrefs() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  function mask(text) {
+    // 令牌只留头尾，免得截图/旁边人看见
+    return String(text).replace(/([?&]t=)([A-Za-z0-9_-]{4})[A-Za-z0-9_-]+([A-Za-z0-9_-]{2})/,
+      (_, p, a, b) => p + a + '…' + b);
+  }
+
+  function kindOf(url) {
+    // .ts.net 域名或 100.x 的 Tailscale 地址，其余当局域网
+    return /\.ts\.net|:\/\/100\.\d+\.\d+\.\d+/i.test(String(url || '')) ? 'ts' : 'lan';
+  }
+
+  function normalize(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return { error: '先粘一条地址' };
+    let url;
+    try { url = new URL(text); } catch (_) { return { error: '地址格式不对，要 http:// 或 https:// 开头' }; }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      return { error: '只支持 http / https' };
+    }
+    if (!url.searchParams.get('t')) {
+      return { error: '地址里没有 ?t= 令牌：请复制带令牌的整条链接' };
+    }
+    return { url: url.toString() };
+  }
+
+  function busy(on, text) {
+    $lanGo.disabled = on;
+    $tsGo.disabled = on;
+    if (on) {
+      (text === 'ts' ? $tsGo : $lanGo).textContent = '连接中…';
+    } else {
+      $lanGo.textContent = '用局域网连接';
+      $tsGo.textContent = '用 Tailscale 连接';
+    }
+  }
+
+  function showErr(msg) {
+    $err.textContent = msg;
+    $err.hidden = false;
+  }
+
+  async function connect(slot) {
+    const input = slot === 'ts' ? $ts : $lan;
+    const r = normalize(input.value);
+    $err.hidden = true;
+    if (r.error) {
+      showErr(r.error);
+      input.focus();
+      return;
+    }
+    await prefs.set(slot === 'ts' ? KEY_TS : KEY_LAN, r.url);
+    await prefs.set(KEY_LAST, r.url);
+    busy(true, slot);
+    // 用 href 而不是 replace：连不上时按返回键还能回到这一页换另一条
+    location.href = r.url;
+  }
+
+  $lanGo.addEventListener('click', () => connect('lan'));
+  $tsGo.addEventListener('click', () => connect('ts'));
+
+  // —— 局域网自动发现 ——
+  // 电脑每 3 秒往 udp/47667 广播一次自己的地址；原生插件 LanFinder 收到就返回。
+  // 浏览器里没有这个插件，按钮就不显示，还是手粘地址。
+  // 插件代理是原生注入的 capacitor.js 建的，可能比这段脚本晚一点，
+  // 所以不要在加载时用一次性的 const，每次用的时候现查（2026-11-19 实测：按钮一直是 hidden）。
+  function lanFinder() {
+    return (window.Capacitor && window.Capacitor.Plugins
+      && window.Capacitor.Plugins.LanFinder) || null;
+  }
+
+  async function startFind() {
+    const finder = lanFinder();
+    if (!finder || !finder.find) return;
+    $lanFind.disabled = true;
+    $lanFind.textContent = '正在找…';
+    $err.hidden = true;
+    try {
+      const res = await finder.find();
+      const url = res && res.url;
+      if (!url) {
+        showErr('没找到电脑——确认手机和电脑连的是同一个 Wi-Fi（路由器开了 AP 隔离也会找不到）');
+        return;
+      }
+      $lan.value = url;
+      await connect('lan');
+    } catch (exc) {
+      showErr('查找失败：' + (exc && exc.message ? exc.message : exc));
+    } finally {
+      $lanFind.disabled = false;
+      $lanFind.textContent = '自动查找';
+    }
+  }
+
+  $lanFind.addEventListener('click', startFind);
+
+  $clear.addEventListener('click', async () => {
+    for (const k of [KEY_LAN, KEY_TS, KEY_LAST]) await prefs.remove(k);
+    $lan.value = '';
+    $ts.value = '';
+    $cur.hidden = true;
+    $err.hidden = true;
+    $lan.focus();
+  });
+
+  // 从远程页返回（连不上、按返回键）时把按钮恢复，别卡在「连接中…」
+  window.addEventListener('pageshow', () => {
+    busy(false);
+    if ($lan.value || $ts.value) {
+      showErr('没连上？换另一条试试，或者检查地址末尾的 ?t=… 令牌。');
+    }
+  });
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  (async () => {
+    // 注入的 capacitor.js 可能很晚才到（2026-11-19 实测：3 秒不够）——最多等 20 秒
+    for (let i = 0; i < 400 && !capPrefs(); i++) {
+      await sleep(50);
+    }
+    let lan = await prefs.get(KEY_LAN);
+    let ts = await prefs.get(KEY_TS);
+    const last = await prefs.get(KEY_LAST);
+
+    // 老版本只存了一个服务器地址，按它长得像谁归到对应那一栏
+    if (!lan && !ts && last) {
+      if (kindOf(last) === 'ts') {
+        ts = last;
+        await prefs.set(KEY_TS, last);
+      } else {
+        lan = last;
+        await prefs.set(KEY_LAN, last);
+      }
+    }
+
+    if (lan) $lan.value = lan;
+    if (ts) $ts.value = ts;
+    if (last) {
+      $cur.textContent = '上次连接：' + mask(last);
+      $cur.hidden = false;
+      // 标一下上次用的是哪条，但不自动跳：上次那条可能已经用不了了
+      // （比如 Tailscale 关了），自动跳只会停在错误页，还退不回来。
+      const label = kindOf(last) === 'ts' ? $tsLabel : $lanLabel;
+      label.textContent = label.textContent + ' · 上次用的';
+    }
+    busy(false);
+
+    // 等 LanFinder 插件就绪（同样最多 20 秒），出现后显示「自动查找」
+    for (let i = 0; i < 400 && !lanFinder(); i++) {
+      await sleep(50);
+    }
+    if (lanFinder()) {
+      $lanFind.hidden = false;
+      // 第一次用（局域网栏空着）就直接在同一个 Wi-Fi 里找，不用粘地址
+      if (!lan) {
+        startFind();
+      }
+    }
+  })();
+})();
+</script>
+</body>
+</html>

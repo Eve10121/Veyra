@@ -1,0 +1,238 @@
+package com.veyra.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * 壳的自我更新：问电脑上的 `/api/app/version`，versionCode 比本地大就下载新 APK 并调起系统安装器。
+ *
+ * 网页那层（chat.html / app.js）本来就是每次从电脑上加载的，不用发版；
+ * 只有壳里的原生代码（通知服务、图标、权限）变了才需要这条路。
+ */
+final class UpdateChecker {
+
+    private static final String TAG = "VeyraUpdate";
+    private static final String PREFS = "CapacitorStorage";
+    private static final String KEY_URL = "server_url";
+    private static final long THROTTLE_MS = 60L * 60L * 1000L; // 一小时最多查一次
+
+    private static long lastCheckAt = 0L;
+
+    static final class Release {
+        int versionCode;
+        String versionName;
+        String notes;
+        String url;
+    }
+
+    interface OnRelease {
+        /** 没有新版本 / 没配地址 / 查失败都回调 null。 */
+        void onRelease(Release release);
+    }
+
+    private UpdateChecker() {}
+
+    private static String serverUrl(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return sp.getString(KEY_URL, null);
+    }
+
+    /**
+     * 一行一条的调试记录，写在 cacheDir/update-check.log。
+     * （Java 连注释里都认反斜杠加 u 的转义，所以路径一律用正斜杠写。）
+     * 这台手机上 logcat 基本读不到（缓冲区只有十几行），排查只能靠这个：
+     * `adb shell run-as com.veyra.app cat cache/update-check.log`
+     */
+    private static void trace(Context ctx, String line) {
+        try {
+            File file = new File(ctx.getCacheDir(), "update-check.log");
+            if (file.length() > 8192) {
+                file.delete();
+            }
+            String stamp = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            try (FileOutputStream fos = new FileOutputStream(file, true)) {
+                fos.write((stamp + " " + line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) {
+            // 记不下来也不能影响更新
+        }
+    }
+
+    static int currentVersionCode(Context ctx) {
+        try {
+            return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionCode;
+        } catch (Exception exc) {
+            return 0;
+        }
+    }
+
+    static void check(Activity activity, OnRelease callback) {
+        final Context app = activity.getApplicationContext();
+        final String raw = serverUrl(app);
+        if (raw == null || raw.trim().isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastCheckAt < THROTTLE_MS) {
+            return;
+        }
+        lastCheckAt = now;
+        final int mine = currentVersionCode(app);
+        trace(app, "check start mine=" + mine + " url=" + raw);
+        new Thread(() -> {
+            Release found = null;
+            try {
+                String base = Sse.baseUrl(raw);
+                String token = Sse.tokenFrom(raw);
+                trace(app, "parsed base=" + base + " token=" + (token == null ? "null" : "ok"));
+                if (base != null && token != null) {
+                    JSONObject obj = getJson(base + "/api/app/version", token);
+                    trace(app, "version resp=" + obj);
+                    if (obj != null && obj.optBoolean("available")) {
+                        int code = obj.optInt("versionCode", 0);
+                        if (code > mine) {
+                            found = new Release();
+                            found.versionCode = code;
+                            found.versionName = obj.optString("versionName", "");
+                            found.notes = obj.optString("notes", "");
+                            found.url = obj.optString("url", "/api/app/apk");
+                        }
+                    }
+                }
+            } catch (Exception exc) {
+                trace(app, "check fail " + exc);
+                Log.w(TAG, "查版本失败：" + exc);
+            }
+            final Release result = found;
+            trace(app, "check done -> " + (result == null ? "无更新" : ("v" + result.versionCode)));
+            new Handler(Looper.getMainLooper()).post(() -> callback.onRelease(result));
+        }, "veyra-update-check").start();
+    }
+
+    static void downloadAndInstall(Activity activity, Release release) {
+        final Context app = activity.getApplicationContext();
+        final String raw = serverUrl(app);
+        if (raw == null) {
+            return;
+        }
+        Toast.makeText(app, "正在下载新版本…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                String base = Sse.baseUrl(raw);
+                String token = Sse.tokenFrom(raw);
+                if (base == null || token == null) {
+                    throw new IllegalStateException("服务器地址没配");
+                }
+                File dir = new File(app.getCacheDir(), "update");
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    throw new IllegalStateException("建不了缓存目录");
+                }
+                File apk = new File(dir, "veyra.apk");
+                trace(app, "download start " + base + release.url);
+                download(base + release.url, token, apk);
+                trace(app, "download ok " + apk.length() + " 字节");
+                Log.i(TAG, "新版本已下载：" + apk.length() + " 字节");
+                new Handler(Looper.getMainLooper()).post(() -> install(activity, apk));
+            } catch (Exception exc) {
+                trace(app, "download fail " + exc);
+                Log.w(TAG, "下载失败：" + exc);
+                new Handler(Looper.getMainLooper()).post(
+                        () -> Toast.makeText(app, "下载失败：" + exc.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }, "veyra-update-download").start();
+    }
+
+    private static void install(Activity activity, File apk) {
+        trace(activity, "install apk=" + apk.length() + " 字节");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            // 还没允许「安装未知应用」：把用户送到那个开关，回来再点一次更新
+            trace(activity, "没有「安装未知应用」权限，跳设置");
+            Toast.makeText(activity, "先允许 Veyra 安装应用，再点一次更新", Toast.LENGTH_LONG).show();
+            try {
+                activity.startActivity(new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + activity.getPackageName())));
+            } catch (Exception exc) {
+                Log.w(TAG, "打不开安装权限页：" + exc);
+            }
+            return;
+        }
+        Uri uri = FileProvider.getUriForFile(
+                activity, activity.getPackageName() + ".fileprovider", apk);
+        Intent it = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        trace(activity, "调起系统安装器 " + uri);
+        activity.startActivity(it);
+    }
+
+    private static JSONObject getJson(String url, String token) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setRequestProperty("X-Auth-Token", token);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
+        try {
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+            return new JSONObject(sb.toString());
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static void download(String url, String token, File out) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setRequestProperty("X-Auth-Token", token);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(60000);
+        conn.connect();
+        if (conn.getResponseCode() != 200) {
+            conn.disconnect();
+            throw new IllegalStateException("HTTP " + conn.getResponseCode());
+        }
+        try (InputStream in = conn.getInputStream();
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                fos.write(buffer, 0, n);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+}

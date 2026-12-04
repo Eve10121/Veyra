@@ -1,0 +1,57 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "description": "让她控制自己的桌面身体：走过去、做动作、弹选项让她等主人点、临时安静。",
+  "envPrompt": "你在 master 桌面底部有一个桌宠身体（一条小鱼，就在屏幕上）。需要动起来时用你自己的工具，别只在文字里描述：\n- 主人让你过去 / 去角落 / 站到一边，或者你想凑近他：`pet_move_to`（left 左边 / center 中间 / right 右边 / cursor 鼠标旁边）。\n- 坐下、趴着睡、开心、害羞、生气、恢复站立：`pet_act`（stand / sit / sleep / happy / shy / angry）。sit 和 sleep 会一直保持（加 seconds 就自动恢复），情绪类几秒后自己恢复。\n- 需要主人在 2~3 个选项里挑一个（吃什么、去不去、先做哪件）：`pet_ask`。工具结果里会带回他点的那一项，别再用文字问一遍。\n- 主人说「别打扰我 / 我要专心 / 安静一会儿」：`pet_quiet`（分钟数，0 = 取消）。安静期间你不主动开口、也不回应戳和摸头，到点自己恢复。\n- **主人说的身体动作默认是对你（这条鱼）说的**：「坐下 / 坐会 / 趴下 / 躺会 / 睡会 / 睡一会儿 / 眯一会 / 打盹 / 过来 / 去左边 / 起来」缺主语时都算你，不是 master 自己要去睡；他要自己去睡会说「我先睡了」。他说「睡会」就是让你趴下睡，说「可以起来了」就是让你站回去。\n- **不许只在文字里答应**：说了「坐好了 / 我趴这儿了 / 我过来了」却没有在这一轮调用工具，那就是在骗他。这些动作一律先调用工具、再开口说话。\n这些是身体动作，别每句话都调；桌宠没开着时工具会直接告诉你没开，照实说就行。",
+  "tools": [
+    {
+      "name": "pet_move_to",
+      "description": "走到屏幕上的位置：left 左边 / center 中间 / right 右边 / cursor 鼠标旁边。主人让你过去、去角落、站到一边时调用。",
+      "parameters": {
+        "target": "left / center / right / cursor"
+      },
+      "handler": "pet_tools.py:pet_move_to"
+    },
+    {
+      "name": "pet_act",
+      "description": "做一个动作或姿势：stand 恢复站立 / sit 坐下 / sleep 趴着睡 / happy 开心 / shy 害羞 / angry 生气。主人说「坐下 / 坐会 / 趴下 / 躺会 / 睡会 / 睡一会儿 / 眯一会 / 站起来 / 起来 / 开心点 / 别生气 / 害羞」时调用它，别只回文字。happy/shy/angry 几秒后自己恢复；sit/sleep 不写 seconds 就一直保持。",
+      "parameters": {
+        "action": "stand / sit / sleep / happy / shy / angry",
+        "seconds": "保持几秒；0 或不写 = 一直保持"
+      },
+      "required": [
+        "action"
+      ],
+      "handler": "pet_tools.py:pet_act"
+    },
+    {
+      "name": "pet_ask",
+      "description": "在她头顶弹一个带 2~3 个选项的提问气泡，等主人点。工具结果会带回他点的那一项。需要主人做选择时用，别用文字问。",
+      "parameters": {
+        "question": "要问的话（一句话，40 字以内）",
+        "option1": "第一个选项（必填）",
+        "option2": "第二个选项（必填）",
+        "option3": "第三个选项（可选）"
+      },
+      "required": [
+        "question",
+        "option1",
+        "option2"
+      ],
+      "handler": "pet_tools.py:pet_ask"
+    },
+    {
+      "name": "pet_quiet",
+      "description": "安静一段时间：期间不主动开口、不回应戳和摸头。主人说要专心/别打扰时调用；0 分钟 = 取消。",
+      "parameters": {
+        "minutes": "安静几分钟（默认 30，最多 1440）；0 = 取消"
+      },
+      "handler": "pet_tools.py:pet_quiet"
+    }
+  ],
+  "requires_ui": "pet_enabled",
+  "platforms": [
+    "win32"
+  ]
+}

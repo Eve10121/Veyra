@@ -1,0 +1,18 @@
+{
+  "appId": "com.veyra.app",
+  "appName": "Veyra",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": ["*"]
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon_config_sample",
+      "iconColor": "#3b6ef6"
+    }
+  }
+}

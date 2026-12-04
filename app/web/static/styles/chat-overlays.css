@@ -1,0 +1,488 @@
+/* ════════════════════════════════════════════════════════════════
+   消息操作：右键菜单 / 多选删除（2026-11-13）
+   ════════════════════════════════════════════════════════════════ */
+.msg-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 138px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 14px 34px rgba(17, 24, 39, .2);
+}
+.msg-menu[hidden] { display: none; }
+.msg-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 9px;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.msg-menu button:hover { background: var(--panel-hover); }
+.msg-menu .mi { width: 16px; font-size: 13px; opacity: .7; text-align: center; }
+
+#log.selecting { user-select: none; -webkit-user-select: none; }
+/* 消息行和事件行（reminder 之类）在多选模式下都要能点 */
+#log.selecting > .row,
+#log.selecting > .sysnote {
+  position: relative;
+  cursor: pointer;
+  border-radius: 14px;
+  transition: background .12s, box-shadow .12s;
+}
+#log.selecting > .row[data-id]:hover,
+#log.selecting > .sysnote[data-id]:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+#log.selecting > .row.picked,
+#log.selecting > .sysnote.picked {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.pick {
+  position: absolute;
+  left: -26px;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong, #cfd4dd);
+  background: var(--panel);
+  display: grid;
+  place-items: center;
+}
+.picked .pick {
+  border-color: var(--accent);
+  background: var(--accent-fill);
+}
+.picked .pick::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  margin-top: -2px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.pick-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: 0 14px 34px rgba(17, 24, 39, .22);
+  font-size: 13px;
+  color: var(--text-soft);
+}
+.pick-bar[hidden] { display: none; }
+
+/* 高危工具人工确认卡片（HITL） */
+.tool-confirm-card {
+  margin: 10px auto;
+  max-width: 560px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 18px rgba(17, 24, 39, .08);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tool-confirm-card.resolved {
+  opacity: .72;
+  border-color: var(--line);
+}
+.tool-confirm-card .tc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tool-confirm-card .tc-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.tool-confirm-card .tc-status {
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+.tool-confirm-card .tc-args {
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--panel-hover);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+.tool-confirm-card .tc-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tool-confirm-card .tc-actions button {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.tool-confirm-card .tc-actions button.primary {
+  border-color: var(--accent);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.tool-confirm-card .tc-actions button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.pick-bar button {
+  min-height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pick-bar #pickDel {
+  border: none;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.pick-bar #pickDel[disabled] { opacity: .45; cursor: default; }
+.pick-bar #pickCancel {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-soft);
+}
+/* 「游戏」卡片里的任务参数（details 折叠） */
+.panel .game-config {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.panel .game-config > summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 500;
+  user-select: none;
+}
+.panel .game-config .ext-config {
+  margin-top: 10px;
+}
+
+/* 「扩展」卡片里的设置：同样做成通栏内嵌面板 */
+.panel .ext-config-box {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.panel .ext-config-box > summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 500;
+  user-select: none;
+}
+.panel .ext-config-box .ext-config {
+  margin-top: 10px;
+}
+
+
+/* ════════════════════════════════════════════════════════════════
+   会话模式（§75）：对话 / 工作任务
+   顶栏一个胶囊 + 下拉，服务端按模式收窄工具表（ext_tools / chat_safe）。
+   ════════════════════════════════════════════════════════════════ */
+
+.mode-wrap {
+  position: relative;
+  flex: none;
+  /* 让外层和胶囊严丝合缝：placeModeMenu() 是按胶囊的 rect 算坐标的，
+     行盒的基线间隙会让外层比胶囊高几像素。 */
+  display: flex;
+}
+
+header button.mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+header button.mode-chip::after {
+  content: "▾";
+  font-size: 10px;
+  opacity: 0.6;
+  transform: translateY(-1px);
+}
+header button.mode-chip[data-mode="chat"] {
+  color: #0f766e;
+  border-color: rgba(13, 148, 136, 0.35);
+  background: rgba(13, 148, 136, 0.08);
+}
+header button.mode-chip[data-mode="chat"]:hover {
+  color: #0f766e;
+  border-color: rgba(13, 148, 136, 0.55);
+  background: rgba(13, 148, 136, 0.14);
+}
+header button.mode-chip[data-mode="work"] {
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.1);
+}
+header button.mode-chip[data-mode="work"]:hover {
+  color: #92400e;
+  border-color: rgba(245, 158, 11, 0.6);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.mode-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  width: 252px;
+  /* 手机竖屏只有 390 左右：宽度和位置由 app.js 的 placeModeMenu() 按胶囊位置夹进视口，
+     这里留一个兜底，保证不会比屏幕还宽。 */
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 作者样式里的 display:flex 会盖掉 UA 的 [hidden]{display:none}，
+   不写这一条，hidden 属性等于没加——菜单一直挂着、再点也收不回去（2026-11-18 实测）。 */
+.mode-menu[hidden] {
+  display: none !important;
+}
+
+header .mode-menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+  cursor: pointer;
+  transform: none;
+}
+header .mode-menu button:hover {
+  background: var(--panel-hover);
+  transform: none;
+}
+header .mode-menu button.on {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+header .mode-menu button b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+header .mode-menu button span {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* 顶栏更多操作（⋯）下拉菜单：收纳低频「重载对话」与高风险「清空对话」 */
+.more-wrap {
+  position: relative;
+  flex: none;
+  display: flex;
+}
+header button.more-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+.more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 210px;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.more-menu[hidden] {
+  display: none !important;
+}
+header .more-menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+  cursor: pointer;
+  transform: none;
+}
+header .more-menu button:hover {
+  background: var(--panel-hover);
+  transform: none;
+}
+header .more-menu button b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+header .more-menu button span {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+header .more-menu button.danger-item b {
+  color: var(--bad);
+}
+header .more-menu button.danger-item:hover {
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
+/* 手机访问：标题单独一行，地址和按钮同一行居中对齐。
+   以前标题和输入框一起塞在 <label> 里，.panel .row 是 align-items:center，
+   按钮会按"标题+输入框"整体居中，看起来比输入框高半截（2026-11-19 实测）。 */
+.remote-caption {
+  margin: 12px 0 6px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-soft);
+}
+.panel .row > #remoteUrl {
+  flex: 1 1 520px;
+  min-width: 220px;
+}
+
+/* ── 点图片看大图（2026-11-19）────────────────────────────────────── */
+.shot,
+.attach-thumb { cursor: zoom-in; }
+.img-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(8, 10, 14, .93);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+.img-viewer[hidden] { display: none !important; }
+.img-viewer img {
+  max-width: 100%;
+  max-height: 100%;
+  transform-origin: center center;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  will-change: transform;
+}
+.img-viewer button {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .28);
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+html.img-open,
+html.img-open body { overflow: hidden; }
+
+/* ── 手机：顶栏不换行，靠"瘦身"塞下（2026-11-23） ─────────────────────
+ * 用户问「换行会不会太臃肿」——会：顶栏是常驻区域，两行一直占着。
+ * 真正的问题不是缺宽度，而是 header 里的按钮被 flex 压缩，文字才竖排。
+ * 所以：按钮不许压缩 + 名字省略号截断 + 内边距收紧，一行放得下。 */
+@media (max-width: 520px) {
+  header {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  header .who {
+    max-width: 96px;
+    min-width: 0;
+  }
+  header .who h1,
+  header .who p {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  header > button {
+    flex: none;
+    white-space: nowrap;
+    padding: 0 8px;
+    min-height: 32px;
+    font-size: 12.5px;
+  }
+  header .mode-chip {
+    padding: 0 8px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+}
+
+/* 极窄（iPhone SE 这类 375px）：再让一步，把最不常用的「重载」收起来。
+ * 它只是重新拉一次历史，手机上换个会话就能达到同样效果。 */
+@media (max-width: 380px) {
+  header #reload {
+    display: none;
+  }
+}
+

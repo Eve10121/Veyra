@@ -1,0 +1,47 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "description": "到点提醒：master 说「X 分钟后提醒我」时用它，到点她会主动开口",
+  "envPrompt": "你有提醒能力。master 说「X 分钟后提醒我」「半小时后叫我」时，调用 add_reminder（minutes 是分钟数，what 是提醒内容）。到点后系统会给你一条「（事件·reminder）」消息，你要用自己的口吻提醒他，不要复述参数或说「事件」这个词。他问「还有哪些提醒」时用 list_reminders。",
+  "config": {
+    "max_pending": {
+      "label": "最多同时保留几条",
+      "type": "number",
+      "default": 20,
+      "min": 1,
+      "max": 100
+    },
+    "default_minutes": {
+      "label": "没说时间时默认几分钟",
+      "type": "number",
+      "default": 10,
+      "min": 1,
+      "max": 180
+    }
+  },
+  "events": [
+    {
+      "type": "every",
+      "interval": 20,
+      "handler": "reminder.py:tick"
+    }
+  ],
+  "tools": [
+    {
+      "name": "add_reminder",
+      "description": "在 N 分钟后提醒 master 一件事。到点会主动开口。",
+      "parameters": {
+        "minutes": "多少分钟后，可以写小数（0.5 = 30 秒）",
+        "what": "要提醒的内容"
+      },
+      "handler": "reminder.py:add"
+    },
+    {
+      "name": "list_reminders",
+      "description": "看看还有哪些提醒没到点。",
+      "parameters": {},
+      "handler": "reminder.py:pending"
+    }
+  ]
+}

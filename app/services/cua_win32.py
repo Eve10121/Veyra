@@ -1,0 +1,426 @@
+r"""PC 桌面视觉与窗口辅助（纯 ctypes 调 user32 / gdi32，不装第三方包）。
+
+说明：原 `pc_cua` 键鼠注入扩展已在 2026-11-21 下线，这里保留实际仍在使用的能力：
+- 本地整屏截图与局部放大（`win_shot` / `win_look(image=true)`）
+- `cua_permission` 开关判定（`ENGINE.enabled()` / `ENGINE.permission()`）
+- 锁屏检测（`session_locked()`）
+- 应用标题精准匹配（`title_matches()`，供 `app_launcher.py` 复用）
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import struct
+import time
+import zlib
+
+from services import ui_prefs
+
+logger = logging.getLogger("cua")
+
+# —— GDI / 常量 ——
+SRCCOPY = 0x00CC0020
+CAPTUREBLT = 0x40000000
+HALFTONE = 4
+DIB_RGB_COLORS = 0
+NULL_BRUSH = 5          # GetStockObject(NULL_BRUSH)：空心画刷，画圈不填
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+# 物理屏幕尺寸（GetDeviceCaps 的索引）：非 DPI 感知进程里 SM_CXSCREEN 给的是逻辑尺寸，
+# 而 StretchBlt 从屏幕 DC 抓的是物理像素 —— 两者混用就只截到屏幕左上角一块
+DESKTOPHORZRES = 118
+DESKTOPVERTRES = 117
+
+
+class CuaUnavailable(RuntimeError):
+    """这台机器上跑不了（非 Windows、进程权限不够之类）。"""
+
+
+_HAS_WINDLL = hasattr(ctypes, "windll")
+if _HAS_WINDLL:  # pragma: no cover - 非 Windows 上导入不炸，调用才炸
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD),
+            ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG),
+            ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD),
+            ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD),
+            ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG),
+            ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
+
+    class BITMAPINFO(ctypes.Structure):
+        _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+else:
+    wintypes = None
+    user32 = gdi32 = None
+    BITMAPINFOHEADER = BITMAPINFO = None
+
+
+def _bind() -> None:
+    """把用到的 Win32 函数签名钉死（x64 上不钉会把句柄截断）。"""
+    if not _HAS_WINDLL:
+        return
+    u, g = user32, gdi32
+    u.GetDC.argtypes = (wintypes.HWND,)
+    u.GetDC.restype = wintypes.HDC
+    u.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
+    u.GetSystemMetrics.argtypes = (ctypes.c_int,)
+    u.GetSystemMetrics.restype = ctypes.c_int
+    u.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+    g.GetDeviceCaps.argtypes = (wintypes.HDC, ctypes.c_int)
+    g.GetDeviceCaps.restype = ctypes.c_int
+    g.CreateCompatibleDC.argtypes = (wintypes.HDC,)
+    g.CreateCompatibleDC.restype = wintypes.HDC
+    g.CreateDIBSection.argtypes = (
+        wintypes.HDC,
+        ctypes.POINTER(BITMAPINFO),
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_void_p),
+        wintypes.HANDLE,
+        wintypes.DWORD,
+    )
+    g.CreateDIBSection.restype = wintypes.HBITMAP
+    g.SelectObject.argtypes = (wintypes.HDC, wintypes.HGDIOBJ)
+    g.SelectObject.restype = wintypes.HGDIOBJ
+    g.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
+    g.DeleteDC.argtypes = (wintypes.HDC,)
+    g.SetStretchBltMode.argtypes = (wintypes.HDC, ctypes.c_int)
+    g.StretchBlt.argtypes = (
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.DWORD,
+    )
+    g.CreatePen.argtypes = (ctypes.c_int, ctypes.c_int, wintypes.COLORREF)
+    g.CreatePen.restype = wintypes.HPEN
+    g.GetStockObject.argtypes = (ctypes.c_int,)
+    g.GetStockObject.restype = wintypes.HGDIOBJ
+    g.Ellipse.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+
+
+_bind()
+
+
+# —— 像素与 PNG（不依赖 Pillow）——————————————————————————————————
+
+
+def bgra_to_rgb(bits: bytes, width: int, height: int) -> bytes:
+    """BGRA → RGB。三段扩展切片赋值，全是 C 速度（1M 像素约 10ms）。"""
+    total = width * height
+    if len(bits) < total * 4:
+        raise CuaUnavailable(f"像素数据不够：{len(bits)} < {total * 4}")
+    out = bytearray(total * 3)
+    out[0::3] = bits[2::4]   # R
+    out[1::3] = bits[1::4]   # G
+    out[2::3] = bits[0::4]   # B
+    return bytes(out)
+
+
+def png_rgb(width: int, height: int, rgb: bytes) -> bytes:
+    """最小 PNG 编码器：8 位真彩、无 alpha、每行 filter=0。"""
+    stride = width * 3
+    raw = b"".join(
+        b"\x00" + rgb[i * stride:(i + 1) * stride] for i in range(height)
+    )
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw, 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def read_png_size(png: bytes) -> tuple[int, int]:
+    """读 PNG 的宽高（离线自检 / 工具回话用，不做完整解码）。"""
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) < 24:
+        raise ValueError("不是 PNG")
+    width, height = struct.unpack(">II", png[16:24])
+    return width, height
+
+
+# —— 截图几何（纯函数，可单测）——————————————————————————————
+
+
+def shot_plan(
+    logical: tuple[int, int],
+    physical: tuple[int, int],
+    max_width: int = 1024,
+    max_height: int = 640,
+) -> dict:
+    """算截图的尺寸和「图 → 点按」换算比。"""
+    lw, lh = max(1, int(logical[0])), max(1, int(logical[1]))
+    pw, ph = max(1, int(physical[0])), max(1, int(physical[1]))
+    shrink = min(1.0, max_width / float(pw), max_height / float(ph))
+    shot_w = max(1, int(round(pw * shrink)))
+    shot_h = max(1, int(round(ph * shrink)))
+    return {
+        "size": (shot_w, shot_h),
+        "scale": shot_w / float(lw),
+        "logical": (lw, lh),
+        "physical": (pw, ph),
+    }
+
+
+# —— 窗口标题匹配（供 app_launcher.py 使用）——————————————————————
+
+_TITLE_SEPARATORS = (" - ", " – ", " — ", " | ", ": ")
+
+
+def title_matches(title: str, wanted: str) -> bool:
+    """标题是不是在说这个应用（整句 / 词首 / 某一段等于或结尾是它）。"""
+    line = str(title or "").lower()
+    name = str(wanted or "").strip().lower()
+    if not name:
+        return False
+    if line == name:
+        return True
+    if line.startswith(name):
+        rest = line[len(name):len(name) + 1]
+        if not rest or not (rest.isalnum() or rest == "_"):
+            return True
+    for piece in _split_title(line):
+        text = piece.strip()
+        if text == name or text.endswith(" " + name):
+            return True
+    return False
+
+
+def _split_title(line: str) -> list[str]:
+    """按 Windows 的标题分隔符切成几段（没有分隔符就是整句一段）。"""
+    parts = [line]
+    for sep in _TITLE_SEPARATORS:
+        next_parts: list[str] = []
+        for part in parts:
+            next_parts.extend(part.split(sep))
+        parts = next_parts
+    return parts
+
+
+class CuaEngine:
+    """桌面权限开关与本地整屏截图引擎（`ENGINE`）。"""
+
+    def __init__(self) -> None:
+        self._last_shot: dict | None = None
+        self._last_shot_at = 0.0
+
+    def permission(self) -> str:
+        try:
+            value = str(ui_prefs.load().get("cua_permission") or "off")
+        except Exception:  # noqa: BLE001 - 读不到偏好就当没开
+            logger.warning("读 cua_permission 失败，按 off 处理", exc_info=True)
+            return "off"
+        return value if value in ("off", "ask-each-turn", "ask-once", "never-ask") else "off"
+
+    def enabled(self) -> bool:
+        return self.permission() != "off"
+
+    def _cursor(self) -> tuple[int, int]:
+        point = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            return (0, 0)
+        return (int(point.x), int(point.y))
+
+    def screen_size(self) -> tuple[int, int]:
+        if not _HAS_WINDLL:
+            raise CuaUnavailable("非 Windows 环境")
+        return (
+            int(user32.GetSystemMetrics(SM_CXSCREEN)),
+            int(user32.GetSystemMetrics(SM_CYSCREEN)),
+        )
+
+    def physical_screen_size(self) -> tuple[int, int]:
+        """物理像素尺寸（不受 DPI 缩放影响）。"""
+        if not _HAS_WINDLL:
+            raise CuaUnavailable("非 Windows 环境")
+        dc = user32.GetDC(None)
+        if not dc:
+            return self.screen_size()
+        try:
+            width = int(gdi32.GetDeviceCaps(dc, DESKTOPHORZRES))
+            height = int(gdi32.GetDeviceCaps(dc, DESKTOPVERTRES))
+        finally:
+            user32.ReleaseDC(None, dc)
+        if width > 0 and height > 0:
+            return width, height
+        return self.screen_size()
+
+    def _capture(self, src, dst_size, draw=None) -> bytes:
+        """从屏幕抓 src=(x,y,w,h)，缩放到 dst_size，返回 BGRA bytes（自上而下）。"""
+        if not _HAS_WINDLL:
+            raise CuaUnavailable("非 Windows 环境")
+        sx, sy, sw, sh = src
+        dw, dh = dst_size
+        screen_dc = user32.GetDC(None)
+        if not screen_dc:
+            raise CuaUnavailable("拿不到屏幕 DC")
+        mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+        hbmp = None
+        old = None
+        try:
+            bmi = BITMAPINFO()
+            bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi.bmiHeader.biWidth = dw
+            bmi.bmiHeader.biHeight = -dh        # 负 = 自上而下
+            bmi.bmiHeader.biPlanes = 1
+            bmi.bmiHeader.biBitCount = 32
+            bmi.bmiHeader.biCompression = 0     # BI_RGB
+            bits = ctypes.c_void_p()
+            hbmp = gdi32.CreateDIBSection(
+                mem_dc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0
+            )
+            if not hbmp or not bits:
+                raise CuaUnavailable("CreateDIBSection 失败")
+            old = gdi32.SelectObject(mem_dc, hbmp)
+            gdi32.SetStretchBltMode(mem_dc, HALFTONE)
+            ok = gdi32.StretchBlt(
+                mem_dc, 0, 0, dw, dh, screen_dc, sx, sy, sw, sh, SRCCOPY | CAPTUREBLT
+            )
+            if not ok:
+                raise CuaUnavailable("StretchBlt 失败（桌面可能被锁屏挡住）")
+            if draw is not None:
+                draw(mem_dc, dw, dh)
+            return ctypes.string_at(bits, dw * dh * 4)
+        finally:
+            if mem_dc:
+                if old:
+                    gdi32.SelectObject(mem_dc, old)
+                if hbmp:
+                    gdi32.DeleteObject(hbmp)
+                gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(None, screen_dc)
+
+    def _draw_crosshair(self, hdc, width: int, height: int) -> None:
+        """在光标处画红圈：模型看截图时知道"鼠标在哪"。"""
+        cx, cy = self._cursor()
+        if self._last_shot:
+            scale = self._last_shot.get("scale") or 1.0
+            cx = int(cx * scale)
+            cy = int(cy * scale)
+        if not (0 <= cx < width and 0 <= cy < height):
+            return
+        radius = max(9, int(min(width, height) * 0.018))
+        pen = gdi32.CreatePen(0, max(2, radius // 8), 0x0000FF)
+        if not pen:
+            return
+        old_pen = gdi32.SelectObject(hdc, pen)
+        old_brush = gdi32.SelectObject(hdc, gdi32.GetStockObject(NULL_BRUSH))
+        try:
+            gdi32.Ellipse(hdc, cx - radius, cy - radius, cx + radius, cy + radius)
+            gdi32.Ellipse(hdc, cx - 2, cy - 2, cx + 2, cy + 2)
+        finally:
+            gdi32.SelectObject(hdc, old_pen)
+            gdi32.SelectObject(hdc, old_brush)
+            gdi32.DeleteObject(pen)
+
+    def screenshot(self, max_width: int = 1024, max_height: int = 640) -> dict:
+        """整屏截图（≤ 上限尺寸，等比），光标处画红圈。返回 png + 坐标换算信息。"""
+        started = time.monotonic()
+        logical_w, logical_h = self.screen_size()
+        phys_w, phys_h = self.physical_screen_size()
+        if phys_w <= 0 or phys_h <= 0:
+            raise CuaUnavailable("拿不到屏幕尺寸")
+        plan = shot_plan((logical_w, logical_h), (phys_w, phys_h), max_width, max_height)
+        shot_w, shot_h = plan["size"]
+        self._last_shot = {
+            "scale": plan["scale"],
+            "screen": (logical_w, logical_h),
+            "size": (shot_w, shot_h),
+            "physical": (phys_w, phys_h),
+        }
+        bits = self._capture(
+            (0, 0, phys_w, phys_h), (shot_w, shot_h), draw=self._draw_crosshair
+        )
+        sample = bits[::4093][:4000]
+        dark = bool(sample) and max(sample) <= 3
+        png = png_rgb(shot_w, shot_h, bgra_to_rgb(bits, shot_w, shot_h))
+        self._last_shot_at = time.monotonic()
+        cx, cy = self._cursor()
+        meta = {
+            "png": png,
+            "width": shot_w,
+            "height": shot_h,
+            "dark": dark,
+            "screen_w": logical_w,
+            "screen_h": logical_h,
+            "physical_w": phys_w,
+            "physical_h": phys_h,
+            "scale": self._last_shot["scale"],
+            "cursor": (int(cx * self._last_shot["scale"]), int(cy * self._last_shot["scale"])),
+            "ms": int((time.monotonic() - started) * 1000),
+        }
+        logger.info(
+            "截图 %dx%d（屏幕 逻辑 %dx%d / 物理 %dx%d，缩放 %.2f，%dms，%d 字节）",
+            shot_w, shot_h, logical_w, logical_h, phys_w, phys_h,
+            meta["scale"], meta["ms"], len(png),
+        )
+        return meta
+
+    def zoom(self, x: int, y: int, w: int = 480, h: int = 320) -> dict:
+        """按截图坐标裁剪一块，1:1 物理像素出图。"""
+        if not self._last_shot:
+            raise CuaUnavailable("先截一次屏，才知道坐标怎么换算")
+        scale = self._last_shot["scale"] or 1.0
+        logical_w, logical_h = self._last_shot["screen"]
+        phys_w, phys_h = self._last_shot.get("physical") or (logical_w, logical_h)
+        ratio_w = phys_w / float(max(1, logical_w))
+        ratio_h = phys_h / float(max(1, logical_h))
+        px = int(round(x / scale * ratio_w))
+        py = int(round(y / scale * ratio_h))
+        pw = max(16, min(int(round(w / scale * ratio_w)), phys_w))
+        ph = max(16, min(int(round(h / scale * ratio_h)), phys_h))
+        px = max(0, min(px, phys_w - pw))
+        py = max(0, min(py, phys_h - ph))
+        bits = self._capture((px, py, pw, ph), (pw, ph))
+        png = png_rgb(pw, ph, bgra_to_rgb(bits, pw, ph))
+        return {"png": png, "rect": (px, py, pw, ph), "scale": scale}
+
+
+ENGINE = CuaEngine()
+
+
+def session_locked() -> bool:
+    """当前 Windows 会话是不是锁屏了。"""
+    if not _HAS_WINDLL:
+        return False
+    try:
+        u = ctypes.windll.user32
+        handle = u.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_READOBJECTS
+        if handle:
+            u.CloseDesktop(handle)
+            return False
+        return True
+    except Exception:  # noqa: BLE001 - 判断不了就当没锁
+        return False
+
+
+__all__ = [
+    "CuaEngine",
+    "CuaUnavailable",
+    "ENGINE",
+    "bgra_to_rgb",
+    "png_rgb",
+    "read_png_size",
+    "session_locked",
+    "shot_plan",
+    "title_matches",
+]

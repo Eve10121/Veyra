@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Veyra · 桌宠</title>
+<link rel="stylesheet" href="/static/pet.css" />
+</head>
+<body>
+  <!-- 舞台：整块屏幕都是画布，鱼站在底边。空的地方必须完全透明，
+       宿主靠 page 报上来的 hit 区域决定这一刻吃不吃鼠标。 -->
+  <div id="stage">
+    <div id="bubble" hidden></div>
+    <div id="fish" role="img" aria-label="Veyra"></div>
+  </div>
+  <script src="/static/pet.js"></script>
+</body>
+</html>

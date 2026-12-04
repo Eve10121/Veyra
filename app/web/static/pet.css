@@ -1,0 +1,59 @@
+/* 桌宠窗口由宿主用 SetWindowRgn 裁成立绘轮廓：窗口之外不存在，窗口之内就是鱼的像素。
+   页面这里绝不能给鱼加「改变形状」的动画（缩放/位移/旋转）——
+   蒙版是静态的，鱼一动就会超出蒙版被裁掉，而离开的地方会露出窗体底色（看起来像黑框）。
+   2026-10-25 实测：加了呼吸缩放后，边缘一圈黑、鱼还会被切。
+   要动就动窗口（宿主挪整窗），或者换图后重算蒙版，不要动元素自身的 transform。 */
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  background: transparent;
+  cursor: grab;
+}
+
+#stage:active { cursor: grabbing; }
+
+/* —— 身体（静止；尺寸必须稳定，否则蒙版对不上）—— */
+#fish {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 100%;
+  height: 88%;
+  transform: translateX(-50%);   /* 只做固定居中，不参与动画 */
+  background-image: url('/avatar.png');
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: contain;
+  pointer-events: none;          /* 拖拽统一交给 #stage */
+}
+
+/* —— 对话气泡（Step 2.2）—— */
+#bubble {
+  position: absolute;
+  bottom: calc(88% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 92%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(17, 23, 33, .97);
+  border: 1px solid #2b4a66;
+  color: #e8eef8;
+  font: 13px/1.55 "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .45);
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: none;
+}
+
+#bubble[hidden] { display: none; }

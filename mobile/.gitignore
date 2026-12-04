@@ -1,0 +1,11 @@
+# 本地构建链（2 GB，别进版本库）
+.toolchain/
+.npm-cache/
+.npmrc
+
+# 依赖与产物
+node_modules/
+dist/
+
+# 机器相关的 SDK 路径
+android/local.properties
