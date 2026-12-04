@@ -214,13 +214,13 @@ async def test_prepare_uses_rewritten_queries():
     sessions, archive, imported = _env()
     _archive(archive, "web:main", [{"role": "user", "content": "那家餐厅在乙市很出名"}])
     conv = Conv()
-    # 原话里没有「火锅」，照字面搜不到；改写成「火锅」才命中
+    # 原话里没有「餐厅」，照字面搜不到；改写成「餐厅」才命中
     await memory_recall.prepare(
         conv,
         "上次那家店叫什么",
         session_dir=sessions,
         imported_dir=imported,
-        llm=FakeLLM('["火锅"]'),
+        llm=FakeLLM('["餐厅"]'),
     )
     assert "餐厅" in conv._recall_note
 
@@ -297,10 +297,10 @@ async def test_prepare_includes_batch_digest():
     conv.summary = "现在在准备考试。"  # 常驻摘要只写当前状态，历史不在里面
     await memory_recall.prepare(
         conv,
-        "上次吃烤肉火锅那回",
+        "上次吃外食那回",
         session_dir=sessions,
         imported_dir=imported,
-        llm=FakeLLM('["烤肉火锅"]'),
+        llm=FakeLLM('["外食"]'),
     )
     assert "外食" in conv._recall_note, "批次摘要要被取到"
 

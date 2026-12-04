@@ -246,7 +246,7 @@ def test_render_for_injects_full_compact_profile():
 
     text = memory_profile.render_for(key, "今天天气怎么样")
     assert "master" in text and "电影" in text
-    assert "火锅" in text and "论文" in text and "热水泡脚" in text
+    assert "外食" in text and "论文" in text and "热水泡脚" in text
 
 
 def test_render_for_caps_items():
