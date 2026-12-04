@@ -77,6 +77,11 @@ def test_release_workflow_builds_android_apk():
     assert "startsWith(github.ref, 'refs/tags/v')" in workflow
     assert "softprops/action-gh-release@v2" in workflow
 
+    # 打 tag 前必须 bump versionCode，否则装过旧包的手机会认不出新版本
+    assert "fetch-depth: 0" in workflow
+    assert "Check versionCode is newer than the previous tag" in workflow
+    assert "--sort=-v:refname" in workflow
+
 
 def test_gitignore_excludes_dist_build_output():
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")

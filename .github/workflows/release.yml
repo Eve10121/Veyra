@@ -82,6 +82,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # versionCode 递增检查要读上一个 tag 里的 mobile/version.json
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-node@v4
         with:
@@ -129,6 +133,39 @@ jobs:
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Veyra Android: versionName=$VER versionCode=$code"
+
+      - name: Check versionCode is newer than the previous tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          CURRENT_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "非 tag 触发（$REF_TYPE），跳过 versionCode 检查：versionCode=$CURRENT_CODE"
+            exit 0
+          fi
+
+          prev_tag="$(git tag --list 'v*' --merged HEAD --sort=-v:refname | grep -Fxv "$REF_NAME" | head -n 1)"
+          if [ -z "$prev_tag" ]; then
+            echo "没有更早的 v* tag，跳过 versionCode 检查：versionCode=$CURRENT_CODE"
+            exit 0
+          fi
+          if ! git cat-file -e "${prev_tag}:mobile/version.json" 2>/dev/null; then
+            echo "上一个 tag $prev_tag 里没有 mobile/version.json，跳过 versionCode 检查"
+            exit 0
+          fi
+
+          prev_code="$(git show "${prev_tag}:mobile/version.json" | node -e "let s='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>s+=d).on('end',()=>{const m=JSON.parse(s.trim());process.stdout.write(String(m.versionCode ?? 0))})")"
+          if [ -z "$prev_code" ]; then
+            prev_code="0"
+          fi
+          echo "上一个 tag：$prev_tag（versionCode=$prev_code）；本次：versionCode=$CURRENT_CODE"
+
+          if [ "$CURRENT_CODE" -le "$prev_code" ]; then
+            echo "::error::versionCode 没有递增（$prev_code → $CURRENT_CODE）。装过旧包的手机会认不出这是新版本：先跑 mobile\\build-apk.ps1 或手改 mobile/version.json 把 versionCode 加一，再重新打 tag。"
+            exit 1
+          fi
+          echo "versionCode 检查通过（$prev_code → $CURRENT_CODE）"
 
       - name: Build debug APK
         working-directory: mobile/android

@@ -180,6 +180,8 @@ python3 tools/check.py
 ```
 
 - GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三端矩阵上自动运行 `tools/check.py`。
+- 发版：打 `v*` tag 触发 `release.yml`。打之前先把 `mobile\version.json` 的 `versionCode` 加一（本地跑 `mobile\build-apk.ps1` 会自动加），
+  否则 `android-apk` 任务会以「versionCode 没有递增」失败 —— 装过旧包的手机会因此认不出新版本。
 - 用例数**别在这里抄一份**（数字抄两处就会漂）；当前验收线统一维护在 `docs\NEW-SESSION-PROMPT.md` 铁律 2，由 `app\tests\test_doc_counts.py` 守卫。
 
 ### 真对话冒烟
