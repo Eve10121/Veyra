@@ -24,7 +24,7 @@
 | 文档 | **收** Word（.doc/.docx）/ Excel（.xlsx）/ PDF / 纯文本 → 抽正文进对话；**产** `.docx`（`write_doc`：可按模板套排版、填占位符、指定目录） |
 | 搜索 | 三层：DeepSeek 原生服务端搜索（带引用摘要）→ 模型网关 `/tools/search` → Bing RSS / DuckDuckGo 抓取；启动日志会写走的是哪层 |
 | 语音 | TTS（本地 GPT-SoVITS / 千问云端 / 浏览器 speechSynthesis，纯标准库实现，兼容 Python 3.13+）、ASR（sherpa-onnx + SenseVoice） |
-| 手机 | 局域网 / Tailscale 浏览器直连，或 Capacitor 打包的 APK |
+| 手机 | 局域网 / Tailscale 浏览器直连，或从 Releases 下载 APK（`Veyra-*-android.apk`）安装 |
 
 ## 快速开始
 
@@ -62,6 +62,14 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
 > Linux / macOS 暂不提供桌宠小窗、游戏自动化与 Win32 桌面控制，相关扩展与开关会自动过滤或提示禁用。
+
+### 手机 App（Android APK）
+
+**普通用户不用自己配 Android SDK 编译**：发版时 CI 会打一个通用调试版 APK 挂到
+[GitHub Releases](https://github.com/Eve10121/Veyra/releases)，直接下载其中的 `Veyra-*-android.apk` 装到手机即可。
+
+首次打开是连接页，填电脑端「设置 → 习惯 → 手机访问」里的那条地址与令牌（复制整条带 `?t=` 的链接），
+保存后就直接进对话。只有要改壳里的原生代码（通知服务、图标、权限）时才需要本地编译，见 [mobile/README.md](mobile/README.md)。
 
 首次使用要配模型：**设置 → 开始**。细节见 [使用说明.md](docs/使用说明.md)。
 

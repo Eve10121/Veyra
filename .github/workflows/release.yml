@@ -78,6 +78,87 @@ jobs:
             dist/Veyra-*-win64-portable.zip
             dist/Veyra-*-win64-setup.exe
 
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Install mobile dependencies and sync Capacitor
+        working-directory: mobile
+        run: |
+          npm ci
+          npx cap sync android
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          # versionCode / versionName 的唯一来源是 mobile/version.json
+          meta="$(node -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync('mobile/version.json','utf8').trim());process.stdout.write(String(m.versionCode ?? 1)+'\n'+String(m.versionName ?? '1.0'))")"
+          code="$(printf '%s\n' "$meta" | sed -n '1p')"
+          fallback_name="$(printf '%s\n' "$meta" | sed -n '2p')"
+
+          VER="$INPUT_VERSION"
+          if [ -z "$VER" ] && [ "$REF_TYPE" = "tag" ]; then
+            VER="${REF_NAME#v}"
+          fi
+          if [ -z "$VER" ]; then
+            VER="$fallback_name"
+          fi
+          if [ -z "$VER" ]; then
+            VER="1.0"
+          fi
+          if [ -z "$code" ]; then
+            code="1"
+          fi
+
+          echo "name=$VER" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Veyra Android: versionName=$VER versionCode=$code"
+
+      - name: Build debug APK
+        working-directory: mobile/android
+        env:
+          CODE: ${{ steps.version.outputs.code }}
+          VER: ${{ steps.version.outputs.name }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon "-PveyraVersionCode=${CODE}" "-PveyraVersionName=${VER}" --console=plain
+
+      - name: Collect APK
+        env:
+          VER: ${{ steps.version.outputs.name }}
+        run: |
+          mkdir -p dist
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "dist/Veyra-${VER}-android.apk"
+          ls -lh dist/Veyra-*-android.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: veyra-android-apk
+          path: dist/Veyra-*-android.apk
+
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Veyra-*-android.apk
+
   docker-image:
     runs-on: ubuntu-latest
     steps:

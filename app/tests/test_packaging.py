@@ -53,6 +53,31 @@ def test_release_workflow_gates_on_check_and_smokes_docker():
     assert "/api/health" in workflow
 
 
+def test_release_workflow_builds_android_apk():
+    """手机端 APK 由 CI 统一出包并挂到 Release（普通用户不再自己装 Android SDK）。"""
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+    assert "android-apk:" in workflow
+    assert "ubuntu-latest" in workflow
+    assert "mobile/package-lock.json" in workflow
+    assert "npx cap sync android" in workflow
+
+    # 版本号：dispatch 输入 → tag 名去 v → mobile/version.json 的 versionName
+    assert "github.event.inputs.version" in workflow
+    assert 'REF_NAME#v' in workflow
+    assert "mobile/version.json" in workflow
+    assert "-PveyraVersionCode=" in workflow
+    assert "-PveyraVersionName=" in workflow
+
+    assert "mobile/android/app/build/outputs/apk/debug/app-debug.apk" in workflow
+    assert "dist/Veyra-${VER}-android.apk" in workflow
+
+    assert "veyra-android-apk" in workflow
+    assert "dist/Veyra-*-android.apk" in workflow
+    assert "startsWith(github.ref, 'refs/tags/v')" in workflow
+    assert "softprops/action-gh-release@v2" in workflow
+
+
 def test_gitignore_excludes_dist_build_output():
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "dist/" in gitignore.splitlines()
