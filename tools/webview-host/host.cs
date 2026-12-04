@@ -1,4 +1,4 @@
-// WebView2 宿主 —— 人格A的窗口壳。Python 侧由 app\host_webview.py 拉起。
+// WebView2 宿主 —— Veyra 的窗口壳。Python 侧由 app\host_webview.py 拉起。
 //
 // 不要手动编译，跑这个（自动找 SDK DLL、输出到 runtime\webview\）：
 //   powershell -NoProfile -ExecutionPolicy Bypass -File tools\webview-host\build.ps1

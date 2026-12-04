@@ -15,7 +15,7 @@ r"""把 `qqpet-memory-portable` 快照导进 Veyra 的一个会话里。
 用法：
 
     python tools\import_memory_portable.py D:\qqpet\exports\memory-portable-xxx.json \
-        --key web:persona-a --title 人格A
+        --key web:imported --title 导入会话
     # 加 --dry-run 只看计划，不写文件；--force 覆盖已存在的会话
 """
 
@@ -39,8 +39,8 @@ ARCHIVE_DIR = Path(MEMORY_DIR) / "archive"
 IMPORTED_DIR = Path(MEMORY_DIR) / "imported"
 
 MAIN_ID = "private:1000000001"
-DEFAULT_KEY = "web:persona-a"
-DEFAULT_TITLE = "人格A"
+DEFAULT_KEY = "web:imported"
+DEFAULT_TITLE = "导入会话"
 DEFAULT_RECENT = 40
 
 

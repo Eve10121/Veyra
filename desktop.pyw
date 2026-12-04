@@ -48,7 +48,7 @@ def open_log() -> object:
 def alert(text: str) -> None:
     """双击后如果什么都没发生，至少弹个框说清楚原因。"""
     try:
-        ctypes.windll.user32.MessageBoxW(None, text, "人格A · 启动失败", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, text, "Veyra · 启动失败", 0x10)
     except Exception:  # noqa: BLE001 - 弹框失败也不该盖住原始错误
         pass
 
