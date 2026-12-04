@@ -6,6 +6,7 @@
 
 > **只是想用起来** → 看 [使用说明.md](docs/使用说明.md)（启动、配模型、人格与记忆、扩展、手机访问、排错）。
 > 这份 README 是给**改代码**的人看的。
+> **手机用户** → 不用自己编译：到 [GitHub Releases](https://github.com/Eve10121/Veyra/releases) 下载 `Veyra-*-android.apk` 安装，首启填电脑端「设置 → 习惯 → 手机访问」里的地址与令牌即可。
 
 ## 界面
 
