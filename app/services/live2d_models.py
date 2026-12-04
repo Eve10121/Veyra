@@ -29,7 +29,7 @@ PREVIEW_WIDTH = 420
 STATIC = "__static__"
 
 # 宿主兜底用的默认立绘（PNG）。分件形象不需要它；Live2D 那条路只用它算初始尺寸 /
-# 渲染失败时兜底。旧的 figure.webp（示例角色原画）已删除，别再引用。
+# 渲染失败时兜底。旧的 figure.webp（最初那版角色原画）已删除，别再引用。
 STATIC_FIGURE = ASSETS_DIR / "figure.png"
 
 # 「分件形象」这个特殊值：读 pet.data.json，走宿主的分件渲染（不是 Live2D，也不是静态图）
@@ -185,7 +185,7 @@ def _png_size(path: Path) -> tuple[int, int] | None:
 def texture_megapixels(model_id: str) -> float:
     """这套模型的贴图加起来多少百万像素。
 
-    桌宠是 **CPU 软件光栅化**，这个数直接决定每帧耗时（实测 5MP 的 example_model 是 9.5ms/帧，
+    桌宠是 **CPU 软件光栅化**，这个数直接决定每帧耗时（实测 5MP 的 Live2D 模型是 9.5ms/帧，
     155MP 的高清版是 40~135ms/帧）。形象页用它提示"这套会很卡"。
     """
     line = str(model_id or "").strip()
@@ -324,14 +324,11 @@ def exists(model_id: str) -> bool:
 
 
 def default_id() -> str:
-    """默认用哪套：优先分件形象，其次 example_model，都没有就静态兜底。"""
+    """默认用哪套：优先分件形象，其次第一套可用的 Live2D，都没有就静态兜底。"""
     items = discover()
     for item in items:
         if item["id"] == RIG:
             return RIG
-    for item in items:
-        if item["id"] == "example_model":
-            return "example_model"
     for item in items:
         if item["id"] != STATIC:
             return item["id"]
