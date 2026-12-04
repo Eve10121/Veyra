@@ -46,7 +46,7 @@ def test_fts_index_ranks_bm25_and_reuses_unchanged_file():
                 {
                     "archived_at": "2026-11-28 20:00:00",
                     "turns": [
-                        {"role": "user", "content": "某店餐厅在某区某路"},
+                        {"role": "user", "content": "某餐厅在某区某路"},
                         {"role": "assistant", "content": "记住了，周末一起去试试"},
                         {"role": "user", "content": "今天天气真好随便聊聊"},
                     ],
@@ -57,9 +57,9 @@ def test_fts_index_ranks_bm25_and_reuses_unchanged_file():
         encoding="utf-8",
     )
 
-    hits = recall.search_paths([archive_file], "某店餐厅", limit=3)
+    hits = recall.search_paths([archive_file], "某餐厅", limit=3)
     assert hits
-    assert "某店餐厅" in hits[0]["content"]
+    assert "某餐厅" in hits[0]["content"]
     assert hits[0]["pair_content"].startswith("记住了")
 
     db_file = base / "recall_fts.sqlite3"
@@ -67,8 +67,8 @@ def test_fts_index_ranks_bm25_and_reuses_unchanged_file():
     first_mtime = db_file.stat().st_mtime_ns
 
     # 文件未变化时命中缓存，不重建记录；修改文件后自动增量刷新
-    hits_cached = recall.search_paths([archive_file], "某店", limit=2)
-    assert hits_cached and "清江浦区" in hits_cached[0]["content"]
+    hits_cached = recall.search_paths([archive_file], "某餐厅", limit=2)
+    assert hits_cached and "某区" in hits_cached[0]["content"]
 
     time.sleep(0.02)
     archive_file.write_text(
@@ -88,7 +88,7 @@ def test_fts_index_ranks_bm25_and_reuses_unchanged_file():
     )
     updated_hits = recall.search_paths([archive_file], "万达", limit=2)
     assert updated_hits and "万达三楼" in updated_hits[0]["content"]
-    assert recall.search_paths([archive_file], "某店", limit=2) == []
+    assert recall.search_paths([archive_file], "某区某路", limit=2) == []
     assert db_file.stat().st_mtime_ns >= first_mtime
 
 

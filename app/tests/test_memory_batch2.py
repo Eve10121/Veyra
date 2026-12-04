@@ -180,7 +180,7 @@ async def test_prepare_combines_archive_and_note_hits_with_cue_word():
                     {
                         "archived_at": "2026-11-20 20:00:00",
                         "turns": [
-                            {"role": "user", "content": "某店餐厅在某区某路"},
+                            {"role": "user", "content": "某餐厅在某区某路"},
                             {"role": "assistant", "content": "记下啦，下次再去吃"},
                         ],
                     }
@@ -189,19 +189,19 @@ async def test_prepare_combines_archive_and_note_hits_with_cue_word():
             ),
             encoding="utf-8",
         )
-        (base / "notes" / "某店餐厅.md").write_text(
-            "# 探店记录\n某店餐厅必点鲜切吊龙和红糖糍粑。\n",
+        (base / "notes" / "某餐厅.md").write_text(
+            "# 探店记录\n某餐厅必点鲜切吊龙和红糖糍粑。\n",
             encoding="utf-8",
         )
         conv = Conversation(key="web:main")
         await memory_recall.prepare(
             conv,
-            "上次说的某店餐厅地址在哪",
+            "上次说的某餐厅地址在哪",
             session_dir=base / "sessions",
             imported_dir=base / "imported",
             llm=None,
         )
-        assert "淮海西路" in conv._recall_note
+        assert "某路" in conv._recall_note
         assert "鲜切吊龙" in conv._recall_note
     finally:
         memory_profile.PROFILE_DIR = old_profile_dir
