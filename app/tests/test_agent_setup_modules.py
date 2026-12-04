@@ -9,10 +9,10 @@ from services import cua_win32, prompt_rules, turn_guards, ui_prefs
 
 
 def test_prompt_rules_cleaning_and_composition():
-    fake = types.SimpleNamespace(system_prompt="【角色名字】人格A\n喜欢晒太阳")
-    assert prompt_rules.bot_display_name(fake) == "人格A"
-    assert prompt_rules.clean_search_query("人格A，再 帮我查一下今天天气", "人格A") == "帮我查一下今天天气"
-    assert prompt_rules.clean_search_query("人格A", "人格A") == "人格A"
+    fake = types.SimpleNamespace(system_prompt="【角色名字】示例助手\n喜欢晒太阳")
+    assert prompt_rules.bot_display_name(fake) == "示例助手"
+    assert prompt_rules.clean_search_query("示例助手，再 帮我查一下今天天气", "示例助手") == "帮我查一下今天天气"
+    assert prompt_rules.clean_search_query("示例助手", "示例助手") == "示例助手"
 
     assert prompt_rules.turn_rules_for("web:main") == prompt_rules.TURN_RULES
     assert prompt_rules.turn_rules_for("web:other") == ""

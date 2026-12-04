@@ -95,7 +95,7 @@ def test_fts_index_ranks_bm25_and_reuses_unchanged_file():
 def test_fts_index_enforces_persona_isolation():
     base = _tmp_dir()
     main_file = base / "archive" / "web_main.json"
-    alt_file = base / "archive" / "web_persona-a.json"
+    alt_file = base / "archive" / "web_demo.json"
     main_file.write_text(
         json.dumps(
             [{"archived_at": "2026-11-29 10:00:00", "turns": [{"role": "user", "content": "主会话喜欢抹茶拿铁"}]}],
@@ -105,7 +105,7 @@ def test_fts_index_enforces_persona_isolation():
     )
     alt_file.write_text(
         json.dumps(
-            [{"archived_at": "2026-11-29 10:05:00", "turns": [{"role": "user", "content": "人格A人格秘密：海底藏宝图"}]}],
+            [{"archived_at": "2026-11-29 10:05:00", "turns": [{"role": "user", "content": "示例助手人格秘密：海底藏宝图"}]}],
             ensure_ascii=False,
         ),
         encoding="utf-8",

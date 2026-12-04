@@ -113,10 +113,10 @@ def test_when_parses_strings_and_numbers():
 def test_overview_active_follows_switch():
     """面板里的「（当前）」要跟着真实会话走，不能写死 web:main。
 
-    2026-11-19 用户实测：切到「人格A」以后，标签还贴在 veyra 后面。
+    2026-11-19 用户实测：切到「示例助手」以后，标签还贴在 veyra 后面。
     """
     sessions, imported, archive = _dirs()
-    for name, key in (("a.json", "web:main"), ("b.json", "web:persona-a")):
+    for name, key in (("a.json", "web:main"), ("b.json", "web:demo")):
         (sessions / name).write_text(
             json.dumps(
                 {"key": key, "updated_at": 1794800000.0, "turns": [], "summary": "", "facts": []},
@@ -126,9 +126,9 @@ def test_overview_active_follows_switch():
         )
     old = _patch(sessions, imported, archive)
     try:
-        data = memory.overview("web:persona-a")
-        assert data["active_key"] == "web:persona-a"
-        assert [s["key"] for s in data["sessions"] if s["active"]] == ["web:persona-a"]
+        data = memory.overview("web:demo")
+        assert data["active_key"] == "web:demo"
+        assert [s["key"] for s in data["sessions"] if s["active"]] == ["web:demo"]
 
         data = memory.overview("web:main")
         assert [s["key"] for s in data["sessions"] if s["active"]] == ["web:main"]

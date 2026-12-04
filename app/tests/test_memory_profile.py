@@ -3,7 +3,7 @@ r"""事实档案（profile.json）：按人格存的稳定事实 —— 合并�
 重点不是"能存"，而是：
 - 同槽位相似的事实要**覆盖**而不是越堆越多（摘要每次融合重写会挤掉偏好，这里不能重犯）；
 - `pinned` 的条目永远不被自动覆盖（用户钉住的，模型说了不算）；
-- 渲染有上限，且**一个人格一份**，`web:main` 看不到 `web:persona-a` 的。
+- 渲染有上限，且**一个人格一份**，`web:main` 看不到 `web:demo` 的。
 """
 
 from __future__ import annotations
@@ -120,10 +120,10 @@ def test_panel_save_can_clear_everything():
 def test_personas_are_isolated():
     _tmp()
     memory_profile.merge("web:main", [{"slot": "偏好", "text": "主人是甲市人"}])
-    memory_profile.merge("web:persona-a", [{"slot": "偏好", "text": "人格A喜欢烤生蚝"}])
+    memory_profile.merge("web:demo", [{"slot": "偏好", "text": "示例助手喜欢烤生蚝"}])
     main_text = memory_profile.render("web:main")
-    other_text = memory_profile.render("web:persona-a")
-    assert "甲市" in main_text and "人格A" not in main_text
+    other_text = memory_profile.render("web:demo")
+    assert "甲市" in main_text and "示例助手" not in main_text
     assert "生蚝" in other_text and "甲市" not in other_text
 
 
@@ -172,13 +172,13 @@ async def test_extract_drops_symmetric_relationship():
 
     good = json.dumps(
         [
-            {"slot": "关系", "text": "对方自称 master，她叫人格A"},
+            {"slot": "关系", "text": "对方自称 master，她叫示例助手"},
             {"slot": "偏好", "text": "喜欢外食"},
         ],
         ensure_ascii=False,
     )
     items = await memory_profile.extract(
-        FakeLLM(good), "", [{"role": "user", "content": "人格A"}]
+        FakeLLM(good), "", [{"role": "user", "content": "示例助手"}]
     )
     assert len(items) == 2, "正常的关系条目不能一起被误杀（master 只出现一次）"
 
@@ -210,9 +210,9 @@ async def test_extract_drops_owner_name_as_her_name():
 async def test_extract_tells_the_model_her_own_name():
     llm = FakeLLM("[]")
     await memory_profile.extract(
-        llm, [], [{"role": "user", "content": "x"}], bot_name="人格A"
+        llm, [], [{"role": "user", "content": "x"}], bot_name="示例助手"
     )
-    assert "她的名字：人格A" in llm.calls[0][-1]["content"]
+    assert "她的名字：示例助手" in llm.calls[0][-1]["content"]
 
 
 async def test_extract_never_raises():

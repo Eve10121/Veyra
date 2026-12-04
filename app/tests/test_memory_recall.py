@@ -118,7 +118,7 @@ def test_prefetch_skips_when_summary_already_knows():
 
 def test_prefetch_is_persona_scoped():
     sessions, archive, imported = _env()
-    _archive(archive, "web:persona-a", [{"role": "user", "content": "那家餐厅在甲市很出名"}])
+    _archive(archive, "web:demo", [{"role": "user", "content": "那家餐厅在甲市很出名"}])
     note = memory_recall.prefetch(
         key="web:main",
         text="上次说的那家餐厅叫什么",

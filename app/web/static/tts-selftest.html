@@ -21,7 +21,7 @@
     const zh = voices.find((v) => /zh/i.test(v.lang)) || voices[0];
     say('用 ' + zh.name + ' 试读一句');
     try {
-      const u = new SpeechSynthesisUtterance('你好呀 master，我是人格A。');
+      const u = new SpeechSynthesisUtterance('你好呀 master，我是示例助手。');
       u.voice = zh;
       u.lang = zh.lang;
       u.rate = 1;

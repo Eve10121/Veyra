@@ -8,7 +8,7 @@ from tests.support_agent import AgentHarness, FakeLLM, make_stimulus
 def build(make_settings, *, phone=None, emulator=None, **overrides):
     overrides.setdefault("time_aware", False)
     settings = make_settings(rate_limit_seconds=0, **overrides)
-    llm = FakeLLM("我是人格A喵")
+    llm = FakeLLM("我是示例助手喵")
     harness = AgentHarness(
         settings, llm, sessions=SessionStore(), phone=phone, emulator=emulator
     )

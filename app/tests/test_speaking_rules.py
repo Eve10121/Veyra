@@ -43,6 +43,6 @@ def test_compose_does_not_carry_a_conflicting_rule():
     """`compose_system_prompt` 里不能再写一套发消息规则（每轮会被覆盖，白费）。"""
     from agent_setup import compose_system_prompt
 
-    text = compose_system_prompt("【角色名字】人格B\n人设正文", "")
+    text = compose_system_prompt("【角色名字】示例角色\n人设正文", "")
     assert "每句之间空一行" not in text, "这条规则每轮都会被 _apply_persona 覆盖掉，别加"
     assert "【查东西的规矩】" in text, "查东西那套仍然由这里拼（人设文件里没有）"

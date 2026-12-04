@@ -11,7 +11,7 @@ class _Settings:
 
 
 def test_old_bracket_format():
-    assert bot_name(_Settings("【角色名字】人格A\n【核心性格】温顺")) == "人格A"
+    assert bot_name(_Settings("【角色名字】示例助手\n【核心性格】温顺")) == "示例助手"
 
 
 def test_markdown_archive_format():

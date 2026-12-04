@@ -85,12 +85,12 @@ def test_daily_cap_and_session_switch():
     """每日上限、会话开关、安静模式都能拦住。"""
     undo = _isolate("上限")
     try:
-        proactive_web.set_session("web:persona-a", True)
+        proactive_web.set_session("web:demo", True)
         now = datetime(2026, 11, 22, 15, 0)
         old = time.time() - 6 * 3600
-        assert proactive_web.tick("web:persona-a", old, now=now) == "idle"
-        proactive_web.mark("web:persona-a", "idle", now=now)
-        assert proactive_web.tick("web:persona-a", old, now=now) is None, "今天已经说过一次了"
+        assert proactive_web.tick("web:demo", old, now=now) == "idle"
+        proactive_web.mark("web:demo", "idle", now=now)
+        assert proactive_web.tick("web:demo", old, now=now) is None, "今天已经说过一次了"
 
         # 换个会话：它自己没说过，但总账已经满了（默认 daily_max=1）
         proactive_web.set_session("web:main", True)

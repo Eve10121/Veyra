@@ -4,7 +4,7 @@
 而 `chat_web._apply_persona()` 每轮都把人设整段换掉，于是这套规则**从没到过模型**。
 现在由 `_apply_persona` 每轮追加；这里钉住「谁该带、谁不该带」。
 
-角色扮演会话（人格A / 人格B）故意不带：那两段人设主导才是对的
+角色扮演会话（示例助手 / 示例角色）故意不带：那两段人设主导才是对的
 （见 docs/NEW-SESSION-PROMPT.md 的会话用途说明）。
 """
 
@@ -22,7 +22,7 @@ def test_main_session_gets_turn_rules():
 
 
 def test_roleplay_sessions_do_not_get_meta_rules():
-    for key in ("web:persona-a", "web:1000000002", "web:1712345678"):
+    for key in ("web:demo", "web:1000000002", "web:1712345678"):
         assert agent_setup.turn_rules_for(key, "web:main") == "", key
 
 

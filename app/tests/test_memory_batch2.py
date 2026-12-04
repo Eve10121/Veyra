@@ -129,8 +129,8 @@ def test_search_notes_matches_title_and_body_and_respects_session_scope():
         "# 常喝的豆子\n我最喜欢埃塞俄比亚耶加雪菲手冲黑咖啡。\n",
         encoding="utf-8",
     )
-    (notes_dir / "人格A会话.md").write_text(
-        "# 对话记忆\n\n- 会话：web:persona-a\n- 导出：2026-12-01\n\n## 咖啡偏好\n只喝冰美式和耶加雪菲。\n",
+    (notes_dir / "示例助手会话.md").write_text(
+        "# 对话记忆\n\n- 会话：web:demo\n- 导出：2026-12-01\n\n## 咖啡偏好\n只喝冰美式和耶加雪菲。\n",
         encoding="utf-8",
     )
 
@@ -140,10 +140,10 @@ def test_search_notes_matches_title_and_body_and_respects_session_scope():
     assert len(main_hits) == 1
     assert main_hits[0]["name"] == "咖啡清单"
 
-    persona-a_hits = memory_notes.search_notes(
-        ["耶加雪菲"], notes_dir=notes_dir, session_key="web:persona-a", limit=4
+    demo_hits = memory_notes.search_notes(
+        ["耶加雪菲"], notes_dir=notes_dir, session_key="web:demo", limit=4
     )
-    assert {item["name"] for item in persona-a_hits} == {"咖啡清单", "人格A会话"}
+    assert {item["name"] for item in demo_hits} == {"咖啡清单", "示例助手会话"}
 
 
 async def test_prepare_injects_handwritten_note_without_cue_word():
