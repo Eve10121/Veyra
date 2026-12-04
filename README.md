@@ -1,9 +1,17 @@
 # Veyra
 
+[![CI](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml/badge.svg)](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml)
+
 跑在本机的桌面 AI 伙伴：有人格和记忆，能聊天、看图、联网搜索、读写 Word 文档、提醒日程；在 Windows 上还支持《明日方舟》与《崩坏：星穹铁道》日常脚本、桌宠小窗及桌面控制。
 
 > **只是想用起来** → 看 [使用说明.md](docs/使用说明.md)（启动、配模型、人格与记忆、扩展、手机访问、排错）。
 > 这份 README 是给**改代码**的人看的。
+
+## 界面
+
+![对话：让它跑《明日方舟》日常并回报结果](screenshots/chat.png)
+
+![开始：一键接入模型](screenshots/start.png)
 
 ## 现在是什么样
 
@@ -68,13 +76,15 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 | `app\chat_web.py` | 精简 HTTP 服务入口（Handler、日志与启动装配；核心桥接已拆至 `services/chat_bridge.py`） |
 | `app\agent_setup.py` | 把 `Settings` 装配成 Agent（人格、记忆、工具表、扩展装载） |
 | `app\web\` | 前端：`chat.html` + `static\app.js` + `styles/*.css` + `panels/*.js` + `features/*.js`（SSE / 渲染 / 输入 / 人格 / 语音 / 朗读 / 多语言 / 外观等），**零构建、无 npm** |
-| `data\` | 运行数据：会话、记忆、归档、扩展、配置、日志、图片、版本快照 |
+| `data\` | 运行后生成（不随仓库）：会话、记忆、归档、扩展、配置、日志、图片、版本快照 |
 | `mobile\` | Capacitor 工程（Android APK） |
 | `docs\` | 文档：`使用说明.md`（用户手册）、`ARCHITECTURE.md`、`handoff\`（开发日志）、`archive\`（历史归档） |
 | `tools\` | 统一门禁 `check.py`、构建脚本（图标、启动器、快捷方式）、真对话冒烟、QQ 记忆导入（历史用途） |
 | `examples\extensions\` | 扩展示例（`hello` 工具型、`reminder` 事件型） |
-| `runtime\` | `asr-venv`（ASR 依赖，装不进便携 Python）、`webview` 宿主运行时 |
-| `_removed\` | 下线组件与旧产物的历史副本（live2d、旧启动器、旧 exe、QQ 期的 state） |
+| `runtime\` | 本地生成（不随仓库）：`asr-venv`（ASR 依赖，装不进便携 Python）、`webview` 宿主运行时 |
+| `_removed\` | 本地留档（不随仓库）：下线组件与旧产物的历史副本 |
+| `.python\` | 本地便携 Python（不随仓库；`tools/vendor-docx.py` 会往里装依赖） |
+| `screenshots\` | README 用的界面截图 |
 | `start.sh` | Linux / macOS 启动脚本（纯服务模式运行 `app/chat_web.py`） |
 | `Veyra.exe` | Windows 启动器（`launcher.cs` 编译，`/target:winexe`，无控制台） |
 | `desktop.pyw` | Windows 桌面入口：`pythonw` 跑它 → 接日志 → 进 `chat_web`（`--exit-if-idle 15`） |
@@ -155,7 +165,7 @@ def tick(ctx):
 ```powershell
 # Windows（推荐：统一门禁，含 Python AST、JS 语法、C# 宿主编译与全量测试）
 python tools/check.py
-# 用仓库自带便携 Python 的话：.\.python\python.exe tools\check.py
+# 若本地放了便携 Python（`.python\`，不随仓库）：.\.python\python.exe tools\check.py
 
 # Linux / macOS（自动跳过 C# 宿主编译）
 python3 tools/check.py
@@ -203,7 +213,7 @@ python tools/smoke-chat.py
   更关键的是**报告由 `mumu_report()` 生成**：分项里刻意不出现「全部关闭」四个字，
   那四个字只留给最终结论 —— 2026-11-21 就是因为分项说了"实例已全部关闭"，
   她把半句加工成「模拟器已经全部关掉了」，而主窗口还开着。
-- **`.python\` 里现在多了 python-docx**（`docgen` 扩展要用）：靠 `tools\vendor-docx.py` 从本机别的
+- **本地 `.python\`（不随仓库）里需要 python-docx**（`docgen` 扩展要用）：靠 `tools\vendor-docx.py` 从本机别的
   site-packages 拷进去，**每台机器一次**；`.python/` 是 gitignore 的，换机器要重跑。
   那个目录**沙箱写不进去** —— 要用沙箱外的 MCP PowerShell 跑，脚本自带 `--check`。
 - **测网络延迟前先看系统代理**：`urllib` 默认走 Windows 系统代理。2026-11-28 开着
