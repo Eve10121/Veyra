@@ -25,8 +25,12 @@ SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 HOST_EXE = WORKSPACE / "runtime" / "webview" / "Veyra.exe"
 PREVIEW_WIDTH = 420
 
-# 「静态图」这个特殊值：不用 Live2D，回到 assets\figure.webp
+# 「静态图」这个特殊值：老的静态立绘已经下线，现在等同于分件形象（见 host_webview）
 STATIC = "__static__"
+
+# 宿主兜底用的默认立绘（PNG）。分件形象不需要它；Live2D 那条路只用它算初始尺寸 /
+# 渲染失败时兜底。旧的 figure.webp（示例角色原画）已删除，别再引用。
+STATIC_FIGURE = ASSETS_DIR / "figure.png"
 
 # 「分件形象」这个特殊值：读 pet.data.json，走宿主的分件渲染（不是 Live2D，也不是静态图）
 RIG = "__rig__"
@@ -306,7 +310,8 @@ def exists(model_id: str) -> bool:
     """这个 id 现在还能不能用（分件形象看 json 在不在；Live2D 看目录和 model3.json）。"""
     line = str(model_id or "").strip()
     if line == STATIC:
-        return True
+        # 老选项：有分件形象就等价于分件形象，没有才退回默认立绘 PNG
+        return rig_json() is not None or STATIC_FIGURE.is_file()
     if line == RIG:
         return rig_json() is not None
     if not SAFE_ID.match(line):
@@ -319,8 +324,11 @@ def exists(model_id: str) -> bool:
 
 
 def default_id() -> str:
-    """默认用哪套：优先 example_model，否则第一套真模型，都没有就静态图。"""
+    """默认用哪套：优先分件形象，其次 example_model，都没有就静态兜底。"""
     items = discover()
+    for item in items:
+        if item["id"] == RIG:
+            return RIG
     for item in items:
         if item["id"] == "example_model":
             return "example_model"
@@ -400,8 +408,8 @@ def preview(model_id: str) -> Path | None:
     """
     line = str(model_id or "").strip()
     if line == STATIC:
-        fallback = ASSETS_DIR / "figure.webp"
-        return fallback if fallback.is_file() else None
+        # 旧静态立绘已下线：优先给分件形象的预览，渲染不出来再退回默认立绘 PNG
+        return _rig_preview() or (STATIC_FIGURE if STATIC_FIGURE.is_file() else None)
     if line == RIG:
         return _rig_preview()
     if not exists(line):

@@ -175,12 +175,18 @@ def spawn_pet_window(
 
     `bubble_font` / `bubble_width` 是气泡的字号倍率与宽度倍率（1.0 = 基准），
     对应宿主自己的 `--bubble-font=` / `--bubble-width=`；等于 1.0 就不传。
-    `pet_model` 是 `assets\live2d\` 下的目录名（`__static__` = 老的静态图）。
+    `pet_model` 是 `assets\live2d\` 下的目录名，或 `__rig__`（分件形象，默认）、
+    `__static__`（老选项，已等同于分件形象）。
     """
     missing = missing_parts()
     if missing:
         raise HostUnavailable(f"缺 {', '.join(missing)}")
-    figure = WORKSPACE / "assets" / "figure.webp"
+    # 兜底立绘换成默认头像 PNG（旧的 figure.webp 已删）：分件形象不读它，
+    # Live2D 只拿它算初始尺寸 / 渲染失败时兜底。
+    figure = live2d_models.STATIC_FIGURE
+    if pet_model in ("", live2d_models.STATIC):
+        # 「静态图」已经没有静态立绘了：有分件形象就走分件，没有才让宿主画兜底图
+        pet_model = live2d_models.RIG if live2d_models.rig_json() is not None else ""
     args = [str(HOST_EXE), url, title, "--pet", f"--figure={figure}"]
     if breath_ms > 0:
         args.append(f"--breath-ms={breath_ms:g}")

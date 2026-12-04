@@ -1,4 +1,4 @@
-﻿# 从一张源图生成全套应用图标：
+# 从一张源图生成全套应用图标：
 #   assets\app.ico                        16/32/48/64/128/256（启动器 Veyra.exe + 窗口图标）
 #   app\web\static\icons\icon-512.png     PWA / 浏览器
 #   app\web\static\icons\icon-192.png     同上（小尺寸）+ apple-touch-icon
@@ -6,9 +6,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\build-icon.ps1
 #
-# 源图优先 assets\icon-source.png；没有就退回 figure.webp/png/jpg。
-# 非 PNG（webp）要先用无头 Chrome 渲成 512 PNG —— System.Drawing 读不了 webp；
-# 无头 Chrome 在这台机器的沙箱里起不来（HANDOFF §5.3），要不受限的命令才能跑。
+# 源图优先 assets\icon-source.png；没有就退回 figure.png/jpg。
+# 旧的 figure.webp（示例角色原画）已删除，别再把它写回这里。
 
 param([string]$Root = (Split-Path -Parent $PSScriptRoot))
 
@@ -17,11 +16,11 @@ Add-Type -AssemblyName System.Drawing
 
 $assets = Join-Path $Root 'assets'
 $icons = Join-Path $Root 'app\web\static\icons'
-$source = @('icon-source.png', 'figure.webp', 'figure.png', 'figure.jpg') |
+$source = @('icon-source.png', 'figure.png', 'figure.jpg') |
     ForEach-Object { Join-Path $assets $_ } |
     Where-Object { Test-Path $_ } |
     Select-Object -First 1
-if (-not $source) { throw "assets\ 里找不到 icon-source.png / figure.webp / figure.png / figure.jpg" }
+if (-not $source) { throw "assets\ 里找不到 icon-source.png / figure.png / figure.jpg" }
 
 function Save-Square([string]$srcPath, [int]$size, [string]$outPath, [bool]$opaque, [double]$fill) {
     # 等比缩放 + 居中；$opaque = 铺一层 app 背景色（maskable 用），否则透明底

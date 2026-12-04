@@ -1160,7 +1160,7 @@ static class Program
         string title = args.Length > 1 ? args[1] : "Veyra";
         string iconPath = null;
         string startupFlag = null;
-        string figurePath = null;   // --figure=；不给就按 exe 位置推 workspace\assets\figure.webp
+        string figurePath = null;   // --figure=；不给就按 exe 位置推 workspace\assets\figure.png
         // 呼吸手感可在命令行覆盖，调参数不用重新编译：
         //   --breath-ms=2800 --breath-widen=0.012 --breath-shorten=0.015 --breath-drop=1
         PetWindow.Breath breath = PetWindow.Breath.Default();
@@ -1244,7 +1244,7 @@ static class Program
             }
             else if (args[i].StartsWith("--rig=", StringComparison.Ordinal))
             {
-                // 数据驱动的分件形象（pet.data.json 路径）；给了就不用 figure.webp
+                // 数据驱动的分件形象（pet.data.json 路径）；给了就不用兜底立绘
                 rigJson = args[i].Substring("--rig=".Length).Trim('"').Trim();
             }
             else if (args[i].StartsWith("--launcher=", StringComparison.Ordinal))
@@ -1329,9 +1329,9 @@ static class Program
             string resolvedFigure = figurePath;
             if (resolvedFigure == null || resolvedFigure.Length == 0)
             {
-                // runtime\webview\ → ..\..\assets\figure.webp
+                // runtime\webview\ → ..\..\assets\figure.png
                 resolvedFigure = Path.GetFullPath(
-                    Path.Combine(exeDir, "..", "..", "assets", "figure.webp"));
+                    Path.Combine(exeDir, "..", "..", "assets", "figure.png"));
             }
             int code = PetWindow.Run(
                 resolvedFigure, healthUrl, stateUrl, actionUrl, eventUrl, answerUrl, sendUrl,

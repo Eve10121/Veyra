@@ -40,9 +40,9 @@ DEFAULTS: dict[str, Any] = {
     # 桌宠多大（像素宽）。改它会重开桌宠窗——窗宽是宿主启动时定的，没有热重载入口。
     # 240 很小 / 420 默认 / 720 很大（150% 屏上 720 设备像素 ≈ 480 CSS 像素）
     "pet_width": 420,
-    # 用哪套形象：assets\live2d\ 下的目录名，或 "__static__"（老的静态图）。
-    # 改它同样会重开桌宠；目录不在了就退回静态图（见 services\live2d_models.py）。
-    "pet_model": "example_model",
+    # 用哪套形象：assets\live2d\ 下的目录名，或 "__rig__"（分件形象，默认）。
+    # 改它同样会重开桌宠；目录不在了就退回默认立绘（见 services\live2d_models.py）。
+    "pet_model": live2d_models.RIG,
     # PC 电脑操作（Phase 4）：**默认关闭**。读它的是 services\cua_win32.py。
     #   off            什么都不给（工具都不暴露）
     #   ask-each-turn  每轮第一次看屏/动手都问

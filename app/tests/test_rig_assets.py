@@ -45,3 +45,13 @@ def test_rig_json_all_referenced_parts_exist():
     empty = [rel for rel in sorted(refs) if (RIG_DIR / rel).stat().st_size <= 0]
     assert not missing, f"正式目录缺少分件图片：{missing}"
     assert not empty, f"正式目录分件图片为空：{empty}"
+
+
+def test_pet_fallback_figure_is_committed():
+    """旧静态立绘 figure.webp 已下线：宿主的兜底图必须是仓库里那张 PNG。"""
+    assert live2d_models.STATIC_FIGURE.is_file(), (
+        f"兜底立绘不存在：{live2d_models.STATIC_FIGURE}"
+    )
+    assert not (ASSETS_DIR / "figure.webp").exists(), (
+        "figure.webp（旧静态立绘）已删除，别再放回 assets；桌宠默认走分件形象"
+    )
