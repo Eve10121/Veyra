@@ -1,0 +1,15 @@
+services:
+  veyra:
+    build: .
+    image: veyra:latest
+    container_name: veyra
+    restart: unless-stopped
+    ports:
+      - "${VEYRA_PORT:-8765}:8765"
+    environment:
+      - VEYRA_PORT=8765
+      # 若通过反代或自定义域名访问，可在此填写逗号分隔的域名白名单
+      - REMOTE_HOSTS=${REMOTE_HOSTS:-}
+    volumes:
+      # 持久化记忆、配置、人设与扩展状态
+      - ./data:/app/data

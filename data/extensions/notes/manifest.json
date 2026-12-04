@@ -1,0 +1,26 @@
+{
+    "api":  1,
+    "kind":  "tool",
+    "version":  "1",
+    "chat_safe":  true,
+    "description":  "长期笔记：把 data\\memory\\notes 里的 .md 接进对话，能查也能记",
+    "envPrompt":  "你有长期笔记（data\\memory\\notes 下的 .md 文件）。master 说「记一下…」「帮我记住…」这类要长期留着的事，用 remember 追加到笔记；他问「我以前记过什么」「上次那个…」用 search_notes 搜。笔记是长久的，聊天记录会过期，重要的事要往笔记里写。",
+    "tools":  [
+                  {
+                      "name":  "search_notes",
+                      "description":  "在长期笔记里搜关键词；参数直接给笔记名（不带 .md）时返回那篇的全文。",
+                      "parameters":  {
+                                         "query":  "关键词"
+                                     },
+                      "handler":  "notes.py:search"
+                  },
+                  {
+                      "name":  "remember",
+                      "description":  "把一件事追加到长期笔记里（带时间）。",
+                      "parameters":  {
+                                         "text":  "要记住的内容"
+                                     },
+                      "handler":  "notes.py:remember"
+                  }
+              ]
+}

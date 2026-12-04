@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install httpx python-docx
+
+      - name: Fetch WebView2 SDK assemblies for C# compile check
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $wvDir = Join-Path $env:RUNNER_TEMP 'wv2'
+          $zipPath = Join-Path $env:RUNNER_TEMP 'wv2.zip'
+          Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2' -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $wvDir -Force
+          "VEYRA_WEBVIEW2_LIB=$(Join-Path $wvDir 'lib\net45')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run static checks and full test suite
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/check.py

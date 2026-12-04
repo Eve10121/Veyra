@@ -1,0 +1,68 @@
+{
+    "api":  1,
+    "kind":  "tool",
+    "version":  "2",
+    "chat_safe":  true,
+    "description":  "提醒与闹钟：一次性的「X 分钟后」和每天的「早上八点」",
+    "envPrompt":  "你有提醒和闹钟两种能力。\n- master 说「X 分钟后提醒我」「半小时后叫我」→ 用 add_reminder（minutes 是分钟数，可以带小数；what 是内容）。\n- master 说「每天早上八点叫我」「工作日九点提醒我打卡」「每周三晚上八点」→ 用 add_alarm（at 写 8:00 或 20:30；repeat 用 daily 每天、weekdays 只工作日、weekly 每周同一天、once 只下一次）。\n- 他问「还有哪些提醒」用 list_reminders；说「不用提醒了」用 cancel_reminder（match 写内容里的关键词，不给就先把列表说出来问清楚）。\n到点后系统会给你一条「（事件·reminder）」消息，你要用自己的口吻说，不要复述参数、不要提「事件」这个词。重复的闹钟响过之后会自己排到下一次，不用你再设置。",
+    "config":  {
+                   "max_pending":  {
+                                       "label":  "最多同时保留几条",
+                                       "type":  "number",
+                                       "default":  20,
+                                       "min":  1,
+                                       "max":  100
+                                   },
+                   "default_minutes":  {
+                                           "label":  "没说时间时默认几分钟",
+                                           "type":  "number",
+                                           "default":  10,
+                                           "min":  1,
+                                           "max":  180
+                                       }
+               },
+    "events":  [
+                   {
+                       "type":  "every",
+                       "interval":  20,
+                       "handler":  "reminder.py:tick"
+                   }
+               ],
+    "tools":  [
+                  {
+                      "name":  "add_reminder",
+                      "description":  "一次性提醒：N 分钟后提醒 master 一件事。**定点或重复的（明天八点、每天、每周）用 add_alarm**。",
+                      "parameters":  {
+                                         "minutes":  "多少分钟后，可以写小数（0.5 = 30 秒）",
+                                         "what":  "要提醒的内容"
+                                     },
+                      "handler":  "reminder.py:add"
+                  },
+                  {
+                      "name":  "add_alarm",
+                      "description":  "定点 / 重复闹钟（每天 / 工作日 / 每周同一个时间）。**只是「过一会儿提醒我」的一次性提醒用 add_reminder**。",
+                      "parameters":  {
+                                         "at":  "几点，24 小时制，写成 8:00 或 20:30",
+                                         "what":  "要提醒的内容",
+                                         "repeat":  "daily = 每天，weekdays = 只工作日，weekly = 每周这一天，once = 只下一次"
+                                     },
+                      "handler":  "reminder.py:add_alarm"
+                  },
+                  {
+                      "name":  "list_reminders",
+                      "description":  "看看还有哪些提醒和闹钟没到点。",
+                      "parameters":  {
+
+                                     },
+                      "handler":  "reminder.py:pending"
+                  },
+                  {
+                      "name":  "cancel_reminder",
+                      "description":  "取消提醒；按内容里的关键词匹配。",
+                      "parameters":  {
+                                         "match":  "要取消的那条里包含的词，比如「洗澡」"
+                                     },
+                      "handler":  "reminder.py:cancel"
+                  }
+              ]
+}

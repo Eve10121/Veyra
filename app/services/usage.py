@@ -1,0 +1,282 @@
+r"""用量与花费：每轮记一笔 token，按天汇总，按价格表算钱。
+
+价格放在 `data\config\prices.json`（首次自动生成），代码里不留死价位——
+模型价格会变，写死在代码里迟早变成一句假话。面板只读聚合结果。
+
+峰谷是按 DeepSeek 的规则算的：01:00–04:00 与 06:00–10:00 UTC、周一到周五为峰时，
+其余为谷时（谷时是峰时的一半）。**中国法定节假日我们判断不了**，节假日里会被按峰时
+多算一点——面板上写明了，不装作精确。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from paths import DATA_DIR
+
+logger = logging.getLogger("usage")
+
+CONFIG_DIR = DATA_DIR / "config"
+LOG_FILE = CONFIG_DIR / "usage.jsonl"
+PRICE_FILE = CONFIG_DIR / "prices.json"
+
+# 官方定价页抓于 2026-10-23，单位：美元 / 百万 token
+DEFAULT_PRICES = {
+    "_note": (
+        "美元 / 百万 token，来自 DeepSeek 官方定价页（2026-10-23）。"
+        "峰时 01:00-04:00 与 06:00-10:00 UTC 的周一到周五，其余为谷时（谷时是峰时一半）。"
+        "中国法定节假日这里判断不了，会按峰时多算一点。改这个文件就按你写的算。"
+    ),
+    "models": {
+        "deepseek-flash": {
+            "cache_hit": {"peak": 0.006, "off_peak": 0.003},
+            "cache_miss": {"peak": 0.3, "off_peak": 0.15},
+            "output": {"peak": 1.2, "off_peak": 0.6},
+        },
+        "deepseek-v4-pro": {
+            "cache_hit": {"peak": 0.044, "off_peak": 0.022},
+            "cache_miss": {"peak": 1.32, "off_peak": 0.66},
+            "output": {"peak": 3.96, "off_peak": 1.98},
+        },
+    },
+}
+
+
+def _ensure_price_file() -> None:
+    if PRICE_FILE.is_file():
+        return
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        PRICE_FILE.write_text(
+            json.dumps(DEFAULT_PRICES, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        logger.info("建好价格表：%s", PRICE_FILE)
+    except OSError:
+        logger.warning("价格表写不进去，用内置默认价", exc_info=True)
+
+
+def prices() -> dict:
+    _ensure_price_file()
+    try:
+        data = json.loads(PRICE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("models"), dict):
+            return data
+    except (OSError, ValueError):
+        logger.warning("价格表读不出来，用内置默认价")
+    return DEFAULT_PRICES
+
+
+def price_of(model: str) -> dict | None:
+    """按模型名找价格：先精确匹配，再按前缀（deepseek-flash-1017 之类）。"""
+    table = prices().get("models") or {}
+    if model in table:
+        return table[model]
+    for key in sorted(table, key=len, reverse=True):
+        if model.startswith(key):
+            return table[key]
+    return None
+
+
+def is_peak(ts: float) -> bool:
+    """UTC 周一到周五的 01-04 与 06-10 点为峰时。"""
+    moment = datetime.utcfromtimestamp(ts)
+    if moment.weekday() >= 5:  # 周末全谷时
+        return False
+    return 1 <= moment.hour < 4 or 6 <= moment.hour < 10
+
+
+def _tier(entry: dict | None, ts: float, fallback: float = 0.0) -> float:
+    if not isinstance(entry, dict):
+        return fallback
+    key = "peak" if is_peak(ts) else "off_peak"
+    try:
+        return float(entry.get(key, fallback))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def cost_of(model: str, usage: dict, ts: float) -> float:
+    """一轮的花费（美元）。没有价格表就返回 0，面板据此显示「未配置价格」。"""
+    table = price_of(model)
+    if not table:
+        return 0.0
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    hit = int(usage.get("prompt_cache_hit_tokens") or usage.get("cache_hit_tokens") or 0)
+    hit = max(0, min(hit, prompt))
+    miss = max(0, prompt - hit)
+    return (
+        hit * _tier(table.get("cache_hit"), ts) / 1_000_000
+        + miss * _tier(table.get("cache_miss"), ts) / 1_000_000
+        + completion * _tier(table.get("output"), ts) / 1_000_000
+    )
+
+
+def record(model: str, usage: dict, *, source: str = "chat") -> dict | None:
+    """记一笔。没有 token 数的直接忽略（不是每轮都有用量）。"""
+    if not isinstance(usage, dict):
+        return None
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    if prompt <= 0 and completion <= 0:
+        return None
+    ts = time.time()
+    hit = int(usage.get("prompt_cache_hit_tokens") or usage.get("cache_hit_tokens") or 0)
+    row = {
+        "ts": ts,
+        "model": model or "?",
+        "prompt": prompt,
+        "completion": completion,
+        "cached": max(0, min(hit, prompt)),
+        "source": source,
+    }
+    row["cost"] = round(cost_of(model, usage, ts), 8)
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        logger.warning("用量写不进去（不影响对话）", exc_info=True)
+    return row
+
+
+def _rows() -> list[dict]:
+    if not LOG_FILE.is_file():
+        return []
+    rows: list[dict] = []
+    try:
+        for line in LOG_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict) and item.get("ts"):
+                rows.append(item)
+    except OSError:
+        return []
+    return rows
+
+
+def summary(days: int = 7) -> dict:
+    """按天聚合最近 N 天（含今天），外加累计与分模型。"""
+    days = max(1, min(90, int(days or 7)))
+    today = datetime.now().date()
+    start = today - timedelta(days=days - 1)
+    buckets: dict[str, dict] = {}
+    for offset in range(days):
+        key = (start + timedelta(days=offset)).isoformat()
+        buckets[key] = {"date": key, "prompt": 0, "completion": 0, "cost": 0.0, "turns": 0}
+
+    total = {"prompt": 0, "completion": 0, "cost": 0.0, "turns": 0}
+    models: dict[str, dict] = {}
+    # 按用途分（2026-12-01）：chat = 聊天；memory = 摘要/事实抽取/档案整理（副 API）
+    sources: dict[str, dict] = {}
+    # 分模型还要能单独看曲线：这里顺手按 (模型, 天) 攒一份
+    model_days: dict[str, dict[str, dict]] = {}
+    # 价格表只读一次（2026-12-01）：以前用行里存的 cost，价格表后补的模型
+    # （比如 deepseek-v4.1-flash）历史行永远是 0，面板显示「价格未配置」。
+    # 现在按 token + 当前价重算，改 prices.json 立刻反映到全部历史。
+    table = prices().get("models") or {}
+    price_keys = sorted(table, key=len, reverse=True)
+
+    def _price_for(name: str) -> dict | None:
+        if name in table:
+            return table[name]
+        for key in price_keys:
+            if name.startswith(key):
+                return table[key]
+        return None
+
+    for row in _rows():
+        prompt = int(row.get("prompt") or 0)
+        completion = int(row.get("completion") or 0)
+        name = str(row.get("model") or "?")
+        try:
+            row_ts = float(row.get("ts") or 0)
+        except (TypeError, ValueError):
+            row_ts = 0.0
+        entry = _price_for(name)
+        if entry:
+            hit = max(0, min(int(row.get("cached") or 0), prompt))
+            miss = max(0, prompt - hit)
+            cost = (
+                hit * _tier(entry.get("cache_hit"), row_ts) / 1_000_000
+                + miss * _tier(entry.get("cache_miss"), row_ts) / 1_000_000
+                + completion * _tier(entry.get("output"), row_ts) / 1_000_000
+            )
+        else:
+            cost = 0.0
+        total["prompt"] += prompt
+        total["completion"] += completion
+        total["cost"] += cost
+        total["turns"] += 1
+        bucket = models.setdefault(
+            name, {"model": name, "prompt": 0, "completion": 0, "cost": 0.0, "turns": 0}
+        )
+        bucket["prompt"] += prompt
+        bucket["completion"] += completion
+        bucket["cost"] += cost
+        bucket["turns"] += 1
+        source_name = str(row.get("source") or "chat")
+        src = sources.setdefault(
+            source_name,
+            {"source": source_name, "prompt": 0, "completion": 0, "cost": 0.0, "turns": 0},
+        )
+        src["prompt"] += prompt
+        src["completion"] += completion
+        src["cost"] += cost
+        src["turns"] += 1
+        try:
+            day = datetime.fromtimestamp(float(row["ts"])).date().isoformat()
+        except (TypeError, ValueError, OSError):
+            continue
+        if day in buckets:
+            buckets[day]["prompt"] += prompt
+            buckets[day]["completion"] += completion
+            buckets[day]["cost"] += cost
+            buckets[day]["turns"] += 1
+            per = model_days.setdefault(name, {})
+            slot = per.setdefault(
+                day, {"date": day, "prompt": 0, "completion": 0, "cost": 0.0, "turns": 0}
+            )
+            slot["prompt"] += prompt
+            slot["completion"] += completion
+            slot["cost"] += cost
+            slot["turns"] += 1
+
+    series = [buckets[key] for key in sorted(buckets)]
+    for item in series:
+        item["cost"] = round(item["cost"], 6)
+    # 每个模型带上自己的按天曲线（缺的天补 0），前端点一行就只画这一条
+    for item in models.values():
+        per = model_days.get(item["model"], {})
+        item["days"] = [
+            dict(per.get(key) or {"date": key, "prompt": 0, "completion": 0, "cost": 0.0, "turns": 0})
+            for key in sorted(buckets)
+        ]
+        for slot in item["days"]:
+            slot["cost"] = round(slot["cost"], 6)
+        item["cost"] = round(item["cost"], 6)
+    today_key = today.isoformat()
+    for item in sources.values():
+        item["cost"] = round(item["cost"], 6)
+    return {
+        "today": buckets.get(today_key),
+        "days": series,
+        "total": {**total, "cost": round(total["cost"], 6)},
+        "models": sorted(models.values(), key=lambda m: m["cost"], reverse=True),
+        # chat / memory 分开看：摘要和事实抽取走副 API，花费要和聊天分开读
+        "sources": sorted(sources.values(), key=lambda s: s["cost"], reverse=True),
+        "currency": "USD",
+        "prices_path": str(PRICE_FILE),
+        "prices_known": {name: price_of(name) is not None for name in models},
+        "note": "中国法定节假日按峰时算，金额会略高。",
+    }

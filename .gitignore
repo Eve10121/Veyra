@@ -1,0 +1,51 @@
+.testtmp/
+__pycache__/
+*.pyc
+.acl-recovery/
+.memsearch/
+
+# 测试临时目录兜底（正常会写入系统 TEMP，手动在根目录下跑 pytest 时防止误提交）
+/cache_media_test/
+/cache_sessions_test/
+/memory_turns_test/
+/summary_api_test/
+
+# 运行时：工作区自带一份便携版 Python（从 D:\qqpet\.python 复制，26MB）
+.python/
+
+# WebView2 宿主的编译产物（exe + 3 个 SDK DLL + userdata），随时可用
+# tools\webview-host\build.ps1 重建
+runtime/
+
+# 密钥与运行时数据，不进版本库
+.env
+app/.env
+state/
+app/state/
+data/*
+
+# 例外：扩展的源码和 manifest 是代码，不是运行时数据（2026-11-21 加）。
+# 每个扩展自己的 data\ 子目录（截图、MAA core 日志等，单 maa 就 24MB）继续排除。
+!data/extensions/
+data/extensions/*/data/
+
+# 表情包图片不进版本库（2026-10-27 换了整库，237MB）：只跟踪 index.json
+# 换机器时把 app\stickers\<标签>\ 整个拷过来即可
+app/stickers/*/
+
+# 桌宠分件预览（脚本 + 导出的 PNG，约 40MB）
+.preview/
+
+# 归档目录：移走的模型 / 表情包 / 旧扩展副本（2026-11-21 实测 329MB、358 个文件）。
+# 按「归档不删」的规矩留在磁盘上，但不进版本库。
+_removed/
+
+# 编译产物与手工备份：.class 是 mobile\tools\sse-smoke 的 javac 输出，
+# *.bak-* / *.bak 是换图标、改样式时留下的旧副本。
+*.class
+*.bak
+*.bak-*
+dist/
+/Veyra.exe
+/tools/makeicon.exe
+assets/live2d/example_model/

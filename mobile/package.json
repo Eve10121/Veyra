@@ -1,0 +1,20 @@
+{
+  "name": "veyra-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Veyra 手机端：Capacitor 壳，加载电脑上的同一份页面（不 fork UI）",
+  "scripts": {
+    "sync": "cap sync android",
+    "build:apk": "cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/core": "8.6.2",
+    "@capacitor/local-notifications": "8.3.1",
+    "@capacitor/preferences": "8.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.2"
+  }
+}

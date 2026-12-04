@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+<link rel="icon" href="/favicon.ico" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+<meta name="theme-color" content="#ffffff" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<title>Veyra · 本地对话</title>
+<link rel="stylesheet" href="/static/styles/base.css" />
+<link rel="stylesheet" href="/static/styles/chat.css" />
+<link rel="stylesheet" href="/static/styles/panels-core.css" />
+<link rel="stylesheet" href="/static/styles/themes.css" />
+<link rel="stylesheet" href="/static/styles/panels-views.css" />
+<link rel="stylesheet" href="/static/styles/chat-overlays.css" />
+<link rel="stylesheet" href="/static/styles/polish-and-motion.css" />
+<link rel="stylesheet" href="/static/styles/bond.css" />
+<link rel="stylesheet" href="/static/styles/models-and-combo.css" />
+</head>
+<body>
+<div class="shell">
+  <nav class="rail">
+    <div class="brand">
+      <span class="brand-main"><img class="brand-logo" src="/static/icons/veyra-logo.png" alt="" /><span class="brand-name">Veyra</span></span>
+      <button class="rail-toggle" id="railToggle" type="button" title="收起侧边栏" aria-label="收起侧边栏"></button>
+    </div>
+    <button class="rail-item active" data-panel="chat">对话</button>
+    <button class="rail-item" data-panel="start">开始</button>
+    <button class="rail-item" data-panel="habits">习惯</button>
+    <button class="rail-item" data-panel="appearance">外观</button>
+    <button class="rail-item" data-panel="models">形象</button>
+    <button class="rail-item" data-panel="voice">语音</button>
+    <button class="rail-item" data-panel="usage">用量</button>
+    <button class="rail-item" data-panel="persona">人格</button>
+    <button class="rail-item" data-panel="memory">记忆</button>
+    <div class="rail-spacer"></div>
+    <button class="rail-item" data-panel="extensions">扩展</button>
+    <button class="rail-item" data-panel="games">游戏</button>
+    <button class="rail-item" data-panel="settings">设置</button>
+    <div class="rail-resizer" id="railResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整侧边栏宽度" title="拖动调整宽度（双击复位）"></div>
+  </nav>
+  <div class="rail-scrim" id="railScrim" aria-hidden="true"></div>
+
+  <div class="app">
+    <header>
+      <button id="railOpen" class="rail-open" type="button" aria-label="打开侧边栏" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
+      </button>
+      <div class="avatar" id="avatar">🐟</div>
+      <div class="who">
+        <h1 id="botName"></h1>
+        <p><span id="turns">0 条对话</span></p>
+      </div>
+      <div class="spacer"></div>
+      <div class="mode-wrap">
+        <button id="modeBtn" type="button" class="mode-chip" aria-haspopup="true" aria-expanded="false">对话</button>
+        <div class="mode-menu" id="modeMenu" hidden>
+          <button type="button" data-mode="chat"><b>对话</b><span>只聊天：能查资料、记笔记，不动电脑</span></button>
+          <button type="button" data-mode="work"><b>工作任务</b><span>能操作电脑、跑游戏脚本、做动作</span></button>
+        </div>
+      </div>
+      <button id="sessionsBtn" title="切换或新建会话">会话</button>
+      <div class="more-wrap">
+        <button id="moreBtn" type="button" class="more-chip" title="更多操作" aria-label="更多操作" aria-haspopup="true" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+        </button>
+        <div class="more-menu" id="moreMenu" hidden>
+          <button type="button" id="reload" title="从服务端重新载入这段对话"><b>重载对话</b><span>从服务端重新拉取记录</span></button>
+          <button type="button" id="reset" class="danger-item" title="清空上下文、摘要和资料本"><b>清空对话</b><span>清空上下文、摘要和资料本</span></button>
+        </div>
+      </div>
+    </header>
+
+    <div class="banner" id="banner">连接断开了，正在重连…</div>
+    <main id="log"></main>
+
+    <button class="bond-ball" id="bondBall" type="button" aria-expanded="false" aria-controls="bondPop" aria-label="羁绊" title="羁绊">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+    </button>
+
+    <section class="panel" id="panel" hidden></section>
+    <div class="hotkey-status" id="hotkeyStatus" role="status" aria-live="polite" hidden>
+      <span id="hotkeyStatusText">正在倾听…（松开热键发送）</span>
+      <button type="button" id="hotkeyCancel">点此取消</button>
+    </div>
+
+    <footer>
+      <div class="composer">
+        <button class="attach" id="attachBtn" title="加附件（图片 / 文档，也可以直接粘贴或拖进来）" aria-label="加附件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8.2v7.6"/><path d="M8.2 12h7.6"/></svg></button>
+        <button class="attach" id="micBtn" title="按住说话，松手转文字（本地识别）" aria-label="语音输入" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0v-6a3 3 0 0 0-3-3z"/><path d="M19 10.5v1a7 7 0 0 1-14 0v-1"/><path d="M12 18.5V22"/><path d="M8.5 22h7"/></svg></button>
+        <input type="file" id="fileInput" accept="image/*" multiple hidden />
+        <input type="file" id="docInput" accept=".doc,.docx,.docm,.xls,.xlsx,.xlsm,.pdf,.txt,.md,.markdown,.csv,.log,.json,.yaml,.yml" multiple hidden />
+        <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+        <button class="send" id="send">发送</button>
+      </div>
+      <div class="attach-preview" id="attachPreview" hidden></div>
+      <div class="hint" data-i18n><b>Enter</b> 发送 · <b>Shift+Enter</b> 换行</div>
+    </footer>
+  </div>
+</div>
+
+<div class="modal-mask" id="modalMask" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalText">
+    <p id="modalText"></p>
+    <div class="actions">
+      <button type="button" id="modalCancel">取消</button>
+      <button type="button" id="modalOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="avatarMask" hidden>
+  <div class="modal avatar-modal" role="dialog" aria-modal="true" aria-label="头像">
+    <img id="avatarBig" alt="" />
+    <div class="actions">
+      <button type="button" id="avatarClose">关闭</button>
+      <button type="button" id="avatarChange" class="primary">更改图片</button>
+    </div>
+  </div>
+</div>
+
+<div class="attach-sheet" id="attachSheet" hidden>
+  <div class="attach-sheet-panel" role="dialog" aria-modal="true" aria-label="添加附件">
+    <button type="button" class="sheet-item" data-pick="image">
+      <span class="sheet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.6" cy="8.6" r="1.6"/><path d="M20.5 15.2 16 10.7 5.2 21.5"/></svg></span>
+      <span class="sheet-label">照片</span>
+    </button>
+    <button type="button" class="sheet-item" data-pick="doc">
+      <span class="sheet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg></span>
+      <span class="sheet-label">文档</span>
+    </button>
+    <button type="button" class="sheet-cancel" id="attachCancel">取消</button>
+  </div>
+</div>
+
+<aside class="bond-pop" id="bondPop" role="dialog" aria-modal="false" aria-label="羁绊档案" aria-hidden="true" tabindex="-1">
+  <div class="bond-head">
+    <div class="bond-title-wrap">
+      <h2 class="bond-title">羁绊</h2>
+      <p class="bond-sub" id="bondSub">当前人格的长期档案</p>
+    </div>
+    <button type="button" class="bond-close" id="bondClose" aria-label="关闭羁绊浮窗">×</button>
+  </div>
+  <div class="bond-body" id="bondBody"></div>
+</aside>
+
+<!-- 环形模式下点开花瓣时用的详情面板（2026-11-30）：胶囊本身不再拉宽 -->
+<aside class="bond-detail" id="bondDetail" hidden role="dialog" aria-modal="false" aria-label="分类详情">
+  <div class="bond-detail-head">
+    <span class="bond-detail-title" id="bondDetailTitle"></span>
+    <button type="button" class="bond-close" id="bondDetailClose" aria-label="收起详情">×</button>
+  </div>
+  <div class="bond-detail-body" id="bondDetailBody"></div>
+</aside>
+
+<script src="/static/ui-utils.js"></script>
+<script src="/static/voice.js"></script>
+<script src="/static/panels/start.js"></script>
+<script src="/static/panels/models.js"></script>
+<script src="/static/panels/habits.js"></script>
+<script src="/static/panels/voice.js"></script>
+<script src="/static/panels/usage.js"></script>
+<script src="/static/panels/games.js"></script>
+<script src="/static/panels/extensions.js"></script>
+<script src="/static/panels/appearance.js"></script>
+<script src="/static/panels/settings.js"></script>
+<script src="/static/panels/persona.js"></script>
+<script src="/static/panels/memory.js"></script>
+<script src="/static/panels/sessions.js"></script>
+<script src="/static/features/avatar-crop.js"></script>
+<script src="/static/features/image-viewer.js"></script>
+<script src="/static/features/bond-drawer.js"></script>
+<script src="/static/features/sse-client.js"></script>
+<script src="/static/features/message-render.js"></script>
+<script src="/static/features/composer.js"></script>
+<script src="/static/features/persona-switcher.js"></script>
+<script src="/static/features/voice-input.js"></script>
+<script src="/static/features/msg-actions.js"></script>
+<script src="/static/features/tts-player.js"></script>
+<script src="/static/features/i18n-runtime.js"></script>
+<script src="/static/features/appearance-runtime.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

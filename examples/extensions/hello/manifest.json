@@ -1,0 +1,24 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "description": "示例扩展：一个打招呼的工具，用来说明 manifest 怎么写",
+  "envPrompt": "你有一个打招呼的扩展工具 hello_ext，可以用来演示扩展是怎么接进工具表的。",
+  "config": {
+    "who": {
+      "label": "默认打招呼对象",
+      "type": "string",
+      "default": "master"
+    }
+  },
+  "tools": [
+    {
+      "name": "hello_ext",
+      "description": "跟指定的人打个招呼。对方说「用扩展试试」时可以用它。",
+      "parameters": {
+        "who": "要打招呼的对象"
+      },
+      "handler": "hello.py:hello"
+    }
+  ]
+}

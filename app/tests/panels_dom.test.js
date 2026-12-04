@@ -1,0 +1,1328 @@
+'use strict';
+
+// Frontend 12-panel DOM interaction regression harness (zero npm dependencies).
+// Runs in Node vm with a lightweight MiniDOM + mock fetch covering:
+// start, models, habits, appearance, voice, usage, games, extensions,
+// settings, persona, memory, sessions.
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const STATIC_DIR = path.join(__dirname, '..', 'web', 'static');
+const PANELS_DIR = path.join(STATIC_DIR, 'panels');
+
+const VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+function decodeEntities(str) {
+  return String(str)
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function toCamel(kebab) {
+  return kebab.replace(/-([a-z0-9])/g, (_, ch) => ch.toUpperCase());
+}
+
+function toKebab(camel) {
+  return camel.replace(/[A-Z]/g, (ch) => '-' + ch.toLowerCase());
+}
+
+class MiniEvent {
+  constructor(type, init = {}) {
+    this.type = String(type);
+    this.bubbles = init.bubbles !== false;
+    this.cancelable = Boolean(init.cancelable);
+    this.defaultPrevented = false;
+    this.stopPropagationFlag = false;
+    this.target = init.target || null;
+    this.currentTarget = null;
+    this.key = init.key || '';
+    this.ctrlKey = Boolean(init.ctrlKey);
+    this.metaKey = Boolean(init.metaKey);
+    this.shiftKey = Boolean(init.shiftKey);
+    this.altKey = Boolean(init.altKey);
+    this.clientX = init.clientX || 0;
+    this.clientY = init.clientY || 0;
+    this.button = init.button || 0;
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+  stopPropagation() {
+    this.stopPropagationFlag = true;
+  }
+}
+
+class MiniTextNode {
+  constructor(text) {
+    this.nodeType = 3;
+    this.textContent = String(text);
+    this.parentElement = null;
+    this.parentNode = null;
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.removeChild(this);
+  }
+}
+
+function parseSimpleSelector(part) {
+  const res = { tag: null, id: null, classes: [], attrs: [] };
+  let rest = part.trim();
+  if (!rest) return res;
+  const tagMatch = rest.match(/^[a-zA-Z*][a-zA-Z0-9_-]*/);
+  if (tagMatch) {
+    if (tagMatch[0] !== '*') res.tag = tagMatch[0].toLowerCase();
+    rest = rest.slice(tagMatch[0].length);
+  }
+  while (rest.length > 0) {
+    if (rest[0] === '#') {
+      const m = rest.match(/^#([a-zA-Z0-9_-]+)/);
+      if (!m) break;
+      res.id = m[1];
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === '.') {
+      const m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+      if (!m) break;
+      res.classes.push(m[1]);
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === '[') {
+      const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/);
+      if (!m) break;
+      const val = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+      res.attrs.push({ name: m[1].toLowerCase(), value: val });
+      rest = rest.slice(m[0].length);
+    } else {
+      break;
+    }
+  }
+  return res;
+}
+
+function matchSimple(el, spec) {
+  if (!el || el.nodeType !== 1) return false;
+  if (spec.tag && el.tagName.toLowerCase() !== spec.tag) return false;
+  if (spec.id && el.id !== spec.id) return false;
+  if (spec.classes.length) {
+    const cls = el._classSet();
+    for (const c of spec.classes) {
+      if (!cls.has(c)) return false;
+    }
+  }
+  for (const attr of spec.attrs) {
+    if (!el.hasAttribute(attr.name)) return false;
+    if (attr.value !== undefined && String(el.getAttribute(attr.name)) !== String(attr.value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function tokenizeComplex(sel) {
+  // Split into chain of { combinator, spec } from left to right.
+  const tokens = [];
+  let i = 0;
+  let pendingComb = ' ';
+  const s = sel.trim();
+  while (i < s.length) {
+    if (s[i] === ' ' || s[i] === '\t' || s[i] === '\n') {
+      i += 1;
+      continue;
+    }
+    if (s[i] === '>') {
+      pendingComb = '>';
+      i += 1;
+      continue;
+    }
+    let chunk = '';
+    let quote = null;
+    while (i < s.length) {
+      const ch = s[i];
+      if (quote) {
+        chunk += ch;
+        if (ch === quote) quote = null;
+        i += 1;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        chunk += ch;
+        i += 1;
+      } else if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '>') {
+        break;
+      } else {
+        chunk += ch;
+        i += 1;
+      }
+    }
+    if (chunk) {
+      tokens.push({ combinator: tokens.length === 0 ? null : pendingComb, spec: parseSimpleSelector(chunk) });
+      pendingComb = ' ';
+    }
+  }
+  return tokens;
+}
+
+function matchesSingleSelector(el, chain) {
+  if (!chain.length) return false;
+  let idx = chain.length - 1;
+  if (!matchSimple(el, chain[idx].spec)) return false;
+  let cur = el;
+  while (idx > 0) {
+    const comb = chain[idx].combinator;
+    const prevSpec = chain[idx - 1].spec;
+    if (comb === '>') {
+      cur = cur.parentElement;
+      if (!cur || !matchSimple(cur, prevSpec)) return false;
+      idx -= 1;
+    } else {
+      let anc = cur.parentElement;
+      let found = null;
+      while (anc) {
+        if (matchSimple(anc, prevSpec)) {
+          found = anc;
+          break;
+        }
+        anc = anc.parentElement;
+      }
+      if (!found) return false;
+      cur = found;
+      idx -= 1;
+    }
+  }
+  return true;
+}
+
+function splitSelectorList(selector) {
+  const parts = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ',') {
+      if (cur.trim()) parts.push(tokenizeComplex(cur));
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(tokenizeComplex(cur));
+  return parts;
+}
+
+function parseAttributes(raw) {
+  const attrs = Object.create(null);
+  const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : '';
+    attrs[key] = decodeEntities(val);
+  }
+  return attrs;
+}
+
+function parseHtmlFragment(html, ownerDoc) {
+  const root = [];
+  const stack = [{ children: root }];
+  const s = String(html || '');
+  let pos = 0;
+  while (pos < s.length) {
+    const lt = s.indexOf('<', pos);
+    if (lt === -1) {
+      const tail = decodeEntities(s.slice(pos));
+      if (tail) stack[stack.length - 1].children.push(new MiniTextNode(tail));
+      break;
+    }
+    if (lt > pos) {
+      const txt = decodeEntities(s.slice(pos, lt));
+      if (txt) stack[stack.length - 1].children.push(new MiniTextNode(txt));
+    }
+    if (s.startsWith('<!--', lt)) {
+      const endComment = s.indexOf('-->', lt + 4);
+      pos = endComment === -1 ? s.length : endComment + 3;
+      continue;
+    }
+    const gt = s.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    const rawTag = s.slice(lt + 1, gt).trim();
+    pos = gt + 1;
+    if (!rawTag) continue;
+    if (rawTag[0] === '/') {
+      const closeName = rawTag.slice(1).trim().toLowerCase();
+      for (let k = stack.length - 1; k >= 1; k -= 1) {
+        if (stack[k].tag === closeName) {
+          stack.length = k;
+          break;
+        }
+      }
+      continue;
+    }
+    const selfClosing = rawTag.endsWith('/');
+    const cleanTag = selfClosing ? rawTag.slice(0, -1).trim() : rawTag;
+    const spaceIdx = cleanTag.search(/\s/);
+    const tagName = (spaceIdx === -1 ? cleanTag : cleanTag.slice(0, spaceIdx)).toLowerCase();
+    const attrStr = spaceIdx === -1 ? '' : cleanTag.slice(spaceIdx + 1);
+    const el = ownerDoc.createElement(tagName);
+    const attrs = parseAttributes(attrStr);
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, v);
+    }
+    const top = stack[stack.length - 1];
+    top.children.push(el);
+    if (top.el) el.parentElement = el.parentNode = top.el;
+    if (!selfClosing && !VOID_TAGS.has(tagName)) {
+      stack.push({ tag: tagName, el, children: el._children });
+    }
+  }
+  for (const node of root) {
+    syncInitialElementValues(node);
+  }
+  return root;
+}
+
+function syncInitialElementValues(node) {
+  if (!node || node.nodeType !== 1) return;
+  if (node.tagName === 'TEXTAREA' && node._value === undefined) {
+    node._value = node.textContent;
+  }
+  if (node.tagName === 'SELECT') {
+    const opts = node.options;
+    const chosen = opts.find((o) => o.hasAttribute('selected'));
+    if (chosen) node._value = chosen.value;
+    else if (opts.length) node._value = opts[0].value;
+  }
+  for (const child of node._children) {
+    syncInitialElementValues(child);
+  }
+}
+
+class MiniStyle {
+  constructor() {
+    this._props = Object.create(null);
+  }
+  setProperty(name, val) {
+    this._props[String(name)] = String(val);
+  }
+  getPropertyValue(name) {
+    return this._props[String(name)] || '';
+  }
+  removeProperty(name) {
+    delete this._props[String(name)];
+  }
+}
+
+class MiniElement {
+  constructor(tagName, ownerDocument) {
+    this.nodeType = 1;
+    this.tagName = String(tagName || 'div').toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this._attrs = Object.create(null);
+    this._children = [];
+    this._listeners = Object.create(null);
+    this.parentElement = null;
+    this.parentNode = null;
+    this.style = new Proxy(new MiniStyle(), {
+      get(target, prop) {
+        if (prop in target) {
+          const v = target[prop];
+          return typeof v === 'function' ? v.bind(target) : v;
+        }
+        return target._props[String(prop)] || '';
+      },
+      set(target, prop, val) {
+        target._props[String(prop)] = String(val ?? '');
+        return true;
+      },
+    });
+    this.dataset = new Proxy(
+      {},
+      {
+        get: (_, prop) => this._attrs['data-' + toKebab(String(prop))],
+        set: (_, prop, val) => {
+          if (val === undefined) delete this._attrs['data-' + toKebab(String(prop))];
+          else this._attrs['data-' + toKebab(String(prop))] = String(val);
+          return true;
+        },
+        deleteProperty: (_, prop) => {
+          delete this._attrs['data-' + toKebab(String(prop))];
+          return true;
+        },
+      }
+    );
+    const self = this;
+    this.classList = {
+      add(...cls) {
+        const set = self._classSet();
+        cls.filter(Boolean).forEach((c) => set.add(c));
+        self._setClassSet(set);
+      },
+      remove(...cls) {
+        const set = self._classSet();
+        cls.forEach((c) => set.delete(c));
+        self._setClassSet(set);
+      },
+      toggle(c, force) {
+        const set = self._classSet();
+        if (force === true) set.add(c);
+        else if (force === false) set.delete(c);
+        else if (set.has(c)) set.delete(c);
+        else set.add(c);
+        self._setClassSet(set);
+        return set.has(c);
+      },
+      contains(c) {
+        return self._classSet().has(c);
+      },
+    };
+    this._checked = false;
+    this._disabled = false;
+    this._selected = false;
+    this._value = undefined;
+    this.files = [];
+    this.scrollTop = 0;
+    this.scrollHeight = 100;
+    this.clientWidth = 320;
+    this.clientHeight = 200;
+    this.offsetWidth = 320;
+  }
+
+  _classSet() {
+    const raw = this._attrs.class || '';
+    return new Set(raw.split(/\s+/).filter(Boolean));
+  }
+  _setClassSet(set) {
+    const joined = Array.from(set).join(' ');
+    if (joined) this._attrs.class = joined;
+    else delete this._attrs.class;
+  }
+
+  get id() { return this._attrs.id || ''; }
+  set id(v) { this.setAttribute('id', v); }
+
+  get className() { return this._attrs.class || ''; }
+  set className(v) { this.setAttribute('class', v); }
+
+  get hidden() { return 'hidden' in this._attrs; }
+  set hidden(v) {
+    if (v) this._attrs.hidden = '';
+    else delete this._attrs.hidden;
+  }
+
+  get disabled() { return this._disabled || 'disabled' in this._attrs; }
+  set disabled(v) {
+    this._disabled = Boolean(v);
+    if (this._disabled) this._attrs.disabled = '';
+    else delete this._attrs.disabled;
+  }
+
+  get checked() { return this._checked; }
+  set checked(v) {
+    this._checked = Boolean(v);
+    if (this._checked) this._attrs.checked = '';
+    else delete this._attrs.checked;
+  }
+
+  get open() { return 'open' in this._attrs; }
+  set open(v) {
+    if (v) this._attrs.open = '';
+    else delete this._attrs.open;
+  }
+
+  get selected() { return this._selected || 'selected' in this._attrs; }
+  set selected(v) {
+    this._selected = Boolean(v);
+    if (this._selected) this._attrs.selected = '';
+    else delete this._attrs.selected;
+  }
+
+  get options() {
+    return this.querySelectorAll('option');
+  }
+
+  get selectedIndex() {
+    const opts = this.options;
+    const idx = opts.findIndex((o) => o.selected || o.value === this.value);
+    return idx >= 0 ? idx : opts.length ? 0 : -1;
+  }
+
+  get value() {
+    if (this.tagName === 'SELECT') {
+      if (this._value !== undefined) return String(this._value);
+      const opts = this.options;
+      const sel = opts.find((o) => o.selected);
+      if (sel) return sel.value;
+      return opts.length ? opts[0].value : '';
+    }
+    if (this.tagName === 'OPTION') {
+      if ('value' in this._attrs) return String(this._attrs.value);
+      return this.textContent;
+    }
+    if (this._value !== undefined) return String(this._value);
+    return this._attrs.value !== undefined ? String(this._attrs.value) : '';
+  }
+  set value(v) {
+    const str = v === undefined || v === null ? '' : String(v);
+    this._value = str;
+    if (this.tagName === 'SELECT') {
+      for (const opt of this.options) {
+        opt.selected = opt.value === str;
+      }
+    }
+  }
+
+  get href() { return this._attrs.href || ''; }
+  set href(v) { this.setAttribute('href', v); }
+  get src() { return this._attrs.src || ''; }
+  set src(v) { this.setAttribute('src', v); }
+  get type() { return this._attrs.type || ''; }
+  set type(v) { this.setAttribute('type', v); }
+  get name() { return this._attrs.name || ''; }
+  set name(v) { this.setAttribute('name', v); }
+  get placeholder() { return this._attrs.placeholder || ''; }
+  set placeholder(v) { this.setAttribute('placeholder', v); }
+  get title() { return this._attrs.title || ''; }
+  set title(v) { this.setAttribute('title', v); }
+
+  get children() {
+    return this._children.filter((c) => c.nodeType === 1);
+  }
+  get childNodes() {
+    return this._children.slice();
+  }
+  get firstElementChild() {
+    return this.children[0] || null;
+  }
+  get lastElementChild() {
+    const ch = this.children;
+    return ch[ch.length - 1] || null;
+  }
+  get nextElementSibling() {
+    if (!this.parentElement) return null;
+    const ch = this.parentElement.children;
+    const idx = ch.indexOf(this);
+    return idx >= 0 && idx + 1 < ch.length ? ch[idx + 1] : null;
+  }
+  get previousElementSibling() {
+    if (!this.parentElement) return null;
+    const ch = this.parentElement.children;
+    const idx = ch.indexOf(this);
+    return idx > 0 ? ch[idx - 1] : null;
+  }
+
+  getAttribute(name) {
+    const key = String(name).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(this._attrs, key) ? this._attrs[key] : null;
+  }
+  hasAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this._attrs, String(name).toLowerCase());
+  }
+  setAttribute(name, value) {
+    const key = String(name).toLowerCase();
+    const val = value === undefined ? '' : String(value);
+    this._attrs[key] = val;
+    if (key === 'checked') this._checked = true;
+    if (key === 'disabled') this._disabled = true;
+    if (key === 'selected') this._selected = true;
+    if (key === 'value' && this._value === undefined) this._value = val;
+  }
+  removeAttribute(name) {
+    const key = String(name).toLowerCase();
+    delete this._attrs[key];
+    if (key === 'checked') this._checked = false;
+    if (key === 'disabled') this._disabled = false;
+    if (key === 'selected') this._selected = false;
+  }
+
+  appendChild(node) {
+    if (!node) return node;
+    if (node.parentElement) node.parentElement.removeChild(node);
+    node.parentElement = this;
+    node.parentNode = this;
+    this._children.push(node);
+    return node;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (typeof n === 'string') this.appendChild(new MiniTextNode(n));
+      else if (n) this.appendChild(n);
+    }
+  }
+  removeChild(node) {
+    const idx = this._children.indexOf(node);
+    if (idx >= 0) {
+      this._children.splice(idx, 1);
+      node.parentElement = null;
+      node.parentNode = null;
+    }
+    return node;
+  }
+  replaceChildren(...nodes) {
+    for (const old of this._children.slice()) {
+      old.parentElement = null;
+      old.parentNode = null;
+    }
+    this._children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.removeChild(this);
+  }
+
+  get textContent() {
+    return this._children.map((c) => c.textContent).join('');
+  }
+  set textContent(v) {
+    this._children = [];
+    if (v !== null && v !== undefined && String(v) !== '') {
+      this.appendChild(new MiniTextNode(String(v)));
+    }
+    if (this.tagName === 'TEXTAREA') {
+      this._value = v === null || v === undefined ? '' : String(v);
+    }
+  }
+
+  get innerHTML() {
+    return this._children
+      .map((c) => {
+        if (c.nodeType === 3) return c.textContent;
+        const attrs = Object.entries(c._attrs)
+          .map(([k, val]) => (val === '' ? k : `${k}="${val}"`))
+          .join(' ');
+        const openTag = `<${c.tagName.toLowerCase()}${attrs ? ' ' + attrs : ''}>`;
+        if (VOID_TAGS.has(c.tagName.toLowerCase())) return openTag;
+        return `${openTag}${c.innerHTML}</${c.tagName.toLowerCase()}>`;
+      })
+      .join('');
+  }
+  set innerHTML(html) {
+    for (const old of this._children.slice()) {
+      old.parentElement = null;
+      old.parentNode = null;
+    }
+    this._children = [];
+    const parsed = parseHtmlFragment(html, this.ownerDocument);
+    for (const node of parsed) {
+      this.appendChild(node);
+    }
+  }
+
+  querySelectorAll(selector) {
+    const chains = splitSelectorList(selector);
+    const out = [];
+    const visit = (el) => {
+      for (const ch of el.children) {
+        for (const chain of chains) {
+          if (matchesSingleSelector(ch, chain)) {
+            out.push(ch);
+            break;
+          }
+        }
+        visit(ch);
+      }
+    };
+    visit(this);
+    return out;
+  }
+
+  querySelector(selector) {
+    const all = this.querySelectorAll(selector);
+    return all[0] || null;
+  }
+
+  matches(selector) {
+    const chains = splitSelectorList(selector);
+    return chains.some((chain) => matchesSingleSelector(this, chain));
+  }
+
+  closest(selector) {
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  contains(other) {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  addEventListener(type, fn) {
+    if (typeof fn !== 'function') return;
+    const key = String(type);
+    if (!this._listeners[key]) this._listeners[key] = [];
+    if (!this._listeners[key].includes(fn)) this._listeners[key].push(fn);
+  }
+  removeEventListener(type, fn) {
+    const arr = this._listeners[String(type)];
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+  dispatchEvent(event) {
+    const ev = event instanceof MiniEvent ? event : new MiniEvent(String(event || 'click'));
+    ev.target = this;
+    let cur = this;
+    while (cur) {
+      ev.currentTarget = cur;
+      const list = cur._listeners && cur._listeners[ev.type] ? cur._listeners[ev.type].slice() : [];
+      for (const fn of list) {
+        fn.call(cur, ev);
+        if (ev.stopPropagationFlag) return !ev.defaultPrevented;
+      }
+      const propHandler = cur['on' + ev.type];
+      if (typeof propHandler === 'function') {
+        propHandler.call(cur, ev);
+        if (ev.stopPropagationFlag) return !ev.defaultPrevented;
+      }
+      if (!ev.bubbles) break;
+      if (cur === this.ownerDocument.defaultView) {
+        break;
+      } else if (cur === this.ownerDocument) {
+        cur = this.ownerDocument.defaultView || null;
+      } else {
+        cur = cur.parentElement || this.ownerDocument;
+      }
+    }
+    return !ev.defaultPrevented;
+  }
+
+  click() {
+    this.dispatchEvent(new MiniEvent('click', { bubbles: true, cancelable: true }));
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+    this.dispatchEvent(new MiniEvent('focus', { bubbles: false }));
+  }
+  blur() {
+    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
+    this.dispatchEvent(new MiniEvent('blur', { bubbles: false }));
+  }
+  select() {}
+  scrollIntoView() {}
+  setPointerCapture() {}
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 200, height: 120, right: 200, bottom: 120 };
+  }
+}
+
+function createMiniEnv(fetchHandler) {
+  const docListeners = Object.create(null);
+  const winListeners = Object.create(null);
+  const storage = Object.create(null);
+  const timers = new Set();
+
+  const doc = {
+    documentElement: null,
+    body: null,
+    activeElement: null,
+    createElement(tag) {
+      return new MiniElement(tag, doc);
+    },
+    createTextNode(text) {
+      return new MiniTextNode(text);
+    },
+    getElementById(id) {
+      const find = (node) => {
+        if (node.id === id) return node;
+        for (const ch of node.children) {
+          const hit = find(ch);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return find(doc.documentElement);
+    },
+    querySelector(sel) {
+      return doc.documentElement.querySelector(sel);
+    },
+    querySelectorAll(sel) {
+      return doc.documentElement.querySelectorAll(sel);
+    },
+    addEventListener(type, fn) {
+      if (!docListeners[type]) docListeners[type] = [];
+      docListeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = docListeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    execCommand() { return true; },
+    _listeners: docListeners,
+  };
+
+  const root = new MiniElement('html', doc);
+  const body = new MiniElement('body', doc);
+  const panelEl = new MiniElement('section', doc);
+  panelEl.id = 'panel';
+  const botNameEl = new MiniElement('span', doc);
+  botNameEl.id = 'botName';
+  const micBtn = new MiniElement('button', doc);
+  micBtn.id = 'micBtn';
+  body.appendChild(botNameEl);
+  body.appendChild(micBtn);
+  body.appendChild(panelEl);
+  root.appendChild(body);
+  doc.documentElement = root;
+  doc.body = body;
+
+  const win = {
+    document: doc,
+    VeyraPanels: {},
+    localStorage: {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    },
+    location: { reload: () => {} },
+    navigator: {
+      clipboard: { writeText: async () => {} },
+    },
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: (el) => ({
+      getPropertyValue: (k) => (el && el.style && el.style.getPropertyValue(k)) || '#3b6ef6',
+    }),
+    confirm: () => true,
+    setTimeout: (fn, ms) => {
+      const id = setTimeout(fn, ms);
+      timers.add(id);
+      return id;
+    },
+    clearTimeout: (id) => {
+      timers.delete(id);
+      clearTimeout(id);
+    },
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, ms);
+      timers.add(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      timers.delete(id);
+      clearInterval(id);
+    },
+    addEventListener(type, fn) {
+      if (!winListeners[type]) winListeners[type] = [];
+      winListeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    _listeners: winListeners,
+    innerWidth: 1280,
+    innerHeight: 800,
+    fetch: fetchHandler,
+  };
+  win.window = win;
+  doc.defaultView = win;
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    fetch: fetchHandler,
+    Event: MiniEvent,
+    CustomEvent: MiniEvent,
+    MouseEvent: MiniEvent,
+    KeyboardEvent: MiniEvent,
+    Element: MiniElement,
+    getComputedStyle: win.getComputedStyle,
+    URL,
+    URLSearchParams,
+    setTimeout: win.setTimeout,
+    clearTimeout: win.clearTimeout,
+    setInterval: win.setInterval,
+    clearInterval: win.clearInterval,
+    console,
+  };
+
+  const UiUtils = require(path.join(STATIC_DIR, 'ui-utils.js'));
+  win.UiUtils = UiUtils;
+  sandbox.UiUtils = UiUtils;
+
+  vm.createContext(sandbox);
+  const panelFiles = fs.readdirSync(PANELS_DIR).filter((f) => f.endsWith('.js')).sort();
+  for (const file of panelFiles) {
+    vm.runInContext(
+      fs.readFileSync(path.join(PANELS_DIR, file), 'utf8'),
+      sandbox,
+      { filename: `panels/${file}` }
+    );
+  }
+
+  return {
+    sandbox,
+    win,
+    doc,
+    panelEl,
+    botNameEl,
+    cleanupTimers() {
+      for (const id of timers) {
+        clearTimeout(id);
+        clearInterval(id);
+      }
+      timers.clear();
+    },
+  };
+}
+
+function makeMockBackend() {
+  const calls = [];
+  const state = {
+    ui: {
+      theme_mode: 'light',
+      theme_light: 'studio',
+      theme_dark: 'studio',
+      theme_accent: '#3b6ef6',
+      bubble_style: 'solid',
+      bubble_color: '#eef2ff',
+      bubble_angle: 135,
+      chat_bg_style: 'solid',
+      chat_bg_color: '#f4f5f8',
+      chat_bg_angle: 135,
+      chat_texture: 'none',
+      chat_texture_opacity: 40,
+      language: 'zh',
+      bot_name: 'Veyra',
+      font_size: 14,
+      pet_enabled: false,
+      pet_model: 'veyra_default',
+      pet_width: 240,
+      pet_bubble_font: 14,
+      pet_bubble_width: 220,
+      pet_interact: true,
+      cua_enabled: true,
+      cua_mode: 'ask',
+      voice_enabled: false,
+      voice_mode: 'ptt',
+      voice_auto_send: false,
+      voice_talk_hotkey: 'F2',
+      voice_type_hotkey: 'F3',
+      pet_models: [
+        { id: 'veyra_default', name: '默认形象', kind: 'vrm', active: true, preview_url: '/api/pet/preview?id=veyra_default' },
+        { id: 'veyra_alt', name: '学院风', kind: 'live2d', active: false, preview_url: '/api/pet/preview?id=veyra_alt' },
+      ],
+      pet_model_dir: 'assets/live2d',
+    },
+    config: {
+      provider: 'deepseek',
+      base_url: 'https://api.deepseek.com/v1',
+      model: 'deepseek-flash',
+      models: ['deepseek-flash', 'deepseek-v4-pro'],
+      vision_model: '',
+      vision_models: ['deepseek-vision'],
+      has_key: true,
+      api_key: 'sk-d…1234',
+      thinking: 'disabled',
+      proxy_mode: 'system',
+      proxy_url: '',
+      temperature: 0.7,
+      max_tokens: 4096,
+      owner_title: '主人',
+      owner_name: '测试',
+      memory_summary_every: 20,
+      summary_max_chars: 1200,
+      max_history_turns: 40,
+      summary_base_url: '',
+      summary_model: '',
+      providers: [
+        { id: 'deepseek', name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', models: ['deepseek-flash', 'deepseek-v4-pro'] },
+        { id: 'openai', name: 'OpenAI', base_url: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4.1'] },
+      ],
+    },
+    sessions: [
+      { key: 'web:main', title: '主会话', mode: 'chat', active: true, persona: '' },
+      { key: 'web:work', title: '办公间', mode: 'work', active: false, persona: '高效助理' },
+    ],
+    proactive: { enabled: false, by_session: { 'web:main': true, 'web:work': false } },
+    extensions: [
+      { name: 'websearch', version: '1.0.0', description: '网页搜索', enabled: true, tools: ['web_search'], events: [], config: [] },
+    ],
+    games: {
+      running: true,
+      holder: 'maa',
+      pid: 4321,
+      started: '16:00',
+      items: [
+        { name: 'maa', title: '明日方舟', description: '自动日常', running: true, pid: 4321, config: [] },
+      ],
+    },
+    notes: [
+      { name: 'daily.md', chars: 12, updated: '2026-12-02' },
+    ],
+    profileItems: [
+      { slot: 'preference', text: '喜欢简洁', pinned: true },
+    ],
+  };
+
+  async function mockFetch(url, opts = {}) {
+    const method = (opts && opts.method) || 'GET';
+    let body = null;
+    if (opts && opts.body) {
+      try { body = JSON.parse(opts.body); } catch (_) { body = opts.body; }
+    }
+    calls.push({ url: String(url), method, body });
+
+    const reply = (payload, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => payload,
+      text: async () => JSON.stringify(payload),
+    });
+
+    const u = String(url);
+    if (u === '/api/config' && method === 'GET') return reply(state.config);
+    if (u === '/api/config' && method === 'POST') {
+      Object.assign(state.config, body || {});
+      return reply({ ok: true, config: state.config });
+    }
+    if (u === '/api/onboarding') return reply({ configured: true, provider: state.config.provider });
+    if (u === '/api/onboarding/test') return reply({ ok: true, latency_ms: 15 });
+    if (u === '/api/models') return reply({ ok: true, models: ['deepseek-flash', 'deepseek-reasoner'] });
+
+    if (u === '/api/ui' && method === 'GET') {
+      return reply({ ok: true, values: state.ui, models: state.ui.pet_models, ranges: {}, options: {}, path: 'config/ui.json' });
+    }
+    if (u === '/api/ui' && method === 'POST') {
+      Object.assign(state.ui, body || {});
+      return reply({ ok: true, values: state.ui, models: state.ui.pet_models });
+    }
+    if (u === '/api/remote' && method === 'GET') return reply({ enabled: false, running: false, urls: ['http://192.168.1.10:8765'], custom_url: '' });
+    if (u === '/api/remote' && method === 'POST') return reply({ ok: true, enabled: Boolean(body && body.enabled), running: Boolean(body && body.enabled), urls: ['http://192.168.1.10:8765'], custom_url: (body && body.url) || '' });
+    if (u === '/api/user-avatar') return reply({ ok: true, reset: true });
+
+    if (u === '/api/tts/config' && method === 'GET') return reply({ backend: 'system', mode: 'auto', click_scope: 'line' });
+    if (u === '/api/tts/config' && method === 'POST') return reply({ ok: true, ...(body || {}) });
+    if (u === '/api/tts/status') return reply({ installed: false, running: false, url: 'http://127.0.0.1:9880' });
+    if (u === '/api/tts/voices') return reply({ voices: ['default'] });
+    if (u === '/api/tts/server') return reply({ ok: true, running: true });
+    if (u === '/api/tts') return reply({ ok: true, file: 'abcd1234' });
+
+    if (u.startsWith('/api/usage')) {
+      return reply({
+        prices_path: 'config/prices.json',
+        total: { turns: 3, prompt: 1200, completion: 400, cost: 0.025 },
+        days: [{ date: '2026-12-02', turns: 3, prompt: 1200, completion: 400, cost: 0.025 }],
+        models: [
+          {
+            model: 'deepseek-flash',
+            turns: 3,
+            prompt: 1200,
+            completion: 400,
+            cost: 0.025,
+            days: [{ date: '2026-12-02', turns: 3, prompt: 1200, completion: 400, cost: 0.025 }],
+          },
+        ],
+      });
+    }
+
+    if (u === '/api/games') return reply(state.games);
+    if (u === '/api/games/stop') {
+      state.games.running = false;
+      state.games.items[0].running = false;
+      return reply({ ok: true, message: '已全部停止' });
+    }
+
+    if (u === '/api/extensions') return reply({ dir: 'data/extensions', items: state.extensions, manifest_example: { name: 'hello' } });
+    if (u === '/api/extensions/toggle') {
+      state.extensions[0].enabled = Boolean(body && body.enabled);
+      return reply({ ok: true, extensions: { dir: 'data/extensions', items: state.extensions } });
+    }
+
+    if (u === '/api/cache') {
+      return reply({
+        images: { count: 2, bytes: 2048, dir: 'data/media' },
+        text: { count: 4, archive_count: 1, bytes: 4096, dir: 'data/sessions' },
+        tts: { count: 1, bytes: 1024, dir: 'data/tts' },
+      });
+    }
+    if (u === '/api/cache/clear') return reply({ ok: true, cleared: 2, stats: { images: { count: 0, bytes: 0 }, text: { count: 4, archive_count: 1, bytes: 4096 }, tts: { count: 1, bytes: 1024 } } });
+    if (u === '/api/backup' && method === 'GET') return reply({ dir: 'data/backups', items: [{ id: 'bak-1', ts: '2026-12-02', size: 1024 }] });
+    if (u === '/api/backup' && method === 'POST') return reply({ ok: true, dir: 'data/backups', items: [{ id: 'bak-2', ts: '2026-12-02', size: 2048 }] });
+
+    if (u === '/api/persona' && method === 'GET') return reply({ text: '你是简洁贴心的助手', source: 'memory', scope: 'web:main' });
+    if (u === '/api/persona' && method === 'POST') return reply({ ok: true, persona: { text: (body && body.text) || '你是简洁贴心的助手' } });
+    if (u === '/api/tools') return reply({ categories: [{ name: '搜索', tools: [{ name: 'web_search', description: '搜索网页' }] }] });
+
+    if (u === '/api/memory') {
+      return reply({
+        sessions: [{ key: 'web:main', title: '主会话', turns: 5, live_turns: 5, archived_turns: 0, summary_chars: 10, active: true }],
+        notes: state.notes,
+      });
+    }
+    if (u.startsWith('/api/memory/session')) return reply({ key: 'web:main', summary: '测试摘要', turns: [{ role: 'user', text: 'hi' }], archived: [] });
+    if (u.startsWith('/api/memory/profile') && method === 'GET') return reply({ key: 'web:main', items: state.profileItems });
+    if (u === '/api/memory/profile' && method === 'POST') {
+      state.profileItems = (body && body.items) || [];
+      return reply({ ok: true, items: state.profileItems });
+    }
+    if (u === '/api/memory/notes') return reply({ items: state.notes });
+    if (u.startsWith('/api/memory/note?')) return reply({ name: 'daily.md', text: '# 笔记' });
+    if (u === '/api/memory/note' && method === 'POST') return reply({ ok: true, note: { name: body.name, text: body.text } });
+    if (u.startsWith('/api/memory/search')) return reply({ items: [{ key: 'web:main', snippet: '命中关键词' }] });
+    if (u === '/api/versions?limit=20') return reply({ snapshots: [{ id: 'v1', ts: '2026-12-02', reason: 'manual' }], status: { count: 1, limit: 20 } });
+    if (u === '/api/memory/preview') return reply({ ok: true, text: '注入预览结果' });
+
+    if (u === '/api/sessions' && method === 'GET') return reply({ active: 'web:main', items: state.sessions });
+    if (u === '/api/sessions/new') {
+      const next = { key: 'web:new', title: (body && body.title) || '新对话', mode: 'chat', active: false };
+      state.sessions.push(next);
+      return reply({ ok: true, sessions: { active: 'web:main', items: state.sessions } });
+    }
+    if (u === '/api/sessions/switch') return reply({ ok: true, sessions: { active: body.key, items: state.sessions } });
+    if (u === '/api/proactive' && method === 'GET') return reply(state.proactive);
+    if (u === '/api/proactive' && method === 'POST') return reply({ ok: true, ...state.proactive });
+
+    return reply({ ok: true });
+  }
+
+  return { state, calls, mockFetch };
+}
+
+function buildCtx(env, backend) {
+  const events = [];
+  const state = {
+    hasAvatar: false,
+    hasUserAvatar: false,
+    avatarStamp: 1,
+    userAvatarStamp: 1,
+    botName: 'Veyra',
+    voicePrefs: { enabled: false, mode: 'ptt', autoSend: false, talkHotkey: 'F2', typeHotkey: 'F3' },
+    ttsBackend: 'system',
+    ttsMode: 'auto',
+    ttsClickScope: 'line',
+  };
+  const ctx = {
+    panelEl: env.panelEl,
+    botNameEl: env.botNameEl,
+    state,
+    PROVIDER_META: {
+      deepseek: { mark: 'D', tone: '#3b6ef6', short: 'DeepSeek' },
+      openai: { mark: '◎', tone: '#111827', short: 'OpenAI' },
+      custom: { mark: '⚙', tone: '#6b7280', short: '自定义' },
+    },
+    PROVIDER_KEY_URLS: { deepseek: 'https://example.com/key' },
+    THEMES: [
+      { id: 'studio', name: '靛蓝', light: { bg: '#f4f5f8', panel: '#ffffff', accent: '#3b6ef6', text: '#141821' }, dark: { bg: '#0a0b0e', panel: '#15171d', accent: '#3b6ef6', text: '#f2f4f8' } },
+      { id: 'canopy', name: '橄榄', light: { bg: '#f1f5ec', panel: '#ffffff', accent: '#8a8a2e', text: '#1c2114' }, dark: { bg: '#0b120c', panel: '#151f16', accent: '#8a8a2e', text: '#eef6e7' } },
+    ],
+    UIT: env.win.UiUtils,
+    esc: (s) => env.win.UiUtils.escapeHtml(s),
+    escapeHtml: (s) => env.win.UiUtils.escapeHtml(s),
+    prettyKey: (k) => (k === 'web:main' ? '主会话' : k),
+    confirmDialog: async () => true,
+    saveUi: async (patch) => {
+      events.push({ type: 'saveUi', patch });
+      Object.assign(backend.state.ui, patch);
+      return { ok: true, values: backend.state.ui };
+    },
+    applyUi: (v) => { events.push({ type: 'applyUi', v }); },
+    applyAppearance: (v) => { events.push({ type: 'applyAppearance', v }); },
+    refreshMeta: async () => { events.push({ type: 'refreshMeta' }); },
+    loadHistory: async () => { events.push({ type: 'loadHistory' }); },
+    setPanel: (name) => { events.push({ type: 'setPanel', name }); },
+    i18nOptionsHtml: () => '<option value="zh">中文</option><option value="en">English</option>',
+    pickAvatar: () => {},
+    uploadUserAvatar: () => {},
+    avatarUrl: () => '/avatar.png',
+    userAvatarUrl: () => '/user-avatar.png',
+    syncHeaderAvatar: () => {},
+    syncBondBall: () => {},
+    refreshAvatarImages: () => {},
+    refreshUserAvatars: () => {},
+  };
+  return { ctx, events };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function runAllPanelTests() {
+  let checks = 0;
+  const ok = (cond, msg) => {
+    assert(cond, msg);
+    checks += 1;
+  };
+
+  const backend = makeMockBackend();
+  const env = createMiniEnv(backend.mockFetch);
+  const { ctx, events } = buildCtx(env, backend);
+  const P = env.win.VeyraPanels;
+
+  try {
+    // 1. start panel: render providers, toggle manual URL, switch proxy mode, save config
+    const renderStart = P.start(ctx);
+    await renderStart();
+    await flush();
+    const doc = env.doc;
+    ok(doc.querySelectorAll('.provider-chip').length === 2, 'start renders provider chips');
+    const stManual = doc.getElementById('stManual');
+    ok(stManual.hidden === true, 'start manual box hidden by default');
+    doc.getElementById('stManualBtn').click();
+    ok(stManual.hidden === false, 'start manual button opens manual card');
+    const stProxy = doc.getElementById('stProxyMode');
+    stProxy.value = 'custom';
+    stProxy.dispatchEvent(new env.sandbox.Event('change', { bubbles: true }));
+    ok(doc.getElementById('stProxyUrlWrap').hidden === false, 'custom proxy shows proxy URL input');
+    doc.getElementById('stProxyUrl').value = 'http://127.0.0.1:7897';
+    doc.getElementById('stSave').click();
+    await flush();
+    ok(backend.calls.some((c) => c.url === '/api/config' && c.method === 'POST'), 'start save posts /api/config');
+
+    // 2. models panel: render cards, select pet model triggers saveUi
+    const renderModels = P.models(ctx);
+    await renderModels();
+    await flush();
+    const modelCards = doc.querySelectorAll('.model-card');
+    ok(modelCards.length === 2, 'models renders 2 pet cards');
+    modelCards[1].click();
+    await flush();
+    ok(events.some((e) => e.type === 'saveUi' && e.patch.pet_model === 'veyra_alt'), 'models card click saves selected pet_model');
+
+    // 3. habits panel: switch tab & update bot name
+    const renderHabits = P.habits(ctx);
+    await renderHabits();
+    await flush();
+    const hbTabs = doc.querySelectorAll('.hb-tab');
+    ok(hbTabs.length >= 2, 'habits renders sub-tabs');
+    hbTabs[1].click();
+    ok(hbTabs[1].classList.contains('active'), 'habits tab click activates second tab');
+    doc.getElementById('hbName').value = '小维';
+    doc.getElementById('hbSave').click();
+    await flush();
+    ok(events.some((e) => e.type === 'saveUi' && e.patch.bot_nickname === '小维'), 'habits save persists bot_nickname');
+
+    // 4. appearance panel: theme selection calls applyAppearance + saveUi
+    const renderAppearance = P.appearance(ctx);
+    await renderAppearance();
+    await flush();
+    const themeCards = doc.querySelectorAll('#themeSectionLight .theme-card');
+    ok(themeCards.length === 2, 'appearance renders theme cards');
+    themeCards[1].click();
+    await flush();
+    ok(events.some((e) => e.type === 'saveUi' && e.patch.theme_light === 'canopy'), 'appearance theme click saves theme_light');
+
+    // 5. voice panel: switch voice subtab & toggle autoSend
+    const renderVoice = P.voice(ctx);
+    await renderVoice();
+    await flush();
+    const vcTabs = doc.querySelectorAll('.hb-tab[data-vctab]');
+    ok(vcTabs.length >= 2, 'voice renders sub-tabs');
+    vcTabs[1].click();
+    ok(vcTabs[1].classList.contains('active'), 'voice tab click switches pane');
+
+    // 6. usage panel: renders model breakdown & clicking model row filters view
+    const renderUsage = P.usage(ctx);
+    await renderUsage();
+    await flush();
+    const usageRow = doc.querySelector('.usage-model');
+    ok(Boolean(usageRow), 'usage renders model breakdown row');
+    usageRow.click();
+    ok(env.panelEl.textContent.includes('deepseek-flash'), 'usage model click keeps model visible');
+
+    // 7. games panel: renders game card, clicks stop all button, stops polling cleanly
+    const gamesPanel = P.games(ctx);
+    await gamesPanel.render();
+    await flush();
+    ok(doc.querySelectorAll('.game-card').length === 1, 'games renders game card');
+    const stopAll = doc.getElementById('gameStopAll');
+    ok(Boolean(stopAll), 'games renders stop-all button when running');
+    stopAll.click();
+    await flush();
+    ok(backend.calls.some((c) => c.url === '/api/games/stop' && c.method === 'POST'), 'games stop-all posts /api/games/stop');
+    gamesPanel.stopPoll();
+
+    // 8. extensions panel: renders card & toggles enabled state
+    const renderExtensions = P.extensions(ctx);
+    await renderExtensions();
+    await flush();
+    const toggleBtn = doc.querySelector('#extList .ext-action button');
+    ok(Boolean(toggleBtn), 'extensions renders toggle button');
+    toggleBtn.click();
+    await flush();
+    ok(backend.calls.some((c) => c.url === '/api/extensions/toggle' && c.method === 'POST'), 'extensions click posts toggle');
+
+    // 9. settings panel: renders cache stats & clears image cache
+    const renderSettings = P.settings(ctx);
+    await renderSettings();
+    await flush();
+    doc.getElementById('cacheClearImages').click();
+    await flush();
+    ok(
+      backend.calls.some((c) => c.url === '/api/cache/clear' && c.body && c.body.kind === 'images'),
+      'settings clear image button posts /api/cache/clear'
+    );
+
+    // 10. persona panel: edits persona text and saves
+    const renderPersona = P.persona(ctx);
+    await renderPersona();
+    await flush();
+    doc.getElementById('pText').value = '更新后的人设提示';
+    doc.getElementById('pSave').click();
+    await flush();
+    ok(
+      backend.calls.some((c) => c.url === '/api/persona' && c.method === 'POST' && c.body.text === '更新后的人设提示'),
+      'persona save posts updated text'
+    );
+
+    // 11. memory panel: searches memory & opens note
+    const memoryPanel = P.memory(ctx);
+    await memoryPanel.render();
+    await flush();
+    doc.getElementById('mQ').value = '关键词';
+    doc.getElementById('mGo').click();
+    await flush();
+    ok(
+      backend.calls.some((c) => c.url.startsWith('/api/memory/search?q=')),
+      'memory search button triggers /api/memory/search'
+    );
+    const advFold = doc.getElementById('mAdvFold');
+    ok(advFold && !advFold.hasAttribute('open'), 'memory advanced settings folded by default');
+    ok(Boolean(doc.getElementById('mEvery') && doc.getElementById('mPrevGo')), 'memory preview & threshold controls present');
+
+    // 12. sessions panel: opens new session form & submits /api/sessions/new
+    const renderSessions = P.sessions(ctx);
+    await renderSessions();
+    await flush();
+    doc.getElementById('sNew').click();
+    ok(doc.getElementById('sNewBox').hidden === false, 'sessions new button reveals creation box');
+    doc.getElementById('sNewName').value = '代码审查';
+    doc.getElementById('sNewGo').click();
+    await flush();
+    ok(
+      backend.calls.some((c) => c.url === '/api/sessions/new' && c.body && c.body.title === '代码审查'),
+      'sessions create button posts /api/sessions/new'
+    );
+
+    console.log(`ok panels_dom: 12/12 panels, ${checks} assertions passed`);
+  } finally {
+    env.cleanupTimers();
+  }
+}
+
+runAllPanelTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

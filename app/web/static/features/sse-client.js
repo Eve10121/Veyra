@@ -1,0 +1,289 @@
+// 特性模块（由 app.js 经 window.VeyraFeatures 装配）：SSE 长连接、断线重连与服务端事件分发
+(() => {
+  window.VeyraFeatures = window.VeyraFeatures || {};
+  window.VeyraFeatures.sseClient = function (ctx) {
+    const {
+      banner,
+      log,
+      input,
+      handleHotkey,
+      setPanel,
+      showCuaConfirm,
+      showToolConfirm,
+      resolveToolConfirm,
+      addRow,
+      addSystemNote,
+      clearStreamRow,
+      setBusy,
+      showTyping,
+      refreshMemoryActive,
+      refreshMeta,
+      loadHistory,
+      refreshTurnActions,
+      appendStreamDelta,
+      pushTurnProgress,
+      speak,
+      touchLike,
+      toBottom,
+      appendMemorySavedBadge,
+      emptyState,
+      getPendingLocalUser,
+      setPendingLocalUser,
+      getActiveTurnLog,
+      setActiveTurnLog,
+      getSkipSessionReload,
+      setSkipSessionReload,
+      getTtsMode,
+      clearTypingRow,
+    } = ctx;
+
+    function handle(ev) {
+      if (!ev || !ev.type) return;
+      if (ev.type === 'hotkey') {
+        void handleHotkey(ev.action);
+        return;
+      }
+      if (ev.type === 'panel') {
+        // 桌宠右键「设置」：直接把主窗切到对应面板
+        if (typeof setPanel === 'function') setPanel(ev.name || 'habits');
+        return;
+      }
+      if (ev.type === 'cua_confirm') {
+        // 电脑操作要主人点头（Phase 4）：页面没开桌宠时走这条路
+        showCuaConfirm(ev.id || '', ev.question || '');
+        return;
+      }
+      if (ev.type === 'tool_confirm_request') {
+        if (typeof showToolConfirm === 'function') {
+          showToolConfirm(ev);
+        }
+        return;
+      }
+      if (ev.type === 'tool_confirm_resolved') {
+        if (typeof resolveToolConfirm === 'function') {
+          resolveToolConfirm(ev.id || '', ev.decision || '');
+        }
+        return;
+      }
+      if (ev.type === 'user') {
+        // 服务端把「主人说的这句」也推出来（2026-11-21）：否则不是本页发的消息，
+        // 在别的窗口/手机里根本不存在，只能看到她的回复。
+        // 本页刚发的那条已经画过了（pendingLocalUser），跳过，别画两遍。
+        if (ev.text && ev.text !== getPendingLocalUser()) {
+          addRow('user', ev.text, { images: ev.images || [] });
+        }
+        setPendingLocalUser('');
+        return;
+      }
+      if (ev.type === 'event') {
+        // 扩展事件（到点提醒等）：单独一行，再等她用自己的口吻回
+        addSystemNote(ev.source || '扩展', ev.text || '');
+        return;
+      }
+      if (ev.type === 'session') {
+        clearStreamRow();
+        setActiveTurnLog([]);
+        setBusy(false);
+        showTyping(false);
+        if (ev.key) refreshMemoryActive(ev.key);
+        // 删除操作自己已经重建过，这条事件只用来刷新侧栏，别再重建一遍
+        if (getSkipSessionReload()) {
+          setSkipSessionReload(false);
+          refreshMeta();
+          return;
+        }
+        loadHistory();
+        refreshMeta();
+        return;
+      }
+      if (ev.type === 'status') {
+        if (ev.state === 'thinking') {
+          setBusy(true);
+          refreshTurnActions();
+          showTyping(true, '');
+        } else {
+          clearStreamRow();
+          showTyping(false);
+          setBusy(false);
+          refreshTurnActions();
+          setPendingLocalUser('');  // 这一轮结束，别把标记留到下一次同话重发
+        }
+        return;
+      }
+      if (ev.type === 'delta') {
+        appendStreamDelta(ev.text || '');
+        return;
+      }
+      if (ev.type === 'stream_reset') {
+        clearStreamRow();
+        return;
+      }
+      if (ev.type === 'step') {
+        // 边做边说：她在这一步的判断（"此时在B站首页，我去点搜索框"）
+        clearStreamRow();
+        pushTurnProgress(ev.text || '');
+        return;
+      }
+      if (ev.type === 'tool') {
+        clearStreamRow();
+        pushTurnProgress(ev.name ? `在调用 ${ev.name}` : '在忙');
+        return;
+      }
+      if (ev.type === 'image') {
+        addRow('bot', '', { image: ev.url || ev.data });
+        return;
+      }
+      if (ev.type === 'reply') {
+        const stepsToShow = (ev.steps && ev.steps.length) ? ev.steps : getActiveTurnLog().slice();
+        setActiveTurnLog([]);
+        clearStreamRow();
+        showTyping(false);
+        setBusy(false);
+        addRow('bot', ev.text || '', {
+          actions: ev.actions,
+          steps: stepsToShow,
+          elapsed: ev.elapsed,
+          recalled: ev.recalled,
+        });
+        refreshTurnActions();
+        if (getTtsMode() === 'auto') speak(ev.text || '', null, ev.emotion || '');
+        refreshMeta();
+        if (touchLike()) {
+          // 手机端别 focus：会重新拉起软键盘，把刚到的回复顶到屏幕外
+          input.blur();
+          setTimeout(() => toBottom(true), 120);  // 等键盘收完再滚到底
+        } else {
+          input.focus();
+        }
+        return;
+      }
+      if (ev.type === 'cancelled') {
+        const stepsToShow = getActiveTurnLog().slice();
+        setActiveTurnLog([]);
+        clearStreamRow();
+        showTyping(false);
+        setBusy(false);
+        if ((ev.text || '').trim()) {
+          addRow('bot', ev.text, { cancelled: true, steps: stepsToShow });
+        } else {
+          addSystemNote('系统', '已停止生成');
+          refreshTurnActions();
+        }
+        refreshMeta();
+        return;
+      }
+      if (ev.type === 'error') {
+        setActiveTurnLog([]);
+        clearStreamRow();
+        showTyping(false);
+        setBusy(false);
+        addRow('bot', ev.text || '出错了', { error: true });
+        refreshTurnActions();
+        return;
+      }
+      if (ev.type === 'memory_saved') {
+        appendMemorySavedBadge(ev.key || '', ev.items || []);
+        return;
+      }
+      if (ev.type === 'reset') {
+        log.innerHTML = '';
+        clearTypingRow();
+        setActiveTurnLog([]);
+        clearStreamRow();
+        setBusy(false);
+        emptyState();
+        refreshMeta();
+      }
+    }
+
+    // 手机切后台 / 锁屏时 Chrome 会把页面冻住：SSE 十有八九已经死了，但 readyState
+    // 可能还停在 OPEN，onerror 也不一定补发 —— 光等事件是等不到重连的。
+    // 所以每次回到前台都无条件换一条新连接，再按服务端历史把后台期间漏掉的回复补齐。
+    let es = null;
+    let reconnectTimer = 0;
+    let resyncing = false;
+
+    function dropEvents() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+      }
+      if (es) {
+        try { es.close(); } catch (_) { /* 已经关了 */ }
+        es = null;
+      }
+    }
+
+    function connect() {
+      dropEvents();
+      const mine = new EventSource('/api/events');
+      es = mine;
+      mine.onopen = () => { banner.classList.remove('show'); };
+      mine.onmessage = (e) => {
+        if (mine !== es) return; // 旧连接残留的帧别往里灌
+        try { handle(JSON.parse(e.data)); } catch (_) { /* 忽略坏帧 */ }
+      };
+      mine.onerror = () => {
+        if (mine !== es) return;
+        banner.classList.add('show');
+        dropEvents();
+        // 断开期间可能漏了回复，重连后按服务端历史重建一次
+        reconnectTimer = setTimeout(async () => {
+          reconnectTimer = 0;
+          await loadHistory();
+          refreshMeta();
+          connect();
+        }, 1200);
+      };
+    }
+
+    // 电脑上改了前端（app.js 的 ?v= 变了）时，光补历史不够：
+    // 页面里跑的还是旧的 JS。回前台顺手比一下服务端注入的资源版本，变了就整页重载。
+    async function reloadIfFrontendChanged() {
+      try {
+        const resp = await fetch('/chat.html', { cache: 'no-store' });
+        if (!resp.ok) return false;
+        const html = await resp.text();
+        const want = (html.match(/app\.js\?v=([A-Za-z0-9]+)/) || [])[1];
+        const script = document.querySelector('script[src*="app.js"]');
+        const have = script
+          ? ((script.getAttribute('src') || '').match(/[?&]v=([A-Za-z0-9]+)/) || [])[1]
+          : '';
+        if (want && have && want !== have) {
+          location.reload();
+          return true;
+        }
+      } catch (_) { /* 比不了就算了，别拖累重连 */ }
+      return false;
+    }
+
+    // 回前台：先把可能已经死掉的连接换掉，再把后台期间漏掉的东西补齐
+    async function resync() {
+      if (resyncing) return;
+      resyncing = true;
+      try {
+        if (await reloadIfFrontendChanged()) return;
+        banner.classList.remove('show');
+        await loadHistory();
+        await refreshMeta();
+        // 后台那一轮要是已经说完了，「正在输入」和发送键的禁用得跟着松开
+        try {
+          const d = await (await fetch('/api/sessions')).json();
+          if (!d.busy) {
+            clearStreamRow();
+            showTyping(false);
+            setBusy(false);
+          }
+        } catch (_) { /* 拿不到就维持原状，下一帧事件会纠正 */ }
+      } finally {
+        resyncing = false;
+        connect();
+      }
+    }
+
+    // 原生壳（Capacitor）回到前台时直接调这个：WebView 里不一定给 visibilitychange
+    window.veyraResync = resync;
+
+    return { handle, dropEvents, connect, reloadIfFrontendChanged, resync };
+  };
+})();

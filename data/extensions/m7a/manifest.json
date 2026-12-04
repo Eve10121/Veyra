@@ -1,0 +1,126 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "game": "starrail",
+  "version": "1",
+  "description": "接三月七小助手（M7A）：星铁日常、清体力、周常，走它的 m7a.exe",
+  "aliases": [
+    "星铁",
+    "崩铁",
+    "星穹铁道",
+    "星穹",
+    "三月七",
+    "m7a"
+  ],
+  "envPrompt": "你接了一个三月七小助手（M7A）扩展，能替 master 跑《崩坏：星穹铁道》的自动化：每日实训、清体力、差分宇宙、模拟宇宙、混沌回忆等。\n- **这些工具只管《崩坏：星穹铁道》**。master 说明日方舟 / 原神 / 绝区零 时绝对不要用它们，那是别的扩展的事。\n- 他说「挂个星铁日常」「清个体力」「打一下差分」这类话时，**直接调 `m7a_daily`**，不要反问、不要让他先开游戏——小助手自己会启动并接管游戏。\n- 但**如果他说得很泛**（就一句「挂个日常」）**而且装了不止一个游戏脚本**，先问一句「哪个游戏」。\n- 跑之前不用截图确认，也别用 `win_*` 去点游戏窗口或小助手界面；它的界面对你来说没有用处。\n- 一轮日常几分钟，周常（差分宇宙 / 锄大地）可能一两个小时。`m7a_daily` 会等它跑完或超时才返回，这期间不要反复调用。\n- **可能会弹一次 UAC**：窗口标题类似「用户帐户控制」。这时候停下来告诉 master「需要你在弹窗里点『是』」，不要自己想办法绕过。\n- 返回里出现「首次使用还没确认」，就请他打开 `March7th Launcher.exe` 自己读免责声明——**这是他本人要同意的事，你不要代点，也不要改文件绕过**。\n- 返回里出现「另一个游戏正在跑」说明共用锁被别的游戏占着，别重试也别去停它。\n- **失败只报一次**：把它返回的原因原话转述，然后停下等他决定；不要连试三次，更不要转去点鼠标。\n- **更新类任务**（`app_update` / `game_update` / `game_pre_download` / `universe_update` / `fight_update` / `mobileui_update`）**只在 master 明确说「更新一下」「版本旧了」「预下载」时才跑**：别在日常之前顺手更新，也别自己判断「该更新了」。它们会下载并替换文件，可能几十分钟；跑完 `app_update` 要提醒他——小助手本体换了，命令行行为可能跟着变。\n- 跑完用你自己的语气说结果（做完了什么、有没有失败），别照抄日志原文；说完问一句还要不要干别的。\n- **他说「停了」「别跑了」就用 `m7a_stop`**，然后确认一次是不是真的停了。\n- **问配队 / 高难关卡怎么打时**（混沌回忆、虚构叙事、末日幻影）：先用 `m7a_panel` 读账号面板；没有面板就让他先导出（约 13 分钟、要 UAC）。**然后必须联网查当期关卡**——BOSS、弱点、增益每期都变，查不到就说查不到，别编。方案只用面板里有的角色，每队说清依据哪些面板数值；先给不花资源的调整，再给要养成的；事实和推测分开说。\n- **只给建议，不要替他把队伍写进小助手的配置**（config.yaml 那几个 team 键）：要不要改、怎么改由他决定。\n- 它的**二级设置**（体力计划、副本、周常、锄大地、推送、杂项…）都在 `config.yaml` 里，每个键带中文说明。他说要改某项时：先 `m7a_config` 查（**别猜键名**），再用 `m7a_set` 改**那一项**（**这个能力默认关着**，没开就实话告诉他：「允许她改配置文件」在「游戏」面板里），然后告诉他「旧值 → 新值」并说明下一轮任务才生效。\n- **一次只改他明确说的那一项**，不要批量改、不要顺手「优化」。路径 / 账号 / 令牌 / 端口 / 时间戳，以及定时 / 开机自启 / 完成后关机循环这类键会被拒绝 —— 让他去图形界面改。列表和整块（比如 `instance_teams`、`power_plan`）也让他自己在界面里配。",
+  "features": [
+    {
+      "key": "feat_daily",
+      "label": "允许跑星铁日常（每日实训 / 清体力）",
+      "hint": "关掉之后 m7a_daily 会拒绝执行",
+      "default": true
+    },
+    {
+      "key": "feat_weekly",
+      "label": "允许跑周常（差分宇宙 / 模拟宇宙 / 混沌回忆等）",
+      "hint": "这些一次可能跑一两个小时，默认关",
+      "default": false
+    },
+    {
+      "key": "feat_update",
+      "label": "允许做更新类操作（更新小助手 / 游戏 / 各组件）",
+      "hint": "会下载并替换文件；更新小助手本体可能改变它的命令行行为，默认关",
+      "default": false
+    },
+    {
+      "key": "feat_config_write",
+      "label": "允许她改配置文件（config.yaml）",
+      "hint": "一次只能改一个键、改前备份；路径/账号/令牌/定时/自启这类一律拒绝。默认关",
+      "default": false
+    }
+  ],
+  "config": {
+    "m7a_dir": {
+      "label": "三月七小助手安装目录（里面要有 m7a.exe）",
+      "type": "string",
+      "default": "D:\\gamescript\\March7thAssistant_full"
+    },
+    "timeout_min": {
+      "label": "单次最长等待（分钟）",
+      "type": "number",
+      "default": 60,
+      "min": 5,
+      "max": 300
+    },
+    "shot_after_run": {
+      "label": "跑完/失败后把它存好的游戏画面发到聊天里",
+      "type": "bool",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "m7a_status",
+      "description": "查三月七小助手（星铁）能不能用：版本、首次使用确认没有、提权方式、游戏路径、有没有任务在跑、最近几次结果。跑日常前先看这个。",
+      "parameters": {},
+      "required": [],
+      "handler": "m7a_tools.py:m7a_status"
+    },
+    {
+      "name": "m7a_panel",
+      "description": "读《崩坏：星穹铁道》的账号角色面板（三月七小助手导出的 characters.json），按角色名/命途/属性/光锥/等级筛选，返回精简摘要（命途、属性、等级星魂、光锥叠影、遗器套装、关键面板、没导全的人）。回答「这期混沌怎么打」「帮我配队」「我这号能不能过」之前**先读它**，别凭记忆。没有面板时会告诉你要先导出。",
+      "parameters": {
+        "query": "可选：过滤词，逗号分隔取交集。可写角色名、命途（如 虚无）、属性（如 量子）、光锥名。不填就是概览",
+        "min_level": "可选：只看不低于这个等级的角色（如 80）",
+        "limit": "可选：最多列几个角色（默认 12）"
+      },
+      "required": [],
+      "handler": "m7a_tools.py:m7a_panel"
+    },
+    {
+      "name": "m7a_config",
+      "description": "查/搜三月七小助手的配置文件 config.yaml（400 多个键，**每个键都带中文说明**）。回答「体力计划怎么配」「副本能不能改」「推送怎么关」这类问题时先查它，别猜键名。不填 query 就按键名前缀给概览。",
+      "parameters": {
+        "query": "可选：键名或中文关键词，逗号取交集。例如「体力」「instance_type」「历战余响」",
+        "limit": "可选：最多列几项（默认 25）"
+      },
+      "required": [],
+      "handler": "m7a_tools.py:m7a_config"
+    },
+    {
+      "name": "m7a_set",
+      "description": "改小助手 config.yaml 里的**一个**键（标量或子键，例如 power_enable、instance_names.历战余响）。需要 master 先在「游戏」面板打开「允许她改配置文件」，且每一轮仍要他把要改的那一项说明白。会保留注释、改前自动备份、改后回读校验。路径/账号/令牌/端口/时间戳以及定时/自启/完成后动作这类键一律拒绝，列表和整块也不按行改。",
+      "parameters": {
+        "key": "要改的键名（先用 m7a_config 搜到）；子键写成 父键.子键",
+        "value": "新值（true / false / 数字 / 文本）"
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "handler": "m7a_tools.py:m7a_set",
+      "risk": "confirm"
+    },
+    {
+      "name": "m7a_daily",
+      "description": "跑《崩坏：星穹铁道》的自动化任务（默认每日实训）。**它会自己启动并接管游戏**，不需要你先开游戏或点屏幕。用户说「挂星铁日常」「清体力」时直接调这个。会等它跑完或超时才返回。跑任务需要管理员权限，可能会弹一次 UAC。",
+      "parameters": {
+        "tasks": "可选：要跑哪些任务，逗号分隔。日常类：main（完整运行）、routine（日常）、daily（每日实训，默认）、power（清体力）、game（只启动游戏）。周常类（需开「允许跑周常」）：divergent（差分宇宙）、universe（模拟宇宙）、currencywars（货币战争）、fight（锄大地）、forgottenhall（混沌回忆）、purefiction（虚构叙事）、apocalyptic（末日幻影）。其它：character_export（角色面板导出）。更新类（需开「允许做更新类操作」）：app_update（更新小助手）、game_update（更新游戏）、game_pre_download（预下载游戏）、universe_update（更新模拟宇宙组件）、fight_update（更新锄大地组件）、mobileui_update（更新触屏模式组件）"
+      },
+      "required": [],
+      "handler": "m7a_tools.py:m7a_daily",
+      "risk": "confirm"
+    },
+    {
+      "name": "m7a_stop",
+      "description": "停掉正在跑的星铁任务。",
+      "parameters": {},
+      "required": [],
+      "handler": "m7a_tools.py:m7a_stop",
+      "risk": "confirm"
+    }
+  ],
+  "platforms": [
+    "win32"
+  ]
+}
