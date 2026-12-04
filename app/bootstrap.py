@@ -19,7 +19,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-from agent_core.config import Settings
+from agent_core.config import Settings, load_env
 from agent_core.session import SessionStore
 
 import config_overlay
@@ -89,7 +89,16 @@ def load_settings_pair(
     `session_dir`：默认把会话固定到 `data\\memory\\sessions`（传 None 则保留配置里的值）。
     """
     sanitize_proxy_env()
-    base = Settings.load(env_path)
+    env = load_env(env_path)
+    if not str(env.get("DEEPSEEK_API_KEY") or "").strip():
+        # 全新安装 / Docker 首次启动还没有 .env 或 API Key 时允许冷启动，
+        # 服务拉起后由网页「设置 → 开始」引导用户填写 Key（写入 data/config/secret.json）。
+        patched_env = dict(env)
+        patched_env["DEEPSEEK_API_KEY"] = "__onboarding__"
+        base = replace(Settings.from_env(patched_env), api_key="")
+        logger.info("未检测到 DEEPSEEK_API_KEY，将以引导模式冷启动（可在「设置 → 开始」填入）")
+    else:
+        base = Settings.from_env(env)
     if session_dir is not None and not Path(base.session_dir).is_absolute():
         base = replace(base, session_dir=str(session_dir))
     persona = load_persona()
