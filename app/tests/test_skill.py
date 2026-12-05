@@ -106,18 +106,3 @@ async def test_skill_error_does_not_crash(make_settings):
     )
 
     assert "执行出错" in note
-
-
-async def test_owner_only_skill_is_blocked_for_others(make_settings):
-    @skill.tool("owner_only_test", description="主人专用", owner_only=True)
-    async def owner_only(ctx):
-        return "给了"
-
-    harness = build(make_settings, owner_qqs=("999",))
-    stim = make_stimulus(text="给我", session_key="private:20001", is_owner=False)
-
-    note, _, _ = await harness.tools.run(
-        {"function": {"name": "owner_only_test", "arguments": "{}"}}, stim
-    )
-
-    assert "只有主人" in note

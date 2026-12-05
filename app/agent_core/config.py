@@ -176,7 +176,6 @@ class Settings:
     # —— 对话 ——
     max_history_turns: int = 40
     history_char_budget: int = 12000
-    session_scope: str = "user"  # user | group
     session_persist: bool = True
     session_dir: str = "state/sessions"
     session_ttl_hours: float = 24.0
@@ -202,24 +201,12 @@ class Settings:
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
 
-    # —— 主人（创造者）——
-    owner_qqs: tuple[str, ...] = ()
+    # —— 称呼（单用户桌面端）——
     owner_name: str = "饲养员"
     owner_title: str = "master"
-    owner_only_tools: bool = True
-    proactive_owner_only: bool = True
 
     max_concurrent: int = 4
     rate_limit_seconds: float = 3.0
-
-    # —— 触发 ——
-    private_enabled: bool = True
-    group_enabled: bool = True
-    group_trigger: str = "both"  # at | prefix | both | all
-    prefixes: tuple[str, ...] = ("/ai", "ai")
-    command_prefix: str = "/"
-    group_whitelist: tuple[str, ...] = ()
-    user_blacklist: tuple[str, ...] = ()
 
     # —— 输出 ——
     max_reply_chars: int = 1500
@@ -241,7 +228,6 @@ class Settings:
     vlm_model: str = "qwen-vl-max"
     vlm_timeout: float = 60.0
     vlm_image_width: int = 720
-    vision_group_at_only: bool = True
     # 视觉模型只描述图片，回复交给聊天模型（避免两个模型口吻割裂）
     vision_describe: bool = True
 
@@ -252,11 +238,8 @@ class Settings:
     vision_api_key: str = ""
     # 阶段一：对话里让她自己决定什么时候看一眼屏幕
     screen_tool: bool = True
-    # 群里默认不让她发截图（可能拍到隐私）
-    screen_tool_group: bool = False
     # 阶段二：允许她动手（点击/滑动/开应用）
     action_tool: bool = True
-    action_tool_group: bool = False
     # 让她知道现在几点（附在用户消息末尾，不影响前缀缓存）
     time_aware: bool = True
     # 允许她自己调用 get_time 看表
@@ -336,9 +319,6 @@ class Settings:
         """配了独立的视觉服务商（比如豆包）就单独建一个客户端。"""
         return bool(self.vision_api_key)
 
-    def is_owner(self, user_id: int | str) -> bool:
-        return str(user_id) in self.owner_qqs
-
     def masked(self) -> dict[str, str]:
         key = self.api_key
         if len(key) > 8:
@@ -360,8 +340,6 @@ class Settings:
                 self.thinking, self.thinking
             ),
             "API Key": shown,
-            "群聊触发": self.group_trigger,
-            "私聊": "开启" if self.private_enabled else "关闭",
             "上下文": f"{self.max_history_turns} 轮 / {self.history_char_budget} 字",
             "记忆": (
                 f"重启保留 {self.session_ttl_hours:g} 小时（{self.session_dir}）"
@@ -372,12 +350,7 @@ class Settings:
                 f"摘要 ≤{self.summary_max_chars} 字" if self.memory_summary else "关闭"
             ),
             "看图": (
-                (
-                    f"开启（{self.vision_detail}）"
-                    + ("，群里只在她被 @ 时看" if self.vision_group_at_only else "")
-                )
-                if self.vision_enabled
-                else "关闭"
+                f"开启（{self.vision_detail}）" if self.vision_enabled else "关闭"
             ),
             "限流": f"{self.rate_limit_seconds}s/次",
         }
@@ -400,17 +373,6 @@ class Settings:
                 "或在启动前 export DEEPSEEK_API_KEY=sk-xxx"
             )
 
-        trigger = _str(env, "GROUP_TRIGGER", "both").lower()
-        if trigger not in {"at", "prefix", "both", "all"}:
-            raise ConfigError(
-                f"GROUP_TRIGGER 只能是 at / prefix / both / all，当前值：{trigger!r}"
-            )
-
-        scope = _str(env, "SESSION_SCOPE", "user").lower()
-        if scope not in {"user", "group"}:
-            raise ConfigError(f"SESSION_SCOPE 只能是 user / group，当前值：{scope!r}")
-
-        prefixes = _csv(env, "PREFIXES") or ("/ai", "ai")
         system_prompt = _str(env, "SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT
         # 支持用 \n 字面量在单行 env 里换行
         system_prompt = system_prompt.replace("\\n", "\n")
@@ -455,7 +417,6 @@ class Settings:
             proxy_url=_str(env, "MODEL_PROXY_URL"),
             max_history_turns=_int(env, "MAX_HISTORY_TURNS", 40),
             history_char_budget=_int(env, "HISTORY_CHAR_BUDGET", 12000),
-            session_scope=scope,
             session_persist=_bool(env, "SESSION_PERSIST", True),
             session_dir=_str(env, "SESSION_DIR", "state/sessions"),
             session_ttl_hours=_float(env, "SESSION_TTL_HOURS", 24.0),
@@ -475,13 +436,6 @@ class Settings:
             embedding_model=_str(env, "EMBEDDING_MODEL", "text-embedding-3-small"),
             max_concurrent=_int(env, "MAX_CONCURRENT", 4),
             rate_limit_seconds=_float(env, "RATE_LIMIT_SECONDS", 3.0),
-            private_enabled=_bool(env, "PRIVATE_ENABLED", True),
-            group_enabled=_bool(env, "GROUP_ENABLED", True),
-            group_trigger=trigger,
-            prefixes=prefixes,
-            command_prefix=_str(env, "COMMAND_PREFIX", "/") or "/",
-            group_whitelist=_csv(env, "GROUP_WHITELIST"),
-            user_blacklist=_csv(env, "USER_BLACKLIST"),
             max_reply_chars=_int(env, "MAX_REPLY_CHARS", 1500),
             multi_message=_bool(env, "MULTI_MESSAGE", True),
             multi_message_max=_int(env, "MULTI_MESSAGE_MAX", 4),
@@ -499,16 +453,13 @@ class Settings:
             vlm_model=vlm_model,
             vlm_timeout=_float(env, "VLM_TIMEOUT", 60.0),
             vlm_image_width=_int(env, "VLM_IMAGE_WIDTH", 720),
-            vision_group_at_only=_bool(env, "VISION_GROUP_AT_ONLY", True),
             vision_describe=_bool(env, "VISION_DESCRIBE", True),
             vision_enabled=_bool(env, "VISION_ENABLED", True),
             vision_detail=_str(env, "VISION_DETAIL", "auto"),
             vision_base_url=_str(env, "VISION_BASE_URL"),
             vision_api_key=_str(env, "VISION_API_KEY"),
             screen_tool=_bool(env, "SCREEN_TOOL", True),
-            screen_tool_group=_bool(env, "SCREEN_TOOL_GROUP", False),
             action_tool=_bool(env, "ACTION_TOOL", True),
-            action_tool_group=_bool(env, "ACTION_TOOL_GROUP", False),
             time_aware=_bool(env, "TIME_AWARE", True),
             time_tool=_bool(env, "TIME_TOOL", True),
             video_tool=_bool(env, "VIDEO_TOOL", True),
@@ -541,11 +492,8 @@ class Settings:
             op_screenshot_every=_int(env, "OP_SCREENSHOT_EVERY", 3),
             op_allow_packages=_csv(env, "OP_ALLOW_PACKAGES"),
             op_deny_packages=_csv(env, "OP_DENY_PACKAGES"),
-            owner_qqs=_csv(env, "OWNER_QQ"),
             owner_name=_str(env, "OWNER_NAME", "饲养员"),
             owner_title=_str(env, "OWNER_TITLE", "master"),
-            owner_only_tools=_bool(env, "OWNER_ONLY_TOOLS", True),
-            proactive_owner_only=_bool(env, "PROACTIVE_OWNER_ONLY", True),
             proactive_enabled=_bool(env, "PROACTIVE_ENABLED", False),
             proactive_morning=_str(env, "PROACTIVE_MORNING", "08:30"),
             proactive_night=_str(env, "PROACTIVE_NIGHT", "23:00"),

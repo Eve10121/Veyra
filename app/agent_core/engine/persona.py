@@ -114,10 +114,8 @@ class Persona:
     def address_block(self) -> str:
         """称呼：告诉模型「对方叫什么、平时怎么称呼」。
 
-        QQ 时代的 ``owner_block`` 只对 ``owner_qqs`` 生效，而桌面端启动时
-        ``bootstrap.drop_owner_marker`` 会清空它——结果就是「习惯 → 她叫你 / 你的名字」
-        填了也不进提示词，模型回答「我还没给你起过称呼」。现在这段与渠道无关，
-        只认 ``owner_name`` / ``owner_title``。
+        桌面端是单用户，没有 QQ 时代的「主人 / 群友」标记；这段只认
+        ``owner_name`` / ``owner_title``，与渠道无关。
         """
         settings = self.settings
         name = str(getattr(settings, "owner_name", "") or "").strip()

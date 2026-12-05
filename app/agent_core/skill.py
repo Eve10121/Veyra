@@ -4,7 +4,7 @@
     # skills/weather.py
     from agent_core.skill import tool
 
-    @tool("查天气", group=True)
+    @tool("查天气")
     async def weather(ctx, city: str) -> str:
         return f"{city} 今天晴"
 
@@ -44,8 +44,6 @@ class ToolSpec:
     description: str
     parameters: dict
     handler: Handler
-    owner_only: bool = False
-    group: bool = True
     requires: Requires | None = None
     extra: dict = field(default_factory=dict)
 
@@ -71,8 +69,6 @@ def tool(
     *,
     description: str | None = None,
     parameters: dict | None = None,
-    owner_only: bool = False,
-    group: bool = True,
     requires: Requires | None = None,
     **extra: Any,
 ):
@@ -84,8 +80,6 @@ def tool(
             description=(description or (func.__doc__ or "")).strip(),
             parameters=parameters or {"type": "object", "properties": {}},
             handler=func,
-            owner_only=owner_only,
-            group=group,
             requires=requires,
             extra=extra,
         )

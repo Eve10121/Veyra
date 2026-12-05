@@ -60,9 +60,6 @@ def make_stimulus(
     text: str = "你好",
     *,
     session_key: str = "private:20001",
-    user_name: str = "小明",
-    is_owner: bool = False,
-    is_group: bool = False,
     images: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     reply_id: str | None = None,
     think: bool = False,
@@ -72,9 +69,6 @@ def make_stimulus(
         session_key=session_key,
         text=text,
         images=list(images),
-        is_group=is_group,
-        is_owner=is_owner,
-        user_name=user_name,
         reply_id=reply_id,
         think=think,
         raw=raw,
@@ -132,25 +126,14 @@ class AgentHarness:
         text: str = "你好",
         *,
         session_key: str = "private:20001",
-        user_name: str = "小明",
-        is_owner: bool | None = None,
-        is_group: bool = False,
         images: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
         reply_id: str | None = None,
         think: bool = False,
         raw: Any = None,
     ) -> Reply:
-        if is_owner is None:
-            owner_qqs = tuple(getattr(self.settings, "owner_qqs", ()) or ())
-            is_owner = not is_group and any(
-                session_key == f"private:{q}" for q in owner_qqs
-            )
         stim = make_stimulus(
             text=text,
             session_key=session_key,
-            user_name=user_name,
-            is_owner=is_owner,
-            is_group=is_group,
             images=images,
             reply_id=reply_id,
             think=think,

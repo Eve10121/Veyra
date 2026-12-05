@@ -86,8 +86,6 @@ async def chat(settings: Settings, agent: Agent, sessions: SessionStore) -> None
         stim = Stimulus(
             session_key=key,
             text=text,
-            is_owner=True,
-            user_name="你",
             channel="terminal",
         )
         try:

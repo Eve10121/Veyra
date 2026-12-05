@@ -419,8 +419,6 @@ class Bridge:
                 session_key=self.active_key,
                 text=text,
                 images=list(images or []),
-                is_owner=True,
-                user_name="你",
                 channel="web",
             )
             self.emit({"type": "status", "state": "thinking"})
@@ -913,9 +911,7 @@ class Bridge:
 
     # —— 工具表（只读，给 Personal 面板看模型实际拿到的定义）——
     def tools_view(self) -> dict:
-        stim = Stimulus(
-            session_key=self.active_key, text="", is_owner=True, user_name="你", channel="web"
-        )
+        stim = Stimulus(session_key=self.active_key, text="", channel="web")
         try:
             schemas = self.agent.tools.schemas(stim)
         except Exception as exc:  # noqa: BLE001 - 工具表读不出来不该让页面挂掉

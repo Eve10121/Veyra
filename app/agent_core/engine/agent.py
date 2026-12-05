@@ -80,7 +80,7 @@ class Agent:
         tc.image_blocks = image_blocks
 
         # 2. 拼这一轮的 user content
-        content = ctx.with_time(ctx.annotate(text, stim, settings), settings)
+        content = ctx.with_time(text, settings)
         # 这一轮做过的事（自动执行 + 工具调用），只活在这一次 turn 里
         actions: list[tuple[str, str]] = []
         auto_note = await self.pre.auto_power(stim, text, conversation, actions)

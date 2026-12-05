@@ -195,18 +195,6 @@ async def test_action_tools_can_be_disabled(make_settings):
         assert gone not in names, f"{gone} 还下发给模型了"
 
 
-async def test_group_only_looks_not_acts(make_settings):
-    """群里更严格：操控手机的工具一个都不给（现在连"看"也没有了）。"""
-    llm = ScriptLLM(text_reply("嗯"))
-    harness = build(make_settings, llm, screen_tool_group=True, action_tool_group=False)
-
-    await harness.send("看看", session_key="group:90001", is_group=True)
-
-    names = [t["function"]["name"] for t in llm.calls[0]["tools"]]
-    for gone in ("tap", "look_at_screen", "send_screenshot", "open_app"):
-        assert gone not in names, f"{gone} 不该出现在群里"
-
-
 async def test_round_limit_stops_loop(make_settings):
     phone = FakePhone()
     replies = [tool_reply("press_key", key="back") for _ in range(10)]

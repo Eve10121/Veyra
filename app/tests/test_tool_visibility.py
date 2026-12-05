@@ -25,7 +25,7 @@ class _Tool:
 
 
 def _stim() -> Stimulus:
-    return Stimulus(session_key="web:main", text="", is_owner=True, user_name="你", channel="web")
+    return Stimulus(session_key="web:main", text="", channel="web")
 
 
 def _names(registry) -> set[str]:

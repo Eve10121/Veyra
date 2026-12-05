@@ -19,9 +19,6 @@ def _fake_settings():
     return SimpleNamespace(
         system_prompt="人设正文",
         multi_message_max=3,
-        owner_qqs=(),
-        owner_name="",
-        owner_title="",
     )
 
 

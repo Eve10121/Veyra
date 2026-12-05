@@ -4,8 +4,7 @@
 ``_skill_schemas`` / ``_tools`` / ``_run_tool`` 里，入参是 QQ 事件。
 现在统一改成 ``Stimulus``，这一层不再 import ``onebot``。
 
-权限判断用的都是 Stimulus 上的 ``is_owner`` / ``is_group``；
-技能（skills/）仍旧拿 ``ctx.dispatcher``，这是它对外文档里写明的接口。
+单用户桌面端：没有「主人 / 群友」之分，下发与否只看能力与开关。
 """
 
 from __future__ import annotations
@@ -47,7 +46,6 @@ class Capabilities:
     multi_message: bool = False
     time_tool: bool = False
     vision_enabled: bool = False
-    owner_qqs: tuple[str, ...] = ()
 
 
 class ToolRegistry:
@@ -79,7 +77,6 @@ class ToolRegistry:
             multi_message=bool(settings.multi_message),
             time_tool=bool(settings.time_tool),
             vision_enabled=bool(settings.vision_enabled),
-            owner_qqs=tuple(settings.owner_qqs or ()),
         )
 
     # —— 下发哪些工具 ——
@@ -87,16 +84,7 @@ class ToolRegistry:
         settings = self.settings
         if self.phone is None or not settings.screen_tool:
             return []
-        # 只有主人能指挥设备
-        if settings.owner_only_tools and settings.owner_qqs and not stim.is_owner:
-            return []
-        # 群里默认不给，截图可能拍到隐私
-        if stim.is_group and not settings.screen_tool_group:
-            return []
-        actions_ok = settings.action_tool and not (
-            stim.is_group and not settings.action_tool_group
-        )
-        tools = list(ACTION_TOOLS if actions_ok else SCREEN_TOOLS)
+        tools = list(ACTION_TOOLS if settings.action_tool else SCREEN_TOOLS)
         emulator_ok = (
             settings.emulator_tool
             and self.emulator is not None
@@ -124,14 +112,9 @@ class ToolRegistry:
     def skill_schemas(self, stim: Stimulus) -> list[dict]:
         """skills/ 目录里注册的工具，按需下发。"""
         settings = self.settings
-        mine = settings.owner_qqs
         out: list[dict] = []
         for spec in skill.all_specs():
             if not spec.enabled(settings):
-                continue
-            if spec.owner_only and mine and not stim.is_owner:
-                continue
-            if stim.is_group and not spec.group:
                 continue
             out.append(spec.schema())
         return out
@@ -162,10 +145,6 @@ class ToolRegistry:
 
         spec = skill.get(name)
         if spec is not None:
-            if spec.owner_only and settings.owner_qqs and not stim.is_owner:
-                return ("只有主人能用这个。", None, False)
-            if stim.is_group and not spec.group:
-                return ("这个只能在私聊里用。", None, False)
             ctx = skill.ToolContext(
                 dispatcher=self.host, event=stim.raw, settings=settings
             )

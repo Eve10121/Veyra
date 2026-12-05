@@ -97,12 +97,12 @@ async def test_time_can_be_disabled(make_settings):
     assert "现在是" not in llm.seen[0][-1]["content"]
 
 
-async def test_time_comes_after_owner_prefix(make_settings):
+async def test_time_is_appended_without_prefix(make_settings):
     llm = FakeLLM("好")
-    harness = build(make_settings, llm, owner_qqs=("10001",), time_aware=True)
+    harness = build(make_settings, llm, time_aware=True)
 
     await harness.send("几点了", session_key="private:10001")
 
     content = llm.seen[0][-1]["content"]
-    assert content.startswith("【饲养员】几点了")
+    assert content.startswith("几点了"), "单用户桌面端不再给消息加【名字】前缀"
     assert "现在是" in content

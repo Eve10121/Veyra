@@ -22,11 +22,8 @@ class Stimulus:
     session_key: str  # 会话标识（渠道负责生成）
     text: str  # 已去掉 CQ 码的纯文本
     images: list[dict] = field(default_factory=list)  # OpenAI image block 列表，可为空
-    is_group: bool = False
-    is_owner: bool = False
-    user_name: str = ""  # 大喵 / 群友·昵称
     reply_id: str | None = None
-    channel: str = "qq"  # 阶段 A 只有 qq
+    channel: str = "web"
     # 渠道层根据「/think on」算出来的：这一轮要不要常开思考
     think: bool = False
     raw: Any = None  # 渠道原始事件，给工具用
@@ -146,15 +143,6 @@ def with_time(text: str, settings: Any) -> str:
     if keywords and not any(word in text for word in keywords):
         return text
     return f"{text}\n（现在是 {time_text()}）"
-
-
-def annotate(text: str, stim: Stimulus, settings: Any) -> str:
-    """标出是谁在说话。主人打【饲养员】，群里其他人打【群友·昵称】。"""
-    if settings.owner_qqs and stim.is_owner:
-        return f"【{settings.owner_name}】{text}"
-    if stim.is_group:
-        return f"【群友·{stim.user_name}】{text}"
-    return text
 
 
 def reply_context(bili_browser: Any, reply_id: str) -> str:

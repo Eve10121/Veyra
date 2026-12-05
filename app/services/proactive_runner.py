@@ -169,8 +169,6 @@ class ProactiveRunner:
                         session_key=key,
                         text=trigger,
                         images=[],
-                        is_owner=True,
-                        user_name="你",
                         channel="web",
                     )
                     reply = await agent.turn(stim, self._make_channel(), conversation)

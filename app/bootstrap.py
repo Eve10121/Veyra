@@ -63,22 +63,6 @@ def load_persona() -> str | None:
     return text or None
 
 
-def drop_owner_marker(settings: Settings) -> Settings:
-    """关掉 QQ 时代的「主人 / 群友」标记（2026-11-29）。
-
-    桌面端是**单用户**：没有第二个人、也没有群。可这段遗留还开着 ——
-    `.env` 里的 `OWNER_QQ` 一直在，界面把「称呼」清成空串之后，系统提示里就变成
-    「的 QQ 号是…，你平时管他叫「」」「我的主人是呀」，每条用户消息还会被加上 `【】` 前缀。
-
-    `owner_qqs` 是这两处的唯一开关：
-    `agent/persona.py` 的【关于…】段、`agent/context.py` 的 `【名字】` 前缀都只看它。
-    清空它，两处都不再出现；`agent/` 是只读的，所以只能从配置这边关。
-    """
-    if not settings.owner_qqs:
-        return settings
-    return replace(settings, owner_qqs=())
-
-
 def load_settings_pair(
     env_path: str | Path = ".env",
     *,
@@ -105,7 +89,7 @@ def load_settings_pair(
     if persona:
         base = replace(base, system_prompt=persona)
         logger.info("人设来自 %s", Path(PERSONA_DIR) / "persona.txt")
-    effective = drop_owner_marker(config_overlay.apply_for_workspace(base, WORKSPACE))
+    effective = config_overlay.apply_for_workspace(base, WORKSPACE)
     return base, effective
 
 
