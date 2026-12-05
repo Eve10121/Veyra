@@ -43,6 +43,8 @@ def view() -> dict:
                 "description": ext.description,
                 "enabled": ext.enabled,
                 "error": ext.error,
+                "installed": ext_assets.install_ok(ext),
+                "homepage": ext.homepage,
                 "tools": [t.get("name", "") for t in ext.tools],
                 "features": features,
                 # 任务参数：manifest 的 config 里标了 "game_panel": true 的那些。

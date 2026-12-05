@@ -107,6 +107,21 @@
               '工具：' + escapeHtml((item.tools || []).join('、') || '—') +
             '</div>';
 
+          // 没检测到本机安装：给官网链接，别让用户对着一排开关猜
+          if (item.installed === false && item.homepage) {
+            const hint = document.createElement('div');
+            hint.className = 'game-install-hint';
+            hint.append(document.createTextNode('未检测到安装：去 '));
+            const link = document.createElement('a');
+            link.href = item.homepage;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = item.name + ' 官网';
+            hint.append(link);
+            hint.append(document.createTextNode(' 下载安装，装好后到「扩展」页填写安装目录。'));
+            text.append(hint);
+          }
+
           top.append(text);
           if (item.running) {
             const stopBtn = document.createElement('button');

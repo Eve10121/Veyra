@@ -160,9 +160,23 @@ def _parse_install(raw: Any, name: str) -> dict:
     }
 
 
+def _parse_detect(raw: Any) -> dict:
+    """manifest 的 `detect` 段：只用来判断「装没装」，不提供一键下载。"""
+    if not isinstance(raw, dict):
+        return {}
+    key = str(raw.get("config_key") or "").strip()
+    check = str(raw.get("check") or "").strip()
+    if not key or not check:
+        return {}
+    return {"config_key": key, "check": check}
+
+
 def _install_ok(ext: "Extension") -> bool:
-    """装没装：配置里那个目录下有没有 `check` 指的那个文件。"""
-    spec = getattr(ext, "install", None) or {}
+    """装没装：配置里那个目录下有没有 `check` 指的那个文件。
+
+    `install` 段有 repo 时走它；没有一键下载的扩展（如 m7a）用 `detect` 段。
+    """
+    spec = getattr(ext, "install", None) or getattr(ext, "detect", None) or {}
     check = str(spec.get("check") or "")
     if not spec or not check:
         return False
@@ -174,6 +188,11 @@ def _install_ok(ext: "Extension") -> bool:
         return (Path(str(folder)) / check).is_file()
     except OSError:
         return False
+
+
+def install_ok(ext: "Extension") -> bool:
+    """公开给「游戏」面板用：这个扩展的依赖装了没有。"""
+    return _install_ok(ext)
 
 
 @dataclass
@@ -193,6 +212,8 @@ class Extension:
     chat_safe: bool = False
     platforms: list[str] = field(default_factory=list)
     install: dict = field(default_factory=dict)  # 非空 = 支持一键下载安装（services/installer.py）
+    homepage: str = ""  # 官方下载页（游戏面板在没装时给链接）
+    detect: dict = field(default_factory=dict)  # 只用于判断装没装（无 install 的扩展）
     api: int = API_VERSION
     enabled: bool = False
     error: str = ""
@@ -211,6 +232,7 @@ class Extension:
             "game": self.game,
             "install": self.install or None,
             "installed": _install_ok(self),
+            "homepage": self.homepage,
             "api": self.api,
             "enabled": self.enabled,
             "platforms": list(self.platforms),
@@ -433,6 +455,8 @@ def discover() -> list[Extension]:
         if isinstance(raw_platforms, list):
             ext.platforms = [str(item).strip().lower() for item in raw_platforms if str(item).strip()]
         ext.install = _parse_install(data.get("install"), ext.name)
+        ext.homepage = str(data.get("homepage") or "").strip()
+        ext.detect = _parse_detect(data.get("detect"))
         try:
             ext.api = int(data.get("api") or API_VERSION)
         except (TypeError, ValueError):

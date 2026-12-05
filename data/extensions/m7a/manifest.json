@@ -2,6 +2,11 @@
   "api": 1,
   "kind": "tool",
   "game": "starrail",
+  "homepage": "https://m7a.top/",
+  "detect": {
+    "config_key": "m7a_dir",
+    "check": "m7a.exe"
+  },
   "version": "1",
   "description": "接三月七小助手（M7A）：星铁日常、清体力、周常，走它的 m7a.exe",
   "aliases": [

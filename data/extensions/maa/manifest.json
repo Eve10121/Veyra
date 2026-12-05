@@ -2,6 +2,7 @@
   "api": 1,
   "kind": "tool",
   "game": "arknights",
+  "homepage": "https://maa.plus/",
   "version": "1",
   "description": "接 MAA（明日方舟小助手）：日常一键长草、查运行状态、停手",
   "install": {
