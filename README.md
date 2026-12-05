@@ -56,7 +56,12 @@ chmod +x start.sh
 ```bash
 # 一行启动，持久化挂载 ./data 目录，供手机或局域网浏览器访问
 docker compose up -d --build
+
+# 或者直接用发布好的镜像（不用 clone 仓库）
+docker run -d --name veyra -p 8765:8765 -v "$PWD/data:/app/data" ghcr.io/eve10121/veyra:latest
 ```
+
+> GHCR 镜像随每个 `v*` tag 发布：`ghcr.io/eve10121/veyra:v0.1.7` + `:latest`。
 
 ### 构建 Windows 分发包
 

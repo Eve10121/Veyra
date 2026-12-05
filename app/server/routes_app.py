@@ -26,9 +26,10 @@ import base64
 import os
 import subprocess
 import threading
+from urllib.parse import parse_qs, urlparse
 
 from paths import LOG_DIR, WORKSPACE
-from services import app_release
+from services import app_release, app_update
 
 from .http import json_reply, send_bytes
 
@@ -86,11 +87,19 @@ W "giving up"
 def register(router) -> None:
     router.get("/api/app/version")(version)
     router.get("/api/app/apk")(download)
+    router.get("/api/app/update")(update_info)
     router.post("/api/restart")(restart)
 
 
 def version(handler) -> None:
     json_reply(handler, app_release.release())
+
+
+def update_info(handler) -> None:
+    """设置 → 版本与更新：跟 GitHub Releases 的最新 tag 比一次（?refresh=1 跳过缓存）。"""
+    query = parse_qs(urlparse(handler.path).query)
+    refresh = str((query.get("refresh") or [""])[0]).strip().lower() in ("1", "true", "yes")
+    json_reply(handler, app_update.check(refresh))
 
 
 def download(handler) -> None:

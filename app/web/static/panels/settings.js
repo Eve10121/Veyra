@@ -61,6 +61,19 @@
             '<summary><span>存储位置</span><span class="mm-fold-tip">查看图片、文字与语音缓存目录</span></summary>' +
             '<div class="cache-paths-body"><p class="cache-path" id="cachePaths"></p></div>' +
           '</details>' +
+        '</div>' +
+        '<div class="cache-card">' +
+          '<div class="cache-head">' +
+            '<div>' +
+              '<div class="cache-title">版本与更新</div>' +
+              '<div class="cache-summary" id="updateSummary">当前版本读取中…</div>' +
+            '</div>' +
+            '<button type="button" class="cache-toggle" id="updateCheck">检查更新</button>' +
+          '</div>' +
+          '<div class="cache-body">' +
+            '<p class="cache-note" id="updateNote">从 GitHub Releases 取最新版本号；有新版会给出下载链接。</p>' +
+            '<div class="cache-status-row"><span class="status" id="updateStatus"></span></div>' +
+          '</div>' +
         '</div>';
 
       const summary = document.getElementById('cacheSummary');
@@ -302,6 +315,62 @@
         textMeta.textContent = '—';
         paths.textContent = String(err.message || err);
       }
+
+      // —— 版本与更新（跟 GitHub Releases 的最新 tag 比）——
+      const updateSummary = document.getElementById('updateSummary');
+      const updateNote = document.getElementById('updateNote');
+      const updateStatus = document.getElementById('updateStatus');
+      const updateCheck = document.getElementById('updateCheck');
+
+      function paintVersion(data) {
+        if (!data) return;
+        if (data.current) updateSummary.textContent = `当前版本 v${data.current}`;
+        if (data.has_update) {
+          updateStatus.className = 'status';
+          updateStatus.textContent = '';
+          updateStatus.appendChild(document.createTextNode(`发现新版 v${data.latest}：`));
+          const link = document.createElement('a');
+          link.href = data.url || '#';
+          link.target = '_blank';
+          link.rel = 'noopener';
+          link.textContent = '去 GitHub 下载';
+          updateStatus.appendChild(link);
+          if (data.published_at) updateNote.textContent = `最新发布：${String(data.published_at).slice(0, 10)}`;
+        } else if (data.latest) {
+          updateStatus.className = 'status good';
+          updateStatus.textContent = `已是最新（v${data.latest}）`;
+        }
+      }
+
+      async function checkUpdate() {
+        updateCheck.disabled = true;
+        updateStatus.className = 'status';
+        updateStatus.textContent = '检查中…';
+        try {
+          const resp = await fetch('/api/app/update?refresh=1', { cache: 'no-store' });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) throw new Error(data.error || `失败（${resp.status}）`);
+          paintVersion(data);
+          if (!data.has_update) {
+            updateStatus.className = 'status good';
+            updateStatus.textContent = `已是最新（v${data.latest || data.current}）`;
+          }
+        } catch (err) {
+          updateStatus.className = 'status bad';
+          updateStatus.textContent = '检查失败：' + String(err.message || err);
+        } finally {
+          updateCheck.disabled = false;
+        }
+      }
+
+      updateCheck.onclick = checkUpdate;
+      // 打开设置时静默看一次（后端缓存 10 分钟，不会一直打 GitHub）
+      fetch('/api/app/update', { cache: 'no-store' })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data) => {
+          if (data && data.ok) paintVersion(data);
+        })
+        .catch(() => {});
     }
 
     return renderSettings;
