@@ -47,7 +47,7 @@ def bot_name(settings: Settings) -> str:
     """人设里的名字，给窗口/顶栏当默认值。
 
     老格式是第一段写 `【角色名字】<名字>`；markdown 那种档案写的是 `- 姓名：Veyra`，
-    两种都认，都读不到就叫「她」。
+    也认 `* 代号 / 姓名：Veyra（…）`。都读不到就回落产品名「Veyra」。
     """
     text = settings.system_prompt or ""
     match = re.search(r"【角色名字】\s*([^\n【]+)", text)
@@ -59,7 +59,7 @@ def bot_name(settings: Settings) -> str:
         )
     if match:
         return match.group(1).strip()[:12]
-    return "她"
+    return "Veyra"
 
 
 def format_history(conversation) -> list[dict]:

@@ -29,5 +29,5 @@ def test_markdown_alias_prefix():
 
 
 def test_fallback_when_missing():
-    assert bot_name(_Settings("没有人设")) == "她"
-    assert bot_name(_Settings("")) == "她"
+    assert bot_name(_Settings("没有人设")) == "Veyra"
+    assert bot_name(_Settings("")) == "Veyra"
