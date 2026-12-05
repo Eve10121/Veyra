@@ -162,6 +162,7 @@ def _webview2_lib_dir() -> Path | None:
     if env_dir:
         candidates.append(Path(env_dir))
     candidates.append(ROOT / "runtime" / "webview" / "lib")
+    candidates.append(ROOT / "vendor" / "webview-host")
     needed = ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll")
     for candidate in candidates:
         if all((candidate / name).is_file() for name in needed):

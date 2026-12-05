@@ -1,5 +1,5 @@
 {
-    "versionCode":  21,
+    "versionCode":  22,
     "versionName":  "1.0",
     "notes":  "连接页 JS 修正：补 $lanFind"
 }
