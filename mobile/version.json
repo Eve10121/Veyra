@@ -1,5 +1,5 @@
 {
-    "versionCode":  24,
-    "versionName":  "1.0",
-    "notes":  "连接页 JS 修正：补 $lanFind"
+    "versionCode":  25,
+    "versionName":  "0.1.8",
+    "notes":  "更新弹窗重做：深浅色卡片 + 弹窗内实时下载进度；「她叫你 / 你的名字」真正进提示词；清掉 QQ 时代遗留（主人/群友标记与工具门槛）。"
 }
