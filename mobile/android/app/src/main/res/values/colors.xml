@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 基础主题色（styles.xml 引用） -->
+    <color name="colorPrimary">#6C7BF5</color>
+    <color name="colorPrimaryDark">#5563D6</color>
+    <color name="colorAccent">#6C7BF5</color>
+
+    <!-- 版本更新弹窗：浅色 -->
+    <color name="update_dialog_bg">#FFFFFF</color>
+    <color name="update_notes_bg">#F5F6FA</color>
+    <color name="update_text_primary">#1F2430</color>
+    <color name="update_text_secondary">#6B7280</color>
+    <color name="update_accent">#6C7BF5</color>
+    <color name="update_accent_pressed">#5563D6</color>
+    <color name="update_badge_bg">#EEF0FF</color>
+    <color name="update_badge_text">#5B68D8</color>
+    <color name="update_btn_primary_text">#FFFFFF</color>
+    <color name="update_btn_secondary_bg">#EEF0F6</color>
+    <color name="update_btn_secondary_text">#3A4150</color>
+    <color name="update_progress_track">#E8EAF2</color>
+    <color name="update_ripple">#33FFFFFF</color>
+    <color name="update_ripple_secondary">#1F6C7BF5</color>
+    <color name="update_error">#D64545</color>
+</resources>

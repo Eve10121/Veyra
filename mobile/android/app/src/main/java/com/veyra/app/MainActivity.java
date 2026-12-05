@@ -1,7 +1,6 @@
 package com.veyra.app;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -69,18 +68,7 @@ public class MainActivity extends BridgeActivity {
             if (release == null || isFinishing() || isDestroyed()) {
                 return;
             }
-            String title = "发现新版本 "
-                    + (release.versionName.isEmpty() ? "v" + release.versionCode : release.versionName);
-            String message = release.notes.isEmpty()
-                    ? "更新后手机端就跟电脑上的壳对上了。"
-                    : release.notes;
-            new AlertDialog.Builder(this)
-                    .setTitle(title)
-                    .setMessage(message)
-                    .setPositiveButton("更新", (dialog, which) ->
-                            UpdateChecker.downloadAndInstall(this, release))
-                    .setNegativeButton("稍后", null)
-                    .show();
+            UpdateDialog.show(this, release);
         });
     }
 

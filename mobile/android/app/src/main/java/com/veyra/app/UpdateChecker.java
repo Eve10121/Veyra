@@ -52,6 +52,15 @@ final class UpdateChecker {
         void onRelease(Release release);
     }
 
+    /** 下载进度回调：都在主线程执行。 */
+    interface DownloadListener {
+        void onProgress(long downloaded, long total);
+
+        void onReady();
+
+        void onError(String message);
+    }
+
     private UpdateChecker() {}
 
     private static String serverUrl(Context ctx) {
@@ -132,19 +141,44 @@ final class UpdateChecker {
         }, "veyra-update-check").start();
     }
 
+    /** 老签名：保留兼容，失败时还是用 Toast。 */
     static void downloadAndInstall(Activity activity, Release release) {
-        final Context app = activity.getApplicationContext();
-        final String raw = serverUrl(app);
-        if (raw == null) {
+        downloadAndInstall(activity, release, new DownloadListener() {
+            @Override
+            public void onProgress(long downloaded, long total) {
+                // 老调用方不显示进度
+            }
+
+            @Override
+            public void onReady() {
+                // 安装由 downloadAndInstall 统一调起
+            }
+
+            @Override
+            public void onError(String message) {
+                Toast.makeText(activity.getApplicationContext(),
+                        message == null ? "下载失败" : message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    static void downloadAndInstall(Activity activity, Release release, DownloadListener listener) {
+        if (listener == null) {
             return;
         }
-        Toast.makeText(app, "正在下载新版本…", Toast.LENGTH_SHORT).show();
+        final Context app = activity.getApplicationContext();
+        final String raw = serverUrl(app);
+        final Handler main = new Handler(Looper.getMainLooper());
+        if (raw == null) {
+            main.post(() -> listener.onError("还没连接电脑，先回连接页填一下地址"));
+            return;
+        }
         new Thread(() -> {
             try {
                 String base = Sse.baseUrl(raw);
                 String token = Sse.tokenFrom(raw);
                 if (base == null || token == null) {
-                    throw new IllegalStateException("服务器地址没配");
+                    throw new IllegalStateException("服务器地址没配好");
                 }
                 File dir = new File(app.getCacheDir(), "update");
                 if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -152,17 +186,36 @@ final class UpdateChecker {
                 }
                 File apk = new File(dir, "veyra.apk");
                 trace(app, "download start " + base + release.url);
-                download(base + release.url, token, apk);
+                download(base + release.url, token, apk, listener, main);
                 trace(app, "download ok " + apk.length() + " 字节");
                 Log.i(TAG, "新版本已下载：" + apk.length() + " 字节");
-                new Handler(Looper.getMainLooper()).post(() -> install(activity, apk));
+                main.post(() -> {
+                    listener.onReady();
+                    install(activity, apk);
+                });
             } catch (Exception exc) {
                 trace(app, "download fail " + exc);
                 Log.w(TAG, "下载失败：" + exc);
-                new Handler(Looper.getMainLooper()).post(
-                        () -> Toast.makeText(app, "下载失败：" + exc.getMessage(), Toast.LENGTH_LONG).show());
+                main.post(() -> listener.onError(readableError(exc)));
             }
         }, "veyra-update-download").start();
+    }
+
+    private static String readableError(Exception exc) {
+        String message = exc == null ? "" : String.valueOf(exc.getMessage());
+        if (message.contains("HTTP 401") || message.contains("HTTP 403")) {
+            return "下载被拒绝：令牌可能过期了，回连接页重新连一次电脑";
+        }
+        if (message.contains("HTTP 404")) {
+            return "电脑上还没有可下载的新安装包";
+        }
+        if (message.contains("timeout") || message.contains("Timeout")) {
+            return "下载超时，检查手机和电脑是不是在同一个网络";
+        }
+        if (message.isEmpty()) {
+            return "下载失败，请重试";
+        }
+        return "下载失败：" + message;
     }
 
     private static void install(Activity activity, File apk) {
@@ -214,22 +267,40 @@ final class UpdateChecker {
         }
     }
 
-    private static void download(String url, String token, File out) throws Exception {
+    private static void download(String url, String token, File out,
+                                 DownloadListener listener, Handler main) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setRequestProperty("X-Auth-Token", token);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(60000);
         conn.connect();
-        if (conn.getResponseCode() != 200) {
+        int status = conn.getResponseCode();
+        if (status != 200) {
             conn.disconnect();
-            throw new IllegalStateException("HTTP " + conn.getResponseCode());
+            throw new IllegalStateException("HTTP " + status);
         }
+        long total = conn.getContentLengthLong();
+        long downloaded = 0L;
+        long lastSentAt = 0L;
+        int lastPercent = -1;
+        byte[] buffer = new byte[16384];
+        int n;
         try (InputStream in = conn.getInputStream();
              FileOutputStream fos = new FileOutputStream(out)) {
-            byte[] buffer = new byte[8192];
-            int n;
             while ((n = in.read(buffer)) > 0) {
                 fos.write(buffer, 0, n);
+                downloaded += n;
+                long now = System.currentTimeMillis();
+                int percent = total > 0 ? (int) Math.min(100L, downloaded * 100L / total) : -1;
+                boolean finished = total > 0 && downloaded >= total;
+                if (now - lastSentAt >= 200L || finished
+                        || (percent >= 0 && percent != lastPercent)) {
+                    lastSentAt = now;
+                    lastPercent = percent;
+                    final long done = downloaded;
+                    final long size = total;
+                    main.post(() -> listener.onProgress(done, size));
+                }
             }
         } finally {
             conn.disconnect();
