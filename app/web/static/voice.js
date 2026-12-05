@@ -32,19 +32,40 @@
   const WASM_PATH = '/asr/lib/';
 
   // 识别后端：
-  //   auto（默认）= 先试本地 SenseVoice 服务，失败退回页面里的 whisper
-  //   sensevoice  = 只用本地服务，失败就报错（不偷偷换模型）
-  //   local       = 只用页面里的 whisper（老路子）
-  // 想切：控制台 localStorage.ma_asr_backend，或地址加 ?asr_backend=local
-  const ASR_BACKEND = (function () {
+  //   URL ?asr_backend= 或 localStorage.ma_asr_backend 可覆盖服务端配置；
+  //   未覆写时以服务端 /api/asr/status 返回的配置为准（默认 auto）。
+  const OVERRIDE_BACKEND = (function () {
     try {
       const fromUrl = new URL(window.location.href).searchParams.get('asr_backend');
       if (fromUrl) return fromUrl;
-      return localStorage.getItem('ma_asr_backend') || 'auto';
+      return localStorage.getItem('ma_asr_backend') || '';
     } catch (_) {
-      return 'auto';
+      return '';
     }
   })();
+  const OVERRIDE_MODEL = (function () {
+    try {
+      const fromUrl = new URL(window.location.href).searchParams.get('asr');
+      if (fromUrl) return fromUrl;
+      return localStorage.getItem('ma_asr_model') || '';
+    } catch (_) {
+      return '';
+    }
+  })();
+  let serverStatus = null;
+  async function fetchServerStatus(force) {
+    if (serverStatus && !force) return serverStatus;
+    try {
+      const resp = await fetch('/api/asr/status');
+      if (resp.ok) serverStatus = await resp.json();
+    } catch (_) { /* 读不到就按默认兜底 */ }
+    return serverStatus;
+  }
+  function activeModelName() {
+    if (OVERRIDE_MODEL) return OVERRIDE_MODEL;
+    const fromServer = serverStatus && serverStatus.whisper && serverStatus.whisper.model;
+    return fromServer || MODEL;
+  }
   const MODELS_ROOT = '/asr/models';
   const SAMPLE_RATE = 16000;
   // beam 越大越准也越慢；whisper 的编码器固定吃 30 秒窗口，本来就有个地板价。
@@ -60,18 +81,9 @@
     }
   })();
 
-  // 热词纠正表：[whisper 常写错的样子, 你要的样子]。
-  // 想加自己的：控制台里设 localStorage.ma_asr_hotwords = '[["错词","对词"]]'
+  // 热词纠正表：[错词, 对词]。默认留空，可通过控制台 localStorage.ma_asr_hotwords 自定义。
   const HOTWORDS = (function () {
-    const base = [
-      ['锁冥', '锁暝'], ['锁明', '锁暝'], ['锁名', '锁暝'],
-      ['千笑', '千咲'],
-      ['马斯特', 'master'],
-      ['比例比例', '哔哩哔哩'], ['哔哩比例', '哔哩哔哩'],
-      ['丹顶贺', '丹顶鹤'], ['单顶鹤', '丹顶鹤'],
-      ['停湖', '亭湖'], ['庭湖', '亭湖'],
-      ['牛南', '牛腩'],
-    ];
+    const base = [];
     try {
       const extra = JSON.parse(localStorage.getItem('ma_asr_hotwords') || '[]');
       if (Array.isArray(extra)) {
@@ -128,12 +140,15 @@
     return libPromise;
   }
 
+  let pipelineModel = '';
   // 第一次要把模型从本地服务读进来（small 约 237MB），之后走浏览器缓存
   function getPipeline(onProgress) {
-    if (pipelinePromise) return pipelinePromise;
+    const wantModel = activeModelName();
+    if (pipelinePromise && pipelineModel === wantModel) return pipelinePromise;
+    pipelineModel = wantModel;
     pipelinePromise = (async () => {
       const lib = await loadLib();
-      return lib.pipeline('automatic-speech-recognition', MODEL, {
+      return lib.pipeline('automatic-speech-recognition', wantModel, {
         quantized: true,
         progress_callback: onProgress || undefined,
       });
@@ -310,14 +325,21 @@
     if (trimmed.length < SAMPLE_RATE * 0.15) return ''; // 不到 0.15 秒，认了也没意义
     const pcm = normalize(trimmed);
 
-    // 先试 SenseVoice（本地服务）；auto 模式下失败就退回 whisper，不让语音废掉
-    if (ASR_BACKEND !== 'local') {
+    const st = await fetchServerStatus(true);
+    const backend = OVERRIDE_BACKEND || (st && st.backend) || 'auto';
+    const whisperReady = !!(st && st.whisper && st.whisper.ready);
+
+    // cloud / sensevoice / auto 先走服务端 /api/asr（服务端按配置路由 SenseVoice 或云端 API）
+    if (backend !== 'local') {
       try {
         return fixHotwords(cleanTranscript(await transcribeRemote(pcm)));
       } catch (err) {
-        if (ASR_BACKEND === 'sensevoice') throw err;
-        console.warn('[asr] SenseVoice 不可用，退回本地 whisper：', err);
+        if (backend === 'sensevoice' || backend === 'cloud') throw err;
+        if (!whisperReady) throw err;
+        console.warn('[asr] 服务端识别不可用，退回浏览器离线 whisper：', err);
       }
+    } else if (st && !whisperReady) {
+      throw new Error('浏览器离线模型尚未下载，请到「语音与朗读」一键下载或改用云端转写');
     }
 
     const transcriber = await getPipeline(onProgress);
@@ -354,5 +376,6 @@
     stop,
     cancel,
     getPipeline,
+    refreshConfig: () => fetchServerStatus(true),
   };
 })();

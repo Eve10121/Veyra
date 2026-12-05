@@ -34,9 +34,47 @@
         '</div>' +
         vcGroup('input') +
           '<div class="form-card">' +
-            (ready
-              ? ''
-              : '<p class="muted" style="margin:0 0 14px">本地模型还没拉下来：跑一次 <code>tools\\asr-fetch.py</code> 再重启。</p>') +
+            '<div class="hb-section">' +
+              '<h3 class="hb-section-title">识别引擎与状态</h3>' +
+              '<div class="vc-status-row" id="asrStateRow" style="margin-bottom:12px">' +
+                '<span class="vc-pill">检测识别引擎…</span>' +
+              '</div>' +
+              '<div class="form-grid">' +
+                '<label class="span-2">识别后端<select id="asrBackend">' +
+                  '<option value="auto">自动（本地优先 / 云端兜底）</option>' +
+                  '<option value="cloud">云端转写（OpenAI 兼容，填 Key 即用）</option>' +
+                  '<option value="sensevoice">本地 SenseVoice 服务</option>' +
+                  '<option value="local">浏览器离线 Whisper</option>' +
+                '</select></label>' +
+              '</div>' +
+              '<div id="asrCloudBox" style="margin-top:12px">' +
+                '<div class="form-grid">' +
+                  '<label class="span-2">云端服务预设<select id="asrCloudPreset">' +
+                    '<option value="">自定义（保持当前地址与模型）</option>' +
+                    '<option value="siliconflow">硅基流动 SiliconFlow（FunAudioLLM/SenseVoiceSmall）</option>' +
+                    '<option value="groq">Groq（whisper-large-v3-turbo）</option>' +
+                    '<option value="openai">OpenAI（whisper-1）</option>' +
+                  '</select></label>' +
+                  '<label class="span-2">云端 API 地址<input id="asrCloudBase" type="text" placeholder="https://api.siliconflow.cn/v1" /></label>' +
+                  '<label>转写模型<input id="asrCloudModel" type="text" placeholder="FunAudioLLM/SenseVoiceSmall" /></label>' +
+                  '<label>识别语言<input id="asrCloudLang" type="text" placeholder="zh（留空自动检测）" /></label>' +
+                  '<label class="span-2">API Key<input id="asrCloudKey" type="password" autocomplete="off" placeholder="sk-…" /></label>' +
+                '</div>' +
+              '</div>' +
+              '<div id="asrWhisperBox" style="margin-top:12px">' +
+                '<div class="form-grid">' +
+                  '<label>离线模型规格<select id="asrWhisperModel">' +
+                    '<option value="tiny">whisper-tiny（约 40MB，最快）</option>' +
+                    '<option value="base">whisper-base（约 75MB，均衡）</option>' +
+                    '<option value="small">whisper-small（约 240MB，中文更准）</option>' +
+                  '</select></label>' +
+                  '<div style="display:flex;align-items:flex-end;gap:8px">' +
+                    '<button type="button" id="asrDownloadBtn">一键下载离线模型</button>' +
+                  '</div>' +
+                '</div>' +
+                '<p class="muted" id="asrDownloadStatus" style="margin:6px 0 0"></p>' +
+              '</div>' +
+            '</div>' +
             '<div class="hb-section">' +
               '<h3 class="hb-section-title">基础开关</h3>' +
               '<div class="vc-switch-grid">' +
@@ -185,10 +223,136 @@
           vcStatusEl.textContent = '有未保存的修改';
         }
       };
-      ['vcOn', 'vcAutoSend', 'vcMode', 'vcTypeHotkey', 'vcTalkHotkey'].forEach((id) => {
+      ['vcOn', 'vcAutoSend', 'vcMode', 'vcTypeHotkey', 'vcTalkHotkey',
+        'asrBackend', 'asrCloudBase', 'asrCloudModel', 'asrCloudLang', 'asrCloudKey', 'asrWhisperModel'].forEach((id) => {
         const node = document.getElementById(id);
         if (node) node.addEventListener('change', markVcDirty);
+        if (node && node.tagName === 'INPUT') node.addEventListener('input', markVcDirty);
       });
+
+      const asrEl = (id) => document.getElementById(id);
+      const pillHtml = (text, tone) =>
+        `<span class="vc-pill${tone ? ' ' + tone : ''}">${escapeHtml(text)}</span>`;
+      const ASR_PRESETS = {
+        siliconflow: { base: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall' },
+        groq: { base: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
+        openai: { base: 'https://api.openai.com/v1', model: 'whisper-1' },
+      };
+      const syncAsrBoxes = () => {
+        const backend = asrEl('asrBackend') ? asrEl('asrBackend').value : 'auto';
+        if (asrEl('asrCloudBox')) asrEl('asrCloudBox').hidden = !(backend === 'auto' || backend === 'cloud');
+        if (asrEl('asrWhisperBox')) asrEl('asrWhisperBox').hidden = !(backend === 'auto' || backend === 'local');
+      };
+      if (asrEl('asrBackend')) asrEl('asrBackend').addEventListener('change', syncAsrBoxes);
+      if (asrEl('asrCloudPreset')) {
+        asrEl('asrCloudPreset').addEventListener('change', () => {
+          const p = ASR_PRESETS[asrEl('asrCloudPreset').value];
+          if (!p) return;
+          asrEl('asrCloudBase').value = p.base;
+          asrEl('asrCloudModel').value = p.model;
+          markVcDirty();
+        });
+      }
+
+      let asrPollTimer = null;
+      const renderAsrStatus = (st) => {
+        const row = asrEl('asrStateRow');
+        if (!row || !st) return;
+        const pills = [];
+        const active = st.active || 'none';
+        if (active === 'sensevoice') pills.push(pillHtml('当前生效：本地 SenseVoice', 'good'));
+        else if (active === 'cloud') pills.push(pillHtml('当前生效：云端转写', 'good'));
+        else if (active === 'whisper') pills.push(pillHtml(`当前生效：离线 ${st.whisper && st.whisper.model ? st.whisper.model : 'Whisper'}`, 'good'));
+        else pills.push(pillHtml('未就绪：请配置云端转写或下载离线模型', 'bad'));
+        if (st.sensevoice && st.sensevoice.available) pills.push(pillHtml('SenseVoice 已装', 'good'));
+        if (st.cloud && st.cloud.configured) pills.push(pillHtml('云端 Key 已配', 'good'));
+        if (st.whisper && st.whisper.ready) pills.push(pillHtml(`离线 ${st.whisper.model} 就绪`, 'good'));
+        row.innerHTML = pills.join('');
+
+        const dl = st.download || {};
+        const dlBtn = asrEl('asrDownloadBtn');
+        const dlStatus = asrEl('asrDownloadStatus');
+        if (dl.state === 'downloading') {
+          if (dlBtn) dlBtn.disabled = true;
+          if (dlStatus) dlStatus.textContent = `${dl.step || '下载中…'}（${dl.done_files || 0}/${dl.total_files || 0}）`;
+        } else {
+          if (dlBtn) dlBtn.disabled = false;
+          if (dlStatus) {
+            if (dl.state === 'done') dlStatus.textContent = dl.step || '离线模型已就绪';
+            else if (dl.state === 'failed') dlStatus.textContent = '下载失败：' + (dl.error || '请检查网络后重试');
+            else if (st.whisper && st.whisper.ready) dlStatus.textContent = `本地离线模型 ${st.whisper.model} 已就绪，无需重复下载。`;
+            else dlStatus.textContent = '未检测到本地离线模型。点右侧按钮可从国内镜像一键拉取，下载后离线可用。';
+          }
+        }
+      };
+
+      async function loadAsrPanel() {
+        try {
+          const [cfg, st] = await Promise.all([
+            (await fetch('/api/asr/config')).json(),
+            (await fetch('/api/asr/status')).json(),
+          ]);
+          if (asrEl('asrBackend')) asrEl('asrBackend').value = cfg.backend || 'auto';
+          if (asrEl('asrCloudBase')) asrEl('asrCloudBase').value = cfg.cloud_base_url || '';
+          if (asrEl('asrCloudModel')) asrEl('asrCloudModel').value = cfg.cloud_model || '';
+          if (asrEl('asrCloudLang')) asrEl('asrCloudLang').value = cfg.cloud_language || '';
+          if (asrEl('asrCloudKey')) {
+            asrEl('asrCloudKey').value = '';
+            asrEl('asrCloudKey').placeholder = cfg.cloud_api_key_set ? cfg.cloud_api_key : 'sk-…';
+          }
+          if (asrEl('asrWhisperModel')) asrEl('asrWhisperModel').value = cfg.whisper_model || 'small';
+          syncAsrBoxes();
+          renderAsrStatus(st);
+          if (st.download && st.download.state === 'downloading' && !asrPollTimer) {
+            asrPollTimer = setInterval(pollAsrDownload, 1000);
+          }
+        } catch (_) { /* 面板状态拉不到不阻塞其它设置 */ }
+      }
+
+      async function pollAsrDownload() {
+        try {
+          const st = await (await fetch('/api/asr/status')).json();
+          renderAsrStatus(st);
+          if (!st.download || st.download.state !== 'downloading') {
+            clearInterval(asrPollTimer);
+            asrPollTimer = null;
+            if (window.MineAgentVoice && window.MineAgentVoice.refreshConfig) {
+              window.MineAgentVoice.refreshConfig();
+            }
+          }
+        } catch (_) {
+          clearInterval(asrPollTimer);
+          asrPollTimer = null;
+        }
+      }
+
+      if (asrEl('asrDownloadBtn')) {
+        asrEl('asrDownloadBtn').onclick = async () => {
+          const model = asrEl('asrWhisperModel') ? asrEl('asrWhisperModel').value : 'small';
+          const dlStatus = asrEl('asrDownloadStatus');
+          asrEl('asrDownloadBtn').disabled = true;
+          if (dlStatus) dlStatus.textContent = `正在启动 whisper-${model} 下载…`;
+          try {
+            const resp = await fetch('/api/asr/download', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.error) {
+              if (dlStatus) dlStatus.textContent = data.error || `启动失败（${resp.status}）`;
+              asrEl('asrDownloadBtn').disabled = false;
+              return;
+            }
+            if (!asrPollTimer) asrPollTimer = setInterval(pollAsrDownload, 1000);
+            pollAsrDownload();
+          } catch (err) {
+            if (dlStatus) dlStatus.textContent = '下载启动失败：' + err;
+            asrEl('asrDownloadBtn').disabled = false;
+          }
+        };
+      }
+      loadAsrPanel();
 
       vcSaveBtn.onclick = async () => {
         const el = vcStatusEl;
@@ -201,11 +365,31 @@
             talk_hotkey: document.getElementById('vcTalkHotkey').value,
             type_hotkey: document.getElementById('vcTypeHotkey').value,
           });
+          const asrResp = await fetch('/api/asr/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              backend: asrEl('asrBackend').value,
+              cloud_base_url: asrEl('asrCloudBase').value,
+              cloud_model: asrEl('asrCloudModel').value,
+              cloud_language: asrEl('asrCloudLang').value,
+              cloud_api_key: asrEl('asrCloudKey').value,
+              whisper_model: asrEl('asrWhisperModel').value,
+            }),
+          });
+          const asrData = await asrResp.json().catch(() => ({}));
+          if (!asrResp.ok || asrData.error) {
+            throw new Error(asrData.error || `保存识别设置失败（${asrResp.status}）`);
+          }
           const mic = document.getElementById('micBtn');
           if (mic) mic.hidden = !enabled;
           if (vcSaveBtn) vcSaveBtn.classList.remove('is-dirty');
           el.className = 'status good';
           el.textContent = '语音设置已保存并立即生效';
+          loadAsrPanel();
+          if (window.MineAgentVoice && window.MineAgentVoice.refreshConfig) {
+            window.MineAgentVoice.refreshConfig();
+          }
         } catch (err) {
           el.className = 'status bad';
           el.textContent = err.message;
@@ -215,8 +399,6 @@
       // —— 语音朗读的设置 ——
       const ttsEl = (id) => document.getElementById(id);
       let ttsReady = false;
-      const pillHtml = (text, tone) =>
-        `<span class="vc-pill${tone ? ' ' + tone : ''}">${escapeHtml(text)}</span>`;
       async function loadTtsPanel() {
         try {
           const [cfg, st] = await Promise.all([

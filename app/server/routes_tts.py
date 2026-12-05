@@ -26,6 +26,10 @@ ASR_TYPES = {
 def register(router) -> None:
     router.prefix("/asr/")(asr_asset)
     router.post("/api/asr")(asr_transcribe)
+    router.get("/api/asr/status")(asr_status)
+    router.get("/api/asr/config")(asr_config)
+    router.post("/api/asr/config")(asr_config)
+    router.post("/api/asr/download")(asr_download)
     router.get("/api/tts")(_tts_file)
     router.post("/api/tts")(tts_speak)
     router.get("/api/tts/status")(tts_status)
@@ -75,6 +79,41 @@ def asr_transcribe(handler) -> None:
         json_reply(handler, {"error": error}, 503)
         return
     json_reply(handler, {"ok": True, "text": text})
+
+
+def asr_status(handler) -> None:
+    json_reply(handler, asr_service.status())
+
+
+def asr_config(handler) -> None:
+    if handler.command == "GET":
+        json_reply(handler, _masked_asr_config(asr_service.load_config()))
+        return
+    ok, error, cfg = asr_service.save_config(read_json(handler))
+    if ok:
+        json_reply(handler, {"ok": True, "config": _masked_asr_config(cfg)})
+    else:
+        json_reply(handler, {"error": error}, 400)
+
+
+def asr_download(handler) -> None:
+    payload = read_json(handler) or {}
+    model = str(payload.get("model") or "small").strip()
+    if model not in asr_service.WHISPER_MODELS:
+        json_reply(handler, {"error": f"不支持的离线模型规格：{model}"}, 400)
+        return
+    json_reply(handler, {"ok": True, "download": asr_service.start_whisper_download(model)})
+
+
+def _masked_asr_config(cfg: dict) -> dict:
+    view = dict(cfg)
+    key = str(view.get("cloud_api_key") or "")
+    if key:
+        view["cloud_api_key"] = ("…" + key[-4:]) if len(key) > 8 else "…"
+        view["cloud_api_key_set"] = True
+    else:
+        view["cloud_api_key_set"] = False
+    return view
 
 
 def _tts_file(handler) -> None:
