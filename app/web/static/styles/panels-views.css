@@ -919,6 +919,12 @@
 .panel .mm-fold[open] > summary {
   border-bottom: 1px solid var(--line-subtle);
 }
+/* mm-fold 的标题 span 已经自带三角；上面通用的 details > summary::before 会再生成
+   一个 flex 项，把标题挤到中间（记忆 → 策略与调试，2026-12-05）。这里关掉通用那个。 */
+.panel .mm-fold > summary::before,
+.panel .mm-fold[open] > summary::before {
+  content: none;
+}
 .panel .mm-fold > .mem-body {
   padding: 14px 24px 18px;
   border: 0;
