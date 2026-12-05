@@ -44,6 +44,9 @@ python app/chat_web.py --no-open
 # 安装运行依赖（Python 3.12+）
 pip install httpx python-docx
 
+# 下载 zip 解压来的话可执行位会丢；git clone 下来的可以跳过这行
+chmod +x start.sh
+
 # 以本地服务模式启动，浏览器打开终端打印的带令牌 URL
 ./start.sh
 ```
