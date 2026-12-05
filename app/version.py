@@ -7,4 +7,4 @@ GitHub Releases 的最新 tag 比较。
 
 from __future__ import annotations
 
-APP_VERSION = "0.1.16"
+APP_VERSION = "0.1.17"
