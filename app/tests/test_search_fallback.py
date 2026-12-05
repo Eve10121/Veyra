@@ -91,7 +91,8 @@ def test_search_returns_empty_when_backends_fail():
 
 def test_search_uses_bing_when_available():
     def handler(request: httpx.Request) -> httpx.Response:
-        assert "bing.com" in str(request.url) or "www.bing.com" in str(request.url)
+        host = (request.url.host or "").lower()
+        assert host == "bing.com" or host.endswith(".bing.com")
         return httpx.Response(200, text=BING_SAMPLE)
 
     async def run() -> list[dict]:

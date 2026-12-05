@@ -7,14 +7,14 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const PROFILE = 'D:\\Veyra\\.testtmp\\cdp-config-profile';
 const CDP_PORT = 9334;
 const WEB_PORT = 8771;
-const WEB_ROOT = new URL('../www/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const WEB_ROOT = resolve(new URL('../www/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 
 const target = process.argv[2];
 if (!target) {
@@ -24,8 +24,12 @@ if (!target) {
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 const server = createServer(async (req, res) => {
-  const rel = normalize(decodeURIComponent(req.url.split('?')[0])).replace(/^[\\/]+/, '');
-  const file = join(WEB_ROOT, rel === '' ? 'index.html' : rel);
+  const rel = decodeURIComponent(req.url.split('?')[0]).replace(/^[\\/]+/, '');
+  const file = resolve(WEB_ROOT, rel === '' ? 'index.html' : rel);
+  if (file !== WEB_ROOT && !file.startsWith(WEB_ROOT + sep)) {
+    res.writeHead(403).end();
+    return;
+  }
   try {
     const body = await readFile(file);
     res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });

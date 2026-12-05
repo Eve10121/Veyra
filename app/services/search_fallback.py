@@ -86,7 +86,8 @@ def _clean_ddg_url(url: str) -> str:
     if url.startswith("//"):
         url = "https:" + url
     parsed = urllib.parse.urlsplit(url)
-    if "duckduckgo.com" in parsed.netloc and parsed.path.startswith("/l/"):
+    host = (parsed.hostname or "").lower()
+    if (host == "duckduckgo.com" or host.endswith(".duckduckgo.com")) and parsed.path.startswith("/l/"):
         target = urllib.parse.parse_qs(parsed.query).get("uddg")
         if target:
             return urllib.parse.unquote(target[0])
