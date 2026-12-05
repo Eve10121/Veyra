@@ -26,14 +26,17 @@ def test_owner_marker_is_dropped_from_settings():
 
 
 def test_prompt_and_user_prefix_have_no_owner_mark():
-    """清空 owner_qqs 之后，【关于…】段和 `【名字】` 前缀都不该再出现。"""
+    """清空 owner_qqs 之后，旧的【关于…】段和 `【名字】` 前缀都不该再出现。"""
     from agent_core.engine.context import Stimulus, annotate
     from agent_core.engine.persona import Persona
+    from agent_core.engine.tools import Capabilities
 
     settings = drop_owner_marker(
         Settings(api_key="test-key", owner_qqs=("1000000001",), owner_name="大喵", owner_title="master")
     )
-    assert Persona(settings).owner_block() == ""
+    prompt = Persona(settings).system_prompt(Capabilities())
+    assert "【关于大喵】" not in prompt
+    assert "群友" not in prompt
 
     stim = Stimulus(
         session_key="web:main",

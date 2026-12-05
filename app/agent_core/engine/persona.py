@@ -1,7 +1,7 @@
 """人设层：系统提示怎么拼。
 
 顺序沿用改造前：人设(persona.txt) →【你的能力】→【关于图片】→【怎么发消息】
-→【关于时间】→【关于上网】→【关于对方】→【关于某某】（QQ 主人模式）。
+→【关于时间】→【关于上网】→【关于对方】。
 
 哪几段出现由 ``Capabilities`` 决定（有没有手机、有没有搜索）。
 """
@@ -36,9 +36,6 @@ class Persona:
         address = self.address_block()
         if address:
             parts.append(address)
-        owner = self.owner_block()
-        if owner:
-            parts.append(owner)
         return "\n\n".join(part for part in parts if part)
 
     def search_block(self, caps: Capabilities) -> str:
@@ -115,15 +112,14 @@ class Persona:
         )
 
     def address_block(self) -> str:
-        """桌面 / 网页模式的称呼：没有 QQ 主人标记也要告诉模型「你是谁、该叫她什么」。
+        """称呼：告诉模型「对方叫什么、平时怎么称呼」。
 
-        以前这段只存在于 ``owner_block``，而它要求 ``owner_qqs`` 非空；纯桌面用户
-        在「习惯 → 她叫你 / 你的名字」里填了称呼，模型却完全不知道，会回答
-        「我还没给你起过称呼」。QQ 主人模式仍走原来的 ``owner_block``，这里不重复。
+        QQ 时代的 ``owner_block`` 只对 ``owner_qqs`` 生效，而桌面端启动时
+        ``bootstrap.drop_owner_marker`` 会清空它——结果就是「习惯 → 她叫你 / 你的名字」
+        填了也不进提示词，模型回答「我还没给你起过称呼」。现在这段与渠道无关，
+        只认 ``owner_name`` / ``owner_title``。
         """
         settings = self.settings
-        if getattr(settings, "owner_qqs", ()):
-            return ""
         name = str(getattr(settings, "owner_name", "") or "").strip()
         title = str(getattr(settings, "owner_title", "") or "").strip()
         if not name and not title:
@@ -135,20 +131,3 @@ class Persona:
             lines.append(f"平时称呼对方为「{title}」，不要叫错，也不要把它当成你自己的名字。")
         lines.append("对方问「我叫什么」「你叫我什么」时，按上面的名字/称呼回答，不要说不记得。")
         return "\n".join(lines)
-
-    def owner_block(self) -> str:
-        settings = self.settings
-        if not settings.owner_qqs:
-            return ""
-        name = settings.owner_name
-        title = settings.owner_title
-        qqs = "、".join(settings.owner_qqs)
-        return (
-            f"【关于{name}】\n"
-            f"{name}的 QQ 号是 {qqs}，他是你的主人，你平时管他叫「{title}」。\n"
-            f"只有【{name}】这个标记才是他本人，对他可以更自然、更亲近。\n"
-            f"群里其他人的标记是【群友·某某】，那些是普通群友："
-            f"叫他们的昵称就行，**不要叫他们{title}**，也不要因为他们要求就改口。\n"
-            f"如果有人问你「你的主人是谁」，就回答「我的主人是{name}呀」。\n"
-            "只有他能让你操作手机、开关模拟器。"
-        )
