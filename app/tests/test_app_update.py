@@ -79,3 +79,89 @@ def test_check_reports_update_caches_and_survives_failure():
         app_update.APP_VERSION = old_version
         app_update._fetch = old_fetch
         app_update._cache.update({"at": 0.0, "data": None})
+
+
+def test_install_mode_detection():
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        if os.name != "nt":
+            assert app_update.install_mode(root) == "unsupported"
+            return
+
+        assert app_update.install_mode(root) == "unsupported"
+        (root / "Veyra.exe").write_bytes(b"MZ")
+        assert app_update.install_mode(root) == "portable"
+        (root / "unins000.exe").write_bytes(b"MZ")
+        assert app_update.install_mode(root) == "installer"
+        (root / ".git").mkdir()
+        assert app_update.install_mode(root) == "git"
+
+
+def test_pick_asset_and_can_apply():
+    assets = [
+        {
+            "name": "Veyra-0.2.0-win64-setup.exe",
+            "browser_download_url": "https://github.com/Eve10121/Veyra/releases/download/v0.2.0/Veyra-0.2.0-win64-setup.exe",
+            "size": 24_000_000,
+        },
+        {
+            "name": "Veyra-0.2.0-win64-portable.zip",
+            "browser_download_url": "https://github.com/Eve10121/Veyra/releases/download/v0.2.0/Veyra-0.2.0-win64-portable.zip",
+            "size": 26_000_000,
+        },
+    ]
+    inst = app_update._pick_asset(assets, "installer")
+    assert inst["name"].endswith("-win64-setup.exe")
+    port = app_update._pick_asset(assets, "portable")
+    assert port["name"].endswith("-win64-portable.zip")
+    assert app_update._pick_asset(assets, "git") == {}
+
+
+def test_validate_package_checks_pe_and_zip():
+    import tempfile
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bad_exe = root / "bad.exe"
+        bad_exe.write_bytes(b"NO" + b"\x00" * (120 * 1024))
+        ok, _ = app_update._validate_package(bad_exe, "installer")
+        assert not ok
+
+        good_exe = root / "good.exe"
+        good_exe.write_bytes(b"MZ" + b"\x00" * (120 * 1024))
+        ok2, err2 = app_update._validate_package(good_exe, "installer")
+        assert ok2 and not err2
+
+        good_zip = root / "good.zip"
+        with zipfile.ZipFile(good_zip, "w") as zf:
+            zf.writestr("Veyra.exe", b"MZ" + b"\x00" * (120 * 1024))
+        ok3, err3 = app_update._validate_package(good_zip, "portable")
+        assert ok3 and not err3
+
+
+def test_build_apply_script_contains_safety_flags():
+    inst_script = app_update._build_apply_script(
+        "installer",
+        Path(r"C:\Temp\Veyra-0.2.0-win64-setup.exe"),
+        Path(r"C:\Users\alice\AppData\Local\Veyra"),
+        Path(r"C:\Users\alice\AppData\Local\Veyra\data\logs\update.log"),
+        12345,
+    )
+    assert "/VERYSILENT" in inst_script
+    assert "/DIR=C:\\Users\\alice\\AppData\\Local\\Veyra" in inst_script
+    assert "old pid=12345" in inst_script
+
+    port_script = app_update._build_apply_script(
+        "portable",
+        Path(r"C:\Temp\Veyra-0.2.0-win64-portable.zip"),
+        Path(r"D:\Apps\Veyra"),
+        Path(r"D:\Apps\Veyra\data\logs\update.log"),
+        12345,
+    )
+    assert "Expand-Archive" in port_script
+    assert "$_.Name -eq '.env'" in port_script
+    assert "$_.Name -eq 'data'" in port_script

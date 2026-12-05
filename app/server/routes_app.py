@@ -88,6 +88,9 @@ def register(router) -> None:
     router.get("/api/app/version")(version)
     router.get("/api/app/apk")(download)
     router.get("/api/app/update")(update_info)
+    router.get("/api/app/update/status")(update_status)
+    router.post("/api/app/update/download")(update_download)
+    router.post("/api/app/update/apply")(update_apply)
     router.post("/api/restart")(restart)
 
 
@@ -100,6 +103,29 @@ def update_info(handler) -> None:
     query = parse_qs(urlparse(handler.path).query)
     refresh = str((query.get("refresh") or [""])[0]).strip().lower() in ("1", "true", "yes")
     json_reply(handler, app_update.check(refresh))
+
+
+def update_status(handler) -> None:
+    json_reply(handler, app_update.update_state())
+
+
+def update_download(handler) -> None:
+    ok, error, st = app_update.start_download()
+    if not ok:
+        json_reply(handler, {"ok": False, "error": error, "state": st}, 400)
+        return
+    json_reply(handler, {"ok": True, "state": st})
+
+
+def update_apply(handler) -> None:
+    ok, error = app_update.apply_update()
+    if not ok:
+        json_reply(handler, {"ok": False, "error": error}, 400)
+        return
+    json_reply(handler, {"ok": True, "applying": True})
+    bridge = getattr(handler, "bridge", None)
+    if bridge is not None:
+        threading.Timer(0.6, bridge.request_shutdown).start()
 
 
 def download(handler) -> None:

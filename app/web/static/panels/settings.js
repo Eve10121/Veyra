@@ -70,10 +70,13 @@
               '<div class="cache-title">版本与更新</div>' +
               '<div class="cache-summary" id="updateSummary">当前版本读取中…</div>' +
             '</div>' +
-            '<button type="button" class="cache-toggle" id="updateCheck">检查更新</button>' +
+            '<div style="display:flex;gap:8px;align-items:center">' +
+              '<button type="button" class="primary" id="updateInstall" hidden>立即更新</button>' +
+              '<button type="button" class="cache-toggle" id="updateCheck">检查更新</button>' +
+            '</div>' +
           '</div>' +
           '<div class="cache-body">' +
-            '<p class="cache-note" id="updateNote">从 GitHub Releases 取最新版本号；有新版会给出下载链接。</p>' +
+            '<p class="cache-note" id="updateNote">从 GitHub Releases 取最新版本号；安装版和便携版支持应用内自动备份并覆盖更新。</p>' +
             '<div class="cache-status-row"><span class="status" id="updateStatus"></span></div>' +
           '</div>' +
         '</div>';
@@ -318,30 +321,158 @@
         paths.textContent = String(err.message || err);
       }
 
-      // —— 版本与更新（跟 GitHub Releases 的最新 tag 比）——
+      // —— 版本与更新（跟 GitHub Releases 的最新 tag 比，支持应用内覆盖更新）——
       const updateSummary = document.getElementById('updateSummary');
       const updateNote = document.getElementById('updateNote');
       const updateStatus = document.getElementById('updateStatus');
       const updateCheck = document.getElementById('updateCheck');
+      const updateInstall = document.getElementById('updateInstall');
+      let latestUpdateInfo = null;
+      let updatePollTimer = null;
+
+      function waitServerBack() {
+        const deadline = Date.now() + 90000;
+        const poll = async () => {
+          if (Date.now() > deadline) {
+            updateStatus.className = 'status bad';
+            updateStatus.textContent = '等待新版重启超时，请手动重新打开 Veyra。';
+            return;
+          }
+          try {
+            const resp = await fetch('/api/health', { cache: 'no-store' });
+            if (resp.ok) {
+              location.reload();
+              return;
+            }
+          } catch (_) {}
+          setTimeout(poll, 1200);
+        };
+        setTimeout(poll, 2500);
+      }
+
+      async function triggerApplyUpdate() {
+        updateStatus.className = 'status';
+        updateStatus.textContent = '下载完成，正在备份数据并启动覆盖更新…';
+        try {
+          const resp = await fetch('/api/app/update/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || `启动更新失败（${resp.status}）`);
+          }
+          updateStatus.className = 'status good';
+          updateStatus.textContent = '正在覆盖安装并重启，窗口将自动恢复…';
+          waitServerBack();
+        } catch (err) {
+          updateStatus.className = 'status bad';
+          updateStatus.textContent = '覆盖更新失败：' + String(err.message || err);
+          if (updateInstall) updateInstall.disabled = false;
+          updateCheck.disabled = false;
+        }
+      }
+
+      async function pollUpdateDownload() {
+        try {
+          const st = await (await fetch('/api/app/update/status', { cache: 'no-store' })).json();
+          if (st.state === 'downloading') {
+            const pct = Number(st.percent || 0);
+            const dl = fmtBytes(st.downloaded || 0);
+            const tot = st.total ? fmtBytes(st.total) : '';
+            updateStatus.className = 'status';
+            updateStatus.textContent = tot
+              ? `正在下载 v${st.version || ''}（${pct}% · ${dl} / ${tot}）…`
+              : `正在下载 v${st.version || ''}（${dl}）…`;
+            return;
+          }
+          clearInterval(updatePollTimer);
+          updatePollTimer = null;
+          if (st.state === 'ready') {
+            await triggerApplyUpdate();
+          } else if (st.state === 'failed') {
+            updateStatus.className = 'status bad';
+            updateStatus.textContent = '下载失败：' + String(st.error || '请检查网络后重试');
+            if (updateInstall) updateInstall.disabled = false;
+            updateCheck.disabled = false;
+          }
+        } catch (_) {
+          clearInterval(updatePollTimer);
+          updatePollTimer = null;
+        }
+      }
 
       function paintVersion(data) {
         if (!data) return;
+        latestUpdateInfo = data;
         if (data.current) updateSummary.textContent = `当前版本 v${data.current}`;
+        if (updateInstall) updateInstall.hidden = !data.can_apply;
         if (data.has_update) {
           updateStatus.className = 'status';
           updateStatus.textContent = '';
           updateStatus.appendChild(document.createTextNode(`发现新版 v${data.latest}：`));
+          if (data.install_mode === 'git') {
+            updateStatus.appendChild(document.createTextNode('当前为源码开发目录，请使用 git pull 更新，或 '));
+          }
           const link = document.createElement('a');
           link.href = data.url || '#';
           link.target = '_blank';
           link.rel = 'noopener';
-          link.textContent = '去 GitHub 下载';
+          link.textContent = '去 GitHub 手动下载';
           updateStatus.appendChild(link);
-          if (data.published_at) updateNote.textContent = `最新发布：${String(data.published_at).slice(0, 10)}`;
+          if (data.published_at) {
+            const modeHint = data.can_apply
+              ? (data.install_mode === 'installer' ? ' · 支持静默覆盖安装' : ' · 支持便携包覆盖更新')
+              : '';
+            updateNote.textContent = `最新发布：${String(data.published_at).slice(0, 10)}${modeHint}`;
+          }
+          if (data.state && data.state.state === 'downloading' && !updatePollTimer) {
+            if (updateInstall) updateInstall.disabled = true;
+            updatePollTimer = setInterval(pollUpdateDownload, 800);
+          }
         } else if (data.latest) {
           updateStatus.className = 'status good';
           updateStatus.textContent = `已是最新（v${data.latest}）`;
         }
+      }
+
+      if (updateInstall) {
+        updateInstall.onclick = async () => {
+          const info = latestUpdateInfo || {};
+          const modeLabel = info.install_mode === 'installer' ? '安装包静默覆盖' : '便携包解压覆盖';
+          const ok = await confirmDialog(
+            `下载并更新到 v${info.latest || ''}？\n` +
+            `更新方式：${modeLabel}（个人记忆、人设和配置不会丢失，更新前会自动备份一次）。`
+          );
+          if (!ok) return;
+          updateInstall.disabled = true;
+          updateCheck.disabled = true;
+          updateStatus.className = 'status';
+          updateStatus.textContent = `正在启动 v${info.latest || ''} 下载…`;
+          try {
+            const resp = await fetch('/api/app/update/download', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              throw new Error(data.error || `启动下载失败（${resp.status}）`);
+            }
+            if (data.state && data.state.state === 'ready') {
+              await triggerApplyUpdate();
+              return;
+            }
+            if (!updatePollTimer) updatePollTimer = setInterval(pollUpdateDownload, 800);
+            pollUpdateDownload();
+          } catch (err) {
+            updateStatus.className = 'status bad';
+            updateStatus.textContent = '更新失败：' + String(err.message || err);
+            updateInstall.disabled = false;
+            updateCheck.disabled = false;
+          }
+        };
       }
 
       async function checkUpdate() {
