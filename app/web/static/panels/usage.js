@@ -141,7 +141,7 @@
         `<div class="usage-models">${rows}</div>` +
         `<p class="muted">价格表：${data.prices_path}（内置，随仓库更新）` +
         (data.prices_override ? `；本机覆盖：${data.prices_override}` : '') +
-        `。${data.note || ''}</p>`;
+        `；匹配：${data.prices_match === 'exact' ? '精确' : '前缀'}。${data.note || ''}</p>`;
 
       panelEl.querySelectorAll('.usage-model').forEach((btn) => {
         btn.onclick = () => {

@@ -93,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 | `data\` | 运行后生成（不随仓库）：会话、记忆、归档、扩展、配置、日志、图片、版本快照 |
 | `mobile\` | Capacitor 工程（Android APK） |
 | `docs\` | 文档：`使用说明.md`（用户手册）、`ARCHITECTURE.md`、`handoff\`（开发日志）、`archive\`（历史归档） |
-| `tools\` | 统一门禁 `check.py`、构建脚本（图标、启动器、快捷方式）、真对话冒烟、QQ 记忆导入（历史用途） |
+| `tools\` | 统一门禁 `check.py`、构建脚本（图标、启动器、快捷方式）、真对话冒烟、价格表同步（`sync-prices.py`）、QQ 记忆导入（历史用途） |
 | `examples\extensions\` | 扩展示例（`hello` 工具型、`reminder` 事件型） |
 | `runtime\` | 本地生成（不随仓库）：`asr-venv`（ASR 依赖，装不进便携 Python）、`webview` 宿主运行时 |
 | `_removed\` | 本地留档（不随仓库）：下线组件与旧产物的历史副本 |

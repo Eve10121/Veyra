@@ -59,3 +59,61 @@ def test_prices_merge_catalog_with_local_overrides():
         assert usage.prices()["models"]["demo-flash"]["output"]["peak"] == 1.0
     finally:
         usage.CATALOG_FILE, usage.PRICE_FILE = old_catalog, old_price
+
+
+def test_price_lookup_prefers_provider_scope_then_global():
+    base = _tmp()
+    catalog = base / "catalog.json"
+    catalog.write_text(
+        json.dumps(
+            {
+                "match": "prefix",
+                "providers": {
+                    "api.example.com": {"models": {"demo-flash": {"output": {"peak": 9.0}}}}
+                },
+                "models": {
+                    "demo-flash": {
+                        "cache_hit": {"peak": 0.1, "off_peak": 0.1},
+                        "cache_miss": {"peak": 0.2, "off_peak": 0.2},
+                        "output": {"peak": 1.0, "off_peak": 1.0},
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    old_catalog, old_price = usage.CATALOG_FILE, usage.PRICE_FILE
+    usage.CATALOG_FILE, usage.PRICE_FILE = catalog, base / "missing.json"
+    try:
+        assert usage.provider_of("https://api.example.com/v1") == "api.example.com"
+        assert usage.provider_of("") == ""
+        # 专属价按 host 匹配（子域也算），别的域名退回全局表
+        assert usage.price_of("demo-flash", "api.example.com")["output"]["peak"] == 9.0
+        assert usage.price_of("demo-flash", "edge.api.example.com")["output"]["peak"] == 9.0
+        assert usage.price_of("demo-flash", "other.example.com")["output"]["peak"] == 1.0
+        assert usage.price_of("demo-flash")["output"]["peak"] == 1.0
+    finally:
+        usage.CATALOG_FILE, usage.PRICE_FILE = old_catalog, old_price
+
+
+def test_price_lookup_exact_mode_skips_prefix():
+    base = _tmp()
+    catalog = base / "catalog.json"
+    catalog.write_text(
+        json.dumps(
+            {
+                "match": "exact",
+                "models": {"demo-flash": {"output": {"peak": 1.0, "off_peak": 1.0}}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    old_catalog, old_price = usage.CATALOG_FILE, usage.PRICE_FILE
+    usage.CATALOG_FILE, usage.PRICE_FILE = catalog, base / "missing.json"
+    try:
+        assert usage.price_of("demo-flash") is not None
+        assert usage.price_of("demo-flash-1017") is None, "exact 模式不该再按前缀命中"
+    finally:
+        usage.CATALOG_FILE, usage.PRICE_FILE = old_catalog, old_price

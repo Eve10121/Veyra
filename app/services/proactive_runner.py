@@ -205,7 +205,11 @@ class ProactiveRunner:
         usage = getattr(agent.llm, "last_usage", {}) or {}
         if usage.get("prompt_tokens"):
             agent.memory.prompt_tokens[key] = int(usage["prompt_tokens"])
-        usage_service.record(getattr(settings, "model", "") or "?", usage)
+        usage_service.record(
+            getattr(settings, "model", "") or "?",
+            usage,
+            provider=usage_service.provider_of(getattr(settings, "base_url", "")),
+        )
         logger.info("她（主动·%s @ %s）：%s", kind, key, text[:60])
         if key == self._get_active_key():
             self._emit(

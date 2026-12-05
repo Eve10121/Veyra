@@ -579,7 +579,11 @@ class Bridge:
         if usage.get("prompt_tokens"):
             self.agent.memory.prompt_tokens[self.active_key] = int(usage["prompt_tokens"])
         # 记账：面板看的是历史累计，这里漏一笔面板就少一笔
-        usage_service.record(getattr(self.settings, "model", "") or "?", usage)
+        usage_service.record(
+            getattr(self.settings, "model", "") or "?",
+            usage,
+            provider=usage_service.provider_of(getattr(self.settings, "base_url", "")),
+        )
         # 会话变了，留一份；太勤没意义，5 分钟一次足够
         versions_service.snapshot("chat", min_interval=versions_service.CHAT_MIN_INTERVAL)
 

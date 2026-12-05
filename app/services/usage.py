@@ -6,6 +6,16 @@ r"""用量与花费：每轮记一笔 token，按天汇总，按价格表算钱�
 - `data\config\prices.json`（可选，本机覆盖）：只写要改的模型/字段，同名优先。
 
 两层按模型/字段深合并，所以改内置表（比如新增模型）不会覆盖用户本机的调整。
+
+价目表支持两种写法：
+
+    {"match": "prefix", "models": {"deepseek-flash": {...}}}
+    {"providers": {"api.deepseek.com": {"match": "exact", "models": {...}}}, "models": {...}}
+
+同一个模型先找「当前提供商（base_url 的 host）」专属价，找不到再退回全局表；
+`match` 为 `exact` 时只认模型名完全相同，`prefix` 时先精确、再按最长前缀匹配。
+`tools\sync-prices.py` 可以把一份远端 JSON 合并进本机覆盖。
+
 峰谷是按 DeepSeek 的规则算的：01:00–04:00 与 06:00–10:00 UTC、周一到周五为峰时，
 其余为谷时（谷时是峰时的一半）。**中国法定节假日我们判断不了**，节假日里会被按峰时
 多算一点——面板上写明了，不装作精确。
@@ -18,6 +28,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from paths import ASSETS_DIR, DATA_DIR
 
@@ -81,23 +92,74 @@ def prices() -> dict:
     r"""内置价目表 + 本机覆盖（data\config\prices.json，可选）。"""
     catalog = _catalog()
     override = _read_json(PRICE_FILE)
-    merged = dict(catalog)
-    merged["models"] = _merge(catalog.get("models") or {}, override.get("models") or {})
+    merged = _merge(catalog, override)
+    for key in ("models", "providers"):
+        if not isinstance(merged.get(key), dict):
+            merged[key] = {}
     note = override.get("_note")
     if isinstance(note, str) and note.strip():
         merged["_note"] = note
     return merged
 
 
-def price_of(model: str) -> dict | None:
-    """按模型名找价格：先精确匹配，再按前缀（deepseek-flash-1017 之类）。"""
-    table = prices().get("models") or {}
-    if model in table:
-        return table[model]
-    for key in sorted(table, key=len, reverse=True):
-        if model.startswith(key):
-            return table[key]
+def provider_of(base_url: str) -> str:
+    r"""把接口地址归一成提供商 key：`https://api.deepseek.com/v1` → `api.deepseek.com`。"""
+    text = str(base_url or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        host = (urlsplit(text).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _match_in(models: dict, model: str, mode: str) -> dict | None:
+    """在一张模型表里找价：精确优先，prefix 模式再按最长前缀兜底。"""
+    if not isinstance(models, dict) or not model:
+        return None
+    entry = models.get(model)
+    if isinstance(entry, dict):
+        return entry
+    if str(mode or "prefix").strip().lower() == "exact":
+        return None
+    for key in sorted(models, key=len, reverse=True):
+        if model.startswith(str(key)) and isinstance(models[key], dict):
+            return models[key]
     return None
+
+
+def _provider_scope(data: dict, provider: str) -> dict:
+    """当前提供商的专属价格块；`*.example.com` 这种写法也认。"""
+    providers = data.get("providers")
+    host = str(provider or "").strip().lower()
+    if not isinstance(providers, dict) or not host:
+        return {}
+    best: tuple[int, dict] | None = None
+    for key, scope in providers.items():
+        if not isinstance(scope, dict):
+            continue
+        name = str(key).strip().lower().lstrip("*").lstrip(".")
+        if not name:
+            continue
+        if host == name or host.endswith("." + name):
+            if best is None or len(name) > best[0]:
+                best = (len(name), scope)
+    return best[1] if best else {}
+
+
+def price_of(model: str, provider: str = "", table: dict | None = None) -> dict | None:
+    """按「提供商 → 全局」两级找价；同一级里先精确、再按最长前缀。"""
+    data = table if isinstance(table, dict) else prices()
+    mode = str(data.get("match") or "prefix")
+    scope = _provider_scope(data, provider)
+    if scope:
+        entry = _match_in(scope.get("models") or {}, model, str(scope.get("match") or mode))
+        if entry:
+            return entry
+    return _match_in(data.get("models") or {}, model, mode)
 
 
 def is_peak(ts: float) -> bool:
@@ -118,9 +180,9 @@ def _tier(entry: dict | None, ts: float, fallback: float = 0.0) -> float:
         return fallback
 
 
-def cost_of(model: str, usage: dict, ts: float) -> float:
+def cost_of(model: str, usage: dict, ts: float, provider: str = "") -> float:
     """一轮的花费（美元）。没有价格表就返回 0，面板据此显示「未配置价格」。"""
-    table = price_of(model)
+    table = price_of(model, provider)
     if not table:
         return 0.0
     prompt = int(usage.get("prompt_tokens") or 0)
@@ -135,7 +197,7 @@ def cost_of(model: str, usage: dict, ts: float) -> float:
     )
 
 
-def record(model: str, usage: dict, *, source: str = "chat") -> dict | None:
+def record(model: str, usage: dict, *, source: str = "chat", provider: str = "") -> dict | None:
     """记一笔。没有 token 数的直接忽略（不是每轮都有用量）。"""
     if not isinstance(usage, dict):
         return None
@@ -153,7 +215,9 @@ def record(model: str, usage: dict, *, source: str = "chat") -> dict | None:
         "cached": max(0, min(hit, prompt)),
         "source": source,
     }
-    row["cost"] = round(cost_of(model, usage, ts), 8)
+    if provider:
+        row["provider"] = str(provider)
+    row["cost"] = round(cost_of(model, usage, ts, provider), 8)
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         with LOG_FILE.open("a", encoding="utf-8") as fh:
@@ -202,16 +266,12 @@ def summary(days: int = 7) -> dict:
     # 价格表只读一次（2026-12-01）：以前用行里存的 cost，价格表后补的模型
     # （比如 deepseek-v4.1-flash）历史行永远是 0，面板显示「价格未配置」。
     # 现在按 token + 当前价重算，改 prices.json 立刻反映到全部历史。
-    table = prices().get("models") or {}
-    price_keys = sorted(table, key=len, reverse=True)
+    # 2026-12-05：按「行里记的 provider（base_url host）→ 全局」两级找价。
+    data = prices()
+    seen_providers: dict[str, set[str]] = {}
 
-    def _price_for(name: str) -> dict | None:
-        if name in table:
-            return table[name]
-        for key in price_keys:
-            if name.startswith(key):
-                return table[key]
-        return None
+    def _price_for(name: str, provider: str) -> dict | None:
+        return price_of(name, provider, data)
 
     for row in _rows():
         prompt = int(row.get("prompt") or 0)
@@ -221,7 +281,8 @@ def summary(days: int = 7) -> dict:
             row_ts = float(row.get("ts") or 0)
         except (TypeError, ValueError):
             row_ts = 0.0
-        entry = _price_for(name)
+        provider = str(row.get("provider") or "")
+        entry = _price_for(name, provider)
         if entry:
             hit = max(0, min(int(row.get("cached") or 0), prompt))
             miss = max(0, prompt - hit)
@@ -243,6 +304,9 @@ def summary(days: int = 7) -> dict:
         bucket["completion"] += completion
         bucket["cost"] += cost
         bucket["turns"] += 1
+        if provider:
+            seen_providers.setdefault(name, set()).add(provider)
+
         source_name = str(row.get("source") or "chat")
         src = sources.setdefault(
             source_name,
@@ -286,6 +350,11 @@ def summary(days: int = 7) -> dict:
     today_key = today.isoformat()
     for item in sources.values():
         item["cost"] = round(item["cost"], 6)
+
+    def _known(name: str) -> bool:
+        providers = seen_providers.get(name) or {""}
+        return any(price_of(name, provider, data) is not None for provider in providers)
+
     return {
         "today": buckets.get(today_key),
         "days": series,
@@ -296,6 +365,7 @@ def summary(days: int = 7) -> dict:
         "currency": "USD",
         "prices_path": str(CATALOG_FILE),
         "prices_override": str(PRICE_FILE) if PRICE_FILE.is_file() else "",
-        "prices_known": {name: price_of(name) is not None for name in models},
+        "prices_match": str(data.get("match") or "prefix").strip().lower(),
+        "prices_known": {name: _known(name) for name in models},
         "note": "中国法定节假日按峰时算，金额会略高。",
     }

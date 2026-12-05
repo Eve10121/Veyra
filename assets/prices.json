@@ -1,5 +1,7 @@
 {
-  "_note": "美元 / 百万 token。这张表随仓库走：新机器 clone 下来就有价，不用每台重配。峰时 01:00-04:00 与 06:00-10:00 UTC 的周一到周五，其余为谷时（谷时是峰时一半）。中国法定节假日这里判断不了，会按峰时多算一点。想本机覆盖：在 data/config/prices.json 里只写要改的模型/字段即可（同名字段优先）。",
+  "_note": "美元 / 百万 token。这张表随仓库走：新机器 clone 下来就有价，不用每台重配。峰时 01:00-04:00 与 06:00-10:00 UTC 的周一到周五，其余为谷时（谷时是峰时一半）。中国法定节假日这里判断不了，会按峰时多算一点。想本机覆盖：在 data/config/prices.json 里只写要改的模型/字段即可（同名字段优先）。需要按提供商区分价格时，把专属价写进 providers：{ \"<base_url 的 host>\": { \"models\": {...} } }，先查提供商、再退回全局 models。match 可选 prefix（默认，先精确再最长前缀）或 exact。",
+  "match": "prefix",
+  "providers": {},
   "models": {
     "deepseek-flash": {
       "cache_hit": { "peak": 0.006, "off_peak": 0.003 },

@@ -193,7 +193,10 @@ class TurnSummaryMemory(Memory):
             usage = getattr(target, "last_usage", None) or {}
             if usage:
                 usage_service.record(
-                    getattr(target, "model", "") or "?", usage, source="memory"
+                    getattr(target, "model", "") or "?",
+                    usage,
+                    source="memory",
+                    provider=usage_service.provider_of(getattr(target, "base_url", "")),
                 )
         except Exception:  # noqa: BLE001 - 记账失败不影响记忆
             logger.debug("记忆用量记账失败", exc_info=True)
