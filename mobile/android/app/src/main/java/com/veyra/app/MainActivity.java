@@ -13,15 +13,38 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
+    private NativeMicBridge micBridge = null;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // 局域网自动发现走 Capacitor 插件（LanFinderPlugin）：必须在 super.onCreate 之前注册
         registerPlugin(LanFinderPlugin.class);
         super.onCreate(savedInstanceState);
+        attachNativeMicBridge();
         clearPageCacheOnUpgrade();
         askNotificationPermission();
         startNotifyService();
         checkUpdate();
+    }
+
+    private void attachNativeMicBridge() {
+        try {
+            WebView web = getBridge() == null ? null : getBridge().getWebView();
+            if (web != null) {
+                micBridge = new NativeMicBridge(this);
+                web.addJavascriptInterface(micBridge, "VeyraAndroidMic");
+            }
+        } catch (Exception exc) {
+            android.util.Log.w("Veyra", "挂载原生麦克风桥失败：" + exc);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (micBridge != null) {
+            micBridge.cancel();
+        }
+        super.onDestroy();
     }
 
     /**

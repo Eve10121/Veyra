@@ -157,8 +157,43 @@
     return pipelinePromise;
   }
 
+  function getAndroidMic() {
+    if (window.VeyraAndroidMic && typeof window.VeyraAndroidMic.start === 'function') {
+      return window.VeyraAndroidMic;
+    }
+    return null;
+  }
+
+  function decodeBase64Pcm16(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const count = Math.floor(bytes.byteLength / 2);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+    const out = new Float32Array(count);
+    for (let i = 0; i < count; i += 1) {
+      out[i] = view.getInt16(i * 2, true) / 0x8000;
+    }
+    return out;
+  }
+
   async function start() {
     if (session) return;
+    const androidMic = getAndroidMic();
+    if (androidMic) {
+      const res = String(androidMic.start() || '');
+      if (res === 'NEED_PERMISSION') {
+        throw new Error('请在弹窗中允许麦克风权限，然后再次按住说话');
+      }
+      if (res !== 'OK') {
+        throw new Error(res.replace(/^ERR:/, '') || '手机原生录音启动失败');
+      }
+      session = { nativeAndroid: true, androidMic };
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('当前页面不是 HTTPS 或本机地址，浏览器禁止访问麦克风');
+    }
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
@@ -309,18 +344,27 @@
 
   async function stop(onProgress) {
     if (!session) return '';
-    const { stream, recorder, chunks } = session;
-    const stopped = new Promise((resolve) => {
-      recorder.onstop = resolve;
-    });
-    recorder.stop();
-    await stopped;
-    stream.getTracks().forEach((track) => track.stop());
-    session = null;
+    let decoded;
+    if (session.nativeAndroid) {
+      const { androidMic } = session;
+      session = null;
+      const b64 = String(androidMic.stop() || '');
+      if (!b64) return '';
+      decoded = decodeBase64Pcm16(b64);
+    } else {
+      const { stream, recorder, chunks } = session;
+      const stopped = new Promise((resolve) => {
+        recorder.onstop = resolve;
+      });
+      recorder.stop();
+      await stopped;
+      stream.getTracks().forEach((track) => track.stop());
+      session = null;
 
-    if (!chunks.length) return '';
-    const blob = new Blob(chunks, { type: 'audio/webm' });
-    const decoded = await decodeTo16k(await blob.arrayBuffer());
+      if (!chunks.length) return '';
+      const blob = new Blob(chunks, { type: 'audio/webm' });
+      decoded = await decodeTo16k(await blob.arrayBuffer());
+    }
     const trimmed = trimSilence(decoded, SAMPLE_RATE);
     if (trimmed.length < SAMPLE_RATE * 0.15) return ''; // 不到 0.15 秒，认了也没意义
     const pcm = normalize(trimmed);
@@ -356,6 +400,12 @@
 
   async function cancel() {
     if (!session) return;
+    if (session.nativeAndroid) {
+      const { androidMic } = session;
+      session = null;
+      try { androidMic.cancel(); } catch (_) {}
+      return;
+    }
     const { stream, recorder } = session;
     session = null;
     try {
