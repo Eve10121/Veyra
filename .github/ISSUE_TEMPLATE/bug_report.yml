@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Veyra
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to trigger the issue.
+      placeholder: |
+        1. Start Veyra...
+        2. Send message / click...
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows (Installer / Portable)
+        - Windows (From source)
+        - Docker
+        - Linux / macOS (From source)
+        - Android App
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or Commit
+      placeholder: e.g. v0.1.5 or commit hash
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots
+      description: Paste relevant console output or logs. Please remove API keys and personal data before posting.
+      render: text
