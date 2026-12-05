@@ -1,8 +1,11 @@
 r"""用量与花费：每轮记一笔 token，按天汇总，按价格表算钱。
 
-价格放在 `data\config\prices.json`（首次自动生成），代码里不留死价位——
-模型价格会变，写死在代码里迟早变成一句假话。面板只读聚合结果。
+价格分两层：
 
+- `assets\prices.json`（随仓库走）：内置价目表，新机器 clone 下来就有价；
+- `data\config\prices.json`（可选，本机覆盖）：只写要改的模型/字段，同名优先。
+
+两层按模型/字段深合并，所以改内置表（比如新增模型）不会覆盖用户本机的调整。
 峰谷是按 DeepSeek 的规则算的：01:00–04:00 与 06:00–10:00 UTC、周一到周五为峰时，
 其余为谷时（谷时是峰时的一半）。**中国法定节假日我们判断不了**，节假日里会被按峰时
 多算一点——面板上写明了，不装作精确。
@@ -16,13 +19,14 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from paths import DATA_DIR
+from paths import ASSETS_DIR, DATA_DIR
 
 logger = logging.getLogger("usage")
 
 CONFIG_DIR = DATA_DIR / "config"
 LOG_FILE = CONFIG_DIR / "usage.jsonl"
 PRICE_FILE = CONFIG_DIR / "prices.json"
+CATALOG_FILE = ASSETS_DIR / "prices.json"
 
 # 官方定价页抓于 2026-10-23，单位：美元 / 百万 token
 DEFAULT_PRICES = {
@@ -46,29 +50,43 @@ DEFAULT_PRICES = {
 }
 
 
-def _ensure_price_file() -> None:
-    if PRICE_FILE.is_file():
-        return
+def _read_json(path: Path) -> dict:
     try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        PRICE_FILE.write_text(
-            json.dumps(DEFAULT_PRICES, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        logger.info("建好价格表：%s", PRICE_FILE)
-    except OSError:
-        logger.warning("价格表写不进去，用内置默认价", exc_info=True)
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _catalog() -> dict:
+    r"""内置价目表（assets\prices.json）；文件不在/坏了就退回代码里的默认表。"""
+    data = _read_json(CATALOG_FILE)
+    if isinstance(data.get("models"), dict):
+        return data
+    return DEFAULT_PRICES
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    """深合并：extra 的字段覆盖 base，没写的字段保留 base 的值。"""
+    out = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = value
+    return out
 
 
 def prices() -> dict:
-    _ensure_price_file()
-    try:
-        data = json.loads(PRICE_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("models"), dict):
-            return data
-    except (OSError, ValueError):
-        logger.warning("价格表读不出来，用内置默认价")
-    return DEFAULT_PRICES
+    r"""内置价目表 + 本机覆盖（data\config\prices.json，可选）。"""
+    catalog = _catalog()
+    override = _read_json(PRICE_FILE)
+    merged = dict(catalog)
+    merged["models"] = _merge(catalog.get("models") or {}, override.get("models") or {})
+    note = override.get("_note")
+    if isinstance(note, str) and note.strip():
+        merged["_note"] = note
+    return merged
 
 
 def price_of(model: str) -> dict | None:
@@ -276,7 +294,8 @@ def summary(days: int = 7) -> dict:
         # chat / memory 分开看：摘要和事实抽取走副 API，花费要和聊天分开读
         "sources": sorted(sources.values(), key=lambda s: s["cost"], reverse=True),
         "currency": "USD",
-        "prices_path": str(PRICE_FILE),
+        "prices_path": str(CATALOG_FILE),
+        "prices_override": str(PRICE_FILE) if PRICE_FILE.is_file() else "",
         "prices_known": {name: price_of(name) is not None for name in models},
         "note": "中国法定节假日按峰时算，金额会略高。",
     }

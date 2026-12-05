@@ -1,0 +1,25 @@
+{
+  "_note": "美元 / 百万 token。这张表随仓库走：新机器 clone 下来就有价，不用每台重配。峰时 01:00-04:00 与 06:00-10:00 UTC 的周一到周五，其余为谷时（谷时是峰时一半）。中国法定节假日这里判断不了，会按峰时多算一点。想本机覆盖：在 data/config/prices.json 里只写要改的模型/字段即可（同名字段优先）。",
+  "models": {
+    "deepseek-flash": {
+      "cache_hit": { "peak": 0.006, "off_peak": 0.003 },
+      "cache_miss": { "peak": 0.3, "off_peak": 0.15 },
+      "output": { "peak": 1.2, "off_peak": 0.6 }
+    },
+    "deepseek-v4.1-flash": {
+      "cache_hit": { "peak": 0.006, "off_peak": 0.003 },
+      "cache_miss": { "peak": 0.3, "off_peak": 0.15 },
+      "output": { "peak": 1.2, "off_peak": 0.6 }
+    },
+    "deepseek-v4-pro": {
+      "cache_hit": { "peak": 0.044, "off_peak": 0.022 },
+      "cache_miss": { "peak": 1.32, "off_peak": 0.66 },
+      "output": { "peak": 3.96, "off_peak": 1.98 }
+    },
+    "gemini-3.8-flash": {
+      "cache_hit": { "peak": 0.0463, "off_peak": 0.0463 },
+      "cache_miss": { "peak": 0.4632, "off_peak": 0.4632 },
+      "output": { "peak": 2.316, "off_peak": 2.316 }
+    }
+  }
+}
