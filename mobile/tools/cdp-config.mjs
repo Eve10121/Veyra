@@ -6,8 +6,8 @@
 // 正好覆盖「浏览器里直接打开也能用」这条兜底路径。
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
@@ -23,20 +23,45 @@ if (!target) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
-const server = createServer(async (req, res) => {
-  const rel = decodeURIComponent(req.url.split('?')[0]).replace(/^[\\/]+/, '');
-  const file = resolve(WEB_ROOT, rel === '' ? 'index.html' : rel);
-  if (file !== WEB_ROOT && !file.startsWith(WEB_ROOT + sep)) {
-    res.writeHead(403).end();
+
+// 启动时把 www 里的文件读进内存，请求只按白名单里的 key 命中：
+// 请求里的路径不参与拼文件名（也避开 CodeQL 的 js/path-injection 告警）。
+async function loadStatic() {
+  const table = new Map();
+  async function walk(dir, prefix) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = resolve(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, rel);
+      } else if (entry.isFile()) {
+        table.set(rel, {
+          body: await readFile(full),
+          type: MIME[extname(entry.name)] || 'application/octet-stream',
+        });
+      }
+    }
+  }
+  await walk(WEB_ROOT, '');
+  return table;
+}
+
+const STATIC = await loadStatic();
+const server = createServer((req, res) => {
+  let rel = '';
+  try {
+    rel = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^[\\/]+/, '');
+  } catch {
+    res.writeHead(400).end();
     return;
   }
-  try {
-    const body = await readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });
-    res.end(body);
-  } catch {
+  const item = STATIC.get(rel === '' ? 'index.html' : rel);
+  if (!item) {
     res.writeHead(404).end();
+    return;
   }
+  res.writeHead(200, { 'Content-Type': item.type });
+  res.end(item.body);
 });
 await new Promise((r) => server.listen(WEB_PORT, '127.0.0.1', r));
 
