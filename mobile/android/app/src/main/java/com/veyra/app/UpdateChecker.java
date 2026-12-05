@@ -14,6 +14,7 @@ import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -24,6 +25,8 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Locale;
 
 /**
  * 壳的自我更新：问电脑上的 `/api/app/version`，versionCode 比本地大就下载新 APK 并调起系统安装器。
@@ -37,6 +40,9 @@ final class UpdateChecker {
     private static final String PREFS = "CapacitorStorage";
     private static final String KEY_URL = "server_url";
     private static final long THROTTLE_MS = 60L * 60L * 1000L; // 一小时最多查一次
+    private static final String GITHUB_LATEST =
+            "https://api.github.com/repos/Eve10121/Veyra/releases/latest";
+    private static final String UA = "Veyra-Android";
 
     private static long lastCheckAt = 0L;
 
@@ -98,12 +104,17 @@ final class UpdateChecker {
         }
     }
 
+    static String currentVersionName(Context ctx) {
+        try {
+            return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
+        } catch (Exception exc) {
+            return "";
+        }
+    }
+
     static void check(Activity activity, OnRelease callback) {
         final Context app = activity.getApplicationContext();
         final String raw = serverUrl(app);
-        if (raw == null || raw.trim().isEmpty()) {
-            return;
-        }
         long now = System.currentTimeMillis();
         if (now - lastCheckAt < THROTTLE_MS) {
             return;
@@ -113,32 +124,119 @@ final class UpdateChecker {
         trace(app, "check start mine=" + mine + " url=" + raw);
         new Thread(() -> {
             Release found = null;
-            try {
-                String base = Sse.baseUrl(raw);
-                String token = Sse.tokenFrom(raw);
-                trace(app, "parsed base=" + base + " token=" + (token == null ? "null" : "ok"));
-                if (base != null && token != null) {
-                    JSONObject obj = getJson(base + "/api/app/version", token);
-                    trace(app, "version resp=" + obj);
-                    if (obj != null && obj.optBoolean("available")) {
-                        int code = obj.optInt("versionCode", 0);
-                        if (code > mine) {
-                            found = new Release();
-                            found.versionCode = code;
-                            found.versionName = obj.optString("versionName", "");
-                            found.notes = obj.optString("notes", "");
-                            found.url = obj.optString("url", "/api/app/apk");
+            if (raw != null && !raw.trim().isEmpty()) {
+                try {
+                    String base = Sse.baseUrl(raw);
+                    String token = Sse.tokenFrom(raw);
+                    trace(app, "parsed base=" + base + " token=" + (token == null ? "null" : "ok"));
+                    if (base != null && token != null) {
+                        JSONObject obj = getJson(base + "/api/app/version", token);
+                        trace(app, "version resp=" + obj);
+                        if (obj != null && obj.optBoolean("available")) {
+                            int code = obj.optInt("versionCode", 0);
+                            if (code > mine) {
+                                found = new Release();
+                                found.versionCode = code;
+                                found.versionName = obj.optString("versionName", "");
+                                found.notes = obj.optString("notes", "");
+                                found.url = obj.optString("url", "/api/app/apk");
+                            }
                         }
                     }
+                } catch (Exception exc) {
+                    trace(app, "local check fail " + exc);
+                    Log.w(TAG, "查版本失败：" + exc);
                 }
-            } catch (Exception exc) {
-                trace(app, "check fail " + exc);
-                Log.w(TAG, "查版本失败：" + exc);
+            }
+            if (found == null) {
+                // 电脑上没托管新包（或还没连电脑）时，退回 GitHub Releases
+                found = fetchGithub(app);
             }
             final Release result = found;
-            trace(app, "check done -> " + (result == null ? "无更新" : ("v" + result.versionCode)));
+            trace(app, "check done -> "
+                    + (result == null ? "无更新" : ("v" + result.versionName)));
             new Handler(Looper.getMainLooper()).post(() -> callback.onRelease(result));
         }, "veyra-update-check").start();
+    }
+
+    /** GitHub Releases 兜底：只有 tag，没有 versionCode；APK 用公开的 browser_download_url。 */
+    private static Release fetchGithub(Context app) {
+        try {
+            JSONObject obj = getJson(GITHUB_LATEST, null);
+            if (obj == null || obj.optBoolean("draft") || obj.optBoolean("prerelease")) {
+                return null;
+            }
+            String tag = obj.optString("tag_name", "");
+            String current = currentVersionName(app);
+            trace(app, "github latest=" + tag + " current=" + current);
+            if (!isNewer(tag, current)) {
+                return null;
+            }
+            JSONArray assets = obj.optJSONArray("assets");
+            String apkUrl = "";
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.optJSONObject(i);
+                    if (asset == null) {
+                        continue;
+                    }
+                    String name = asset.optString("name", "");
+                    if (name.toLowerCase(Locale.US).endsWith(".apk")) {
+                        apkUrl = asset.optString("browser_download_url", "");
+                        break;
+                    }
+                }
+            }
+            if (apkUrl.isEmpty()) {
+                trace(app, "github release has no apk asset");
+                return null;
+            }
+            Release found = new Release();
+            found.versionCode = 0;
+            found.versionName = tag.replaceFirst("^[vV]", "");
+            found.notes = obj.optString("body", "");
+            found.url = apkUrl;
+            return found;
+        } catch (Exception exc) {
+            trace(app, "github check fail " + exc);
+            return null;
+        }
+    }
+
+    /** 按数字段比较版本（忽略 v 前缀和非数字分隔），认不出来就当不是新版。 */
+    private static boolean isNewer(String latest, String current) {
+        int[] a = versionNumbers(latest);
+        int[] b = versionNumbers(current);
+        if (a.length == 0 || b.length == 0) {
+            return false;
+        }
+        int width = Math.max(a.length, b.length);
+        for (int i = 0; i < width; i++) {
+            int left = i < a.length ? a[i] : 0;
+            int right = i < b.length ? b[i] : 0;
+            if (left != right) {
+                return left > right;
+            }
+        }
+        return false;
+    }
+
+    private static int[] versionNumbers(String text) {
+        String raw = text == null ? "" : text.trim().replaceFirst("^[vV]", "");
+        String[] parts = raw.split("[^0-9]+");
+        int[] out = new int[parts.length];
+        int count = 0;
+        for (String part : parts) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            try {
+                out[count++] = Integer.parseInt(part);
+            } catch (NumberFormatException ignored) {
+                // 跳过异常段，按剩下的数字比
+            }
+        }
+        return Arrays.copyOf(out, count);
     }
 
     /** 老签名：保留兼容，失败时还是用 Toast。 */
@@ -168,25 +266,34 @@ final class UpdateChecker {
         }
         final Context app = activity.getApplicationContext();
         final String raw = serverUrl(app);
+        final boolean remote = release != null && release.url != null
+                && release.url.startsWith("http");
         final Handler main = new Handler(Looper.getMainLooper());
-        if (raw == null) {
+        if (!remote && raw == null) {
             main.post(() -> listener.onError("还没连接电脑，先回连接页填一下地址"));
             return;
         }
         new Thread(() -> {
             try {
-                String base = Sse.baseUrl(raw);
-                String token = Sse.tokenFrom(raw);
-                if (base == null || token == null) {
-                    throw new IllegalStateException("服务器地址没配好");
+                String url;
+                String token = null;
+                if (remote) {
+                    url = release.url; // GitHub 公开 asset，不需要令牌
+                } else {
+                    String base = Sse.baseUrl(raw);
+                    token = Sse.tokenFrom(raw);
+                    if (base == null || token == null) {
+                        throw new IllegalStateException("服务器地址没配好");
+                    }
+                    url = base + release.url;
                 }
                 File dir = new File(app.getCacheDir(), "update");
                 if (!dir.isDirectory() && !dir.mkdirs()) {
                     throw new IllegalStateException("建不了缓存目录");
                 }
                 File apk = new File(dir, "veyra.apk");
-                trace(app, "download start " + base + release.url);
-                download(base + release.url, token, apk, listener, main);
+                trace(app, "download start " + url);
+                download(url, token, apk, listener, main);
                 trace(app, "download ok " + apk.length() + " 字节");
                 Log.i(TAG, "新版本已下载：" + apk.length() + " 字节");
                 main.post(() -> {
@@ -246,7 +353,11 @@ final class UpdateChecker {
 
     private static JSONObject getJson(String url, String token) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setRequestProperty("X-Auth-Token", token);
+        conn.setRequestProperty("User-Agent", UA);
+        conn.setRequestProperty("Accept", "application/vnd.github+json");
+        if (token != null) {
+            conn.setRequestProperty("X-Auth-Token", token);
+        }
         conn.setConnectTimeout(8000);
         conn.setReadTimeout(8000);
         try {
@@ -270,7 +381,10 @@ final class UpdateChecker {
     private static void download(String url, String token, File out,
                                  DownloadListener listener, Handler main) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setRequestProperty("X-Auth-Token", token);
+        conn.setRequestProperty("User-Agent", UA);
+        if (token != null && !token.isEmpty()) {
+            conn.setRequestProperty("X-Auth-Token", token);
+        }
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(60000);
         conn.connect();

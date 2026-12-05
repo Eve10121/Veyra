@@ -126,7 +126,7 @@ final class UpdateDialog {
         } else if (!name.startsWith("v") && !name.startsWith("V")) {
             name = "v" + name;
         }
-        return name + " · #" + release.versionCode;
+        return release.versionCode > 0 ? name + " · #" + release.versionCode : name;
     }
 
     /** ScrollView 没有 maxHeight 属性，首帧绘制前量一下子 View，超过 180dp 就封顶。 */

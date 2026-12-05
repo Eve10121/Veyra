@@ -83,6 +83,9 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 > 以后各版本可以互相覆盖安装（这是 debug 证书，只用于侧载，不适合上架应用商店）。
 > 更早的 v0.1.9 及以前是 CI 每次随机生成的 debug 签名，从旧版升级到 v0.1.10 需要**先卸载一次**。
 
+更新检查会先问电脑上的 `/api/app/version`；电脑没托管新包（或手机还没连电脑）时，
+会自动回退到 GitHub Releases，直接下载公开的 APK 更新。
+
 首次打开是连接页，填电脑端「设置 → 习惯 → 手机访问」里的那条地址与令牌（复制整条带 `?t=` 的链接），
 保存后就直接进对话。只有要改壳里的原生代码（通知服务、图标、权限）时才需要本地编译，见 [mobile/README.md](mobile/README.md)。
 
