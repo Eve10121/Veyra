@@ -1,7 +1,7 @@
 """人设层：系统提示怎么拼。
 
 顺序沿用改造前：人设(persona.txt) →【你的能力】→【关于图片】→【怎么发消息】
-→【关于时间】→【关于上网】→【关于大喵】。
+→【关于时间】→【关于上网】→【关于对方】→【关于某某】（QQ 主人模式）。
 
 哪几段出现由 ``Capabilities`` 决定（有没有手机、有没有搜索）。
 """
@@ -33,6 +33,9 @@ class Persona:
         search_block = self.search_block(caps)
         if search_block:
             parts.append(search_block)
+        address = self.address_block()
+        if address:
+            parts.append(address)
         owner = self.owner_block()
         if owner:
             parts.append(owner)
@@ -110,6 +113,28 @@ class Persona:
             "画面没变化就是没成功，如实说，别编「点进去了」。\n"
             "工具返回失败时，就如实说失败了，不要假装做成。"
         )
+
+    def address_block(self) -> str:
+        """桌面 / 网页模式的称呼：没有 QQ 主人标记也要告诉模型「你是谁、该叫她什么」。
+
+        以前这段只存在于 ``owner_block``，而它要求 ``owner_qqs`` 非空；纯桌面用户
+        在「习惯 → 她叫你 / 你的名字」里填了称呼，模型却完全不知道，会回答
+        「我还没给你起过称呼」。QQ 主人模式仍走原来的 ``owner_block``，这里不重复。
+        """
+        settings = self.settings
+        if getattr(settings, "owner_qqs", ()):
+            return ""
+        name = str(getattr(settings, "owner_name", "") or "").strip()
+        title = str(getattr(settings, "owner_title", "") or "").strip()
+        if not name and not title:
+            return ""
+        lines = ["【关于对方】"]
+        if name:
+            lines.append(f"对方的名字是「{name}」。")
+        if title:
+            lines.append(f"平时称呼对方为「{title}」，不要叫错，也不要把它当成你自己的名字。")
+        lines.append("对方问「我叫什么」「你叫我什么」时，按上面的名字/称呼回答，不要说不记得。")
+        return "\n".join(lines)
 
     def owner_block(self) -> str:
         settings = self.settings

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent_core.engine.persona import Persona
+from agent_core.engine.tools import Capabilities
 from agent_core.session import SessionStore
 
 from tests.support_agent import AgentHarness, FakeLLM, make_stimulus
@@ -92,6 +94,25 @@ async def test_no_owner_configured_means_no_block(make_settings):
     await harness.send("在干嘛", session_key="private:10001")
 
     assert "主人" not in llm.seen[0][0]["content"]
+
+
+def test_desktop_address_block_uses_owner_name_and_title(make_settings):
+    """桌面模式没有 QQ 主人标记，也要把「你的名字 / 她叫你」写进提示词。"""
+    settings = make_settings(owner_qqs=(), owner_name="饲养员", owner_title="master")
+    system = Persona(settings).system_prompt(Capabilities())
+
+    assert "【关于对方】" in system
+    assert "「饲养员」" in system
+    assert "「master」" in system
+    assert "主人" not in system, "桌面模式不该搬 QQ 主人那套"
+
+
+def test_qq_owner_mode_keeps_only_the_original_block(make_settings):
+    settings = make_settings(owner_qqs=("10001",), owner_name="饲养员", owner_title="master")
+    system = Persona(settings).system_prompt(Capabilities())
+
+    assert "【关于饲养员】" in system
+    assert "【关于对方】" not in system, "QQ 模式下不要重复两段称呼"
 
 
 def test_device_tools_blocked_for_non_owner(make_settings):

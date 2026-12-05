@@ -52,7 +52,11 @@ def bot_name(settings: Settings) -> str:
     text = settings.system_prompt or ""
     match = re.search(r"【角色名字】\s*([^\n【]+)", text)
     if not match:
-        match = re.search(r"^[\s>*\-+]*姓名\s*[:：]\s*([^\n]+)", text, re.M)
+        # markdown 档案：`- 姓名：Veyra`，也认 `* 代号 / 姓名：Veyra（叫…都行）`
+        match = re.search(
+            r"(?m)^[\s>*\-+]*(?:[^\n：:]{0,24}?[/、]\s*)?姓名\s*[:：]\s*([^\n（(，,、/]+)",
+            text,
+        )
     if match:
         return match.group(1).strip()[:12]
     return "她"

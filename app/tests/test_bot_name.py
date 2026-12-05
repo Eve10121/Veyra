@@ -23,6 +23,11 @@ def test_markdown_ascii_colon_and_indent():
     assert bot_name(_Settings("  * 姓名: 小鱼\n- 其他")) == "小鱼"
 
 
+def test_markdown_alias_prefix():
+    text = "* 代号 / 姓名：Veyra（叫 Veyra、小 V 或专属昵称都行，无异议响应）\n* 身份：桌面伙伴\n"
+    assert bot_name(_Settings(text)) == "Veyra"
+
+
 def test_fallback_when_missing():
     assert bot_name(_Settings("没有人设")) == "她"
     assert bot_name(_Settings("")) == "她"
