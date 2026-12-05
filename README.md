@@ -79,6 +79,10 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 **普通用户不用自己配 Android SDK 编译**：发版时 CI 会打一个通用调试版 APK 挂到
 [GitHub Releases](https://github.com/Eve10121/Veyra/releases)，直接下载其中的 `Veyra-*-android.apk` 装到手机即可。
 
+> **签名说明**：从 v0.1.10 起，APK 统一使用仓库内 `mobile/android/app/veyra-debug.keystore` 签名，
+> 以后各版本可以互相覆盖安装（这是 debug 证书，只用于侧载，不适合上架应用商店）。
+> 更早的 v0.1.9 及以前是 CI 每次随机生成的 debug 签名，从旧版升级到 v0.1.10 需要**先卸载一次**。
+
 首次打开是连接页，填电脑端「设置 → 习惯 → 手机访问」里的那条地址与令牌（复制整条带 `?t=` 的链接），
 保存后就直接进对话。只有要改壳里的原生代码（通知服务、图标、权限）时才需要本地编译，见 [mobile/README.md](mobile/README.md)。
 

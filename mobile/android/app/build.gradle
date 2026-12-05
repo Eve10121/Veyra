@@ -8,6 +8,19 @@ def veyraVersionName = (project.findProperty('veyraVersionName') ?: '1.0').toStr
 android {
     namespace = "com.veyra.app"
     compileSdk = rootProject.ext.compileSdkVersion
+
+    // 固定 debug 签名：CI 每次 runner 都会生成新的随机 debug keystore，
+    // 导致每个 Release 的 APK 签名不同、无法覆盖安装。仓库里带一份专用证书，
+    // 所有 CI / 本地构建共用，更新链路才成立。这是 debug 证书，不适合上架应用商店。
+    signingConfigs {
+        debug {
+            storeFile file("veyra-debug.keystore")
+            storePassword "veyradebug"
+            keyAlias "veyra"
+            keyPassword "veyradebug"
+        }
+    }
+
     defaultConfig {
         applicationId "com.veyra.app"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -22,6 +35,9 @@ android {
         }
     }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
