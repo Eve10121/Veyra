@@ -369,6 +369,15 @@ def _supports_rig_frame() -> bool:
     return marker.encode("utf-16-le") in data or marker.encode("ascii") in data
 
 
+def _rig_static_preview() -> Path | None:
+    """仓库里预渲染的静态缩略图（没有宿主时给面板用）。"""
+    path = ASSETS_DIR / "pet" / "rig" / "preview.png"
+    try:
+        return path if path.is_file() and path.stat().st_size > 0 else None
+    except OSError:
+        return None
+
+
 def _rig_preview() -> Path | None:
     """分件形象的预览图：用宿主的 `--rig-frame` 渲一张，缓存在 data\\cache\\pet。"""
     json_path = rig_json()
@@ -402,13 +411,16 @@ def preview(model_id: str) -> Path | None:
 
     为什么不在这里用 Python 重画：预览必须和桌宠上看到的一模一样，
     所以走同一个 C# 渲染器（`--render-preview` / `--rig-frame`），避免两套画法对不上。
+    宿主不在（Linux / 便攜包）时退回仓库里那张静态 `preview.png`。
     """
     line = str(model_id or "").strip()
     if line == STATIC:
-        # 旧静态立绘已下线：优先给分件形象的预览，渲染不出来再退回默认立绘 PNG
-        return _rig_preview() or (STATIC_FIGURE if STATIC_FIGURE.is_file() else None)
+        # 旧静态立绘已下线：优先给分件形象的预览，再退回默认立绘 PNG
+        return _rig_preview() or _rig_static_preview() or (
+            STATIC_FIGURE if STATIC_FIGURE.is_file() else None
+        )
     if line == RIG:
-        return _rig_preview()
+        return _rig_preview() or _rig_static_preview()
     if not exists(line):
         return None
     folder = ROOT / line
