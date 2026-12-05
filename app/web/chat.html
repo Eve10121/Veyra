@@ -123,6 +123,23 @@
   </div>
 </div>
 
+<div class="modal-mask" id="updateMask" hidden>
+  <div class="modal update-modal" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
+    <h3 id="updateTitle">发现新版本</h3>
+    <p class="update-sub" id="updateSub"></p>
+    <div class="update-notes" id="updateNotes"></div>
+    <div class="update-progress" id="updateProgressBox" hidden>
+      <div class="update-progress-bar"><span id="updateProgressFill"></span></div>
+      <p class="update-progress-text" id="updateProgressText"></p>
+    </div>
+    <p class="update-error" id="updateError" hidden></p>
+    <div class="actions">
+      <button type="button" id="updateSkip">不再提醒</button>
+      <button type="button" id="updateNow" class="primary">立即更新并重启</button>
+    </div>
+  </div>
+</div>
+
 <div class="attach-sheet" id="attachSheet" hidden>
   <div class="attach-sheet-panel" role="dialog" aria-modal="true" aria-label="添加附件">
     <button type="button" class="sheet-item" data-pick="image">
@@ -183,6 +200,7 @@
 <script src="/static/features/tts-player.js"></script>
 <script src="/static/features/i18n-runtime.js"></script>
 <script src="/static/features/appearance-runtime.js"></script>
+<script src="/static/features/update-prompt.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

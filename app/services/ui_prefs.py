@@ -52,6 +52,8 @@ DEFAULTS: dict[str, Any] = {
     # 顶栏显示的名字。留空 = 用人设里的角色名（【角色名字】那行）。
     # 只影响界面，不改提示词、不改窗口标题（标题被打字热键依赖着，动不得）。
     "bot_nickname": "",
+    # 桌面端更新弹窗：用户点过「不再提醒」的版本（只压这一版，新版本会再提醒）
+    "update_skip_version": "",
     # 界面配色：浅色/深色各一套预设（见 styles/themes.css 的 :root[data-mode][data-theme]）
     "theme_mode": "light",   # light | dark | system
     "theme_light": "studio",
@@ -169,6 +171,10 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
             # 自由文本：去掉换行/控制字符，最长 16 个字
             text = "".join(ch for ch in str(raw) if ch.isprintable()).strip()
             values[key] = text[:16]
+            continue
+        if key == "update_skip_version":
+            # 版本号：只记用户点过「不再提醒」的那一版
+            values[key] = "".join(ch for ch in str(raw) if ch.isprintable()).strip()[:32]
             continue
         if key == "remote_url":
             # 自由文本：手机访问地址（可以填局域网 / Tailscale / 域名），最长 500

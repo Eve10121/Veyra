@@ -997,3 +997,62 @@ footer.drop-target .composer {
   filter: brightness(1.06);
 }
 
+/* 桌面端更新提醒：版本号 + 更新日志 + 下载进度 */
+.modal.update-modal {
+  width: min(460px, calc(100% - 40px));
+}
+.modal.update-modal h3 {
+  margin: 0 0 6px;
+  font-size: 17px;
+  color: var(--text);
+}
+.modal.update-modal .update-sub {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.modal.update-modal .update-notes {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+.modal.update-modal .update-progress {
+  margin: 0 0 14px;
+}
+.modal.update-modal .update-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line-subtle);
+  overflow: hidden;
+}
+.modal.update-modal .update-progress-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-fill);
+  transition: width 0.2s ease;
+}
+.modal.update-modal .update-progress-text {
+  margin: 7px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.modal.update-modal .update-error {
+  margin: 0 0 14px;
+  color: #d64545;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+.modal.update-modal .actions {
+  margin-top: 4px;
+}
+
