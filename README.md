@@ -66,6 +66,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
 > Linux / macOS 暂不提供桌宠小窗、游戏自动化与 Win32 桌面控制，相关扩展与开关会自动过滤或提示禁用。
+>
+> Windows 的分发包已自带 WebView2 宿主（桌宠小窗、原生窗口开箱即用）；想加载 Live2D 模型的话，把 `Live2DCubismCore.dll` 放进 `runtime\webview\` 即可 —— 包内不附带，避免 Live2D 的单独许可。
 
 ### 手机 App（Android APK）
 
