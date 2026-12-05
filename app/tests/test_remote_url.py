@@ -31,3 +31,18 @@ def test_empty_remote_url_means_auto():
     values, errors = ui_prefs.clean({"remote_url": ""})
     assert errors == []
     assert values["remote_url"] == ""
+
+
+def test_pick_lan_ip_skips_proxy_tun_and_tailscale():
+    from services import remote_access
+
+    # 默认路由走代理 TUN（198.18.0.1）时，应跳过并选真实 Wi-Fi 局域网 IP
+    picked = remote_access._pick_lan_ip("198.18.0.1", ["198.18.0.1", "100.88.1.2", "192.168.10.10"])
+    assert picked == "192.168.10.10"
+
+    # 192.168.x.x 优先于 10.x.x.x 和 172.16.x.x
+    picked2 = remote_access._pick_lan_ip("100.64.0.1", ["172.17.0.1", "10.0.0.5", "192.168.1.20"])
+    assert picked2 == "192.168.1.20"
+
+    # 默认路由本身就是合法局域网 IP 时直接返回
+    assert remote_access._pick_lan_ip("192.168.3.8", ["10.0.0.2"]) == "192.168.3.8"

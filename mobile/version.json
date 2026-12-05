@@ -1,5 +1,5 @@
 {
-    "versionCode": 29,
-    "versionName": "0.1.12",
+    "versionCode": 30,
+    "versionName": "0.1.13",
     "notes": "APK 改为固定签名：以后各版本可直接覆盖更新；从 v0.1.9 及更早版本升级需要先卸载一次。顶栏默认名字为 Veyra。"
 }

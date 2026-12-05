@@ -97,27 +97,78 @@ def tailscale_ip() -> str:
     return ""
 
 
+_PROXY_TUN_NET = ipaddress.ip_network("198.18.0.0/15")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_RFC1918_192 = ipaddress.ip_network("192.168.0.0/16")
+_RFC1918_10 = ipaddress.ip_network("10.0.0.0/8")
+_RFC1918_172 = ipaddress.ip_network("172.16.0.0/12")
+
+
+def _is_real_lan_ipv4(ip_str: str) -> bool:
+    """过滤回环、链路本地、代理 TUN（198.18.0.0/15）和 Tailscale/CGNAT（100.64.0.0/10）。"""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if ip.version != 4:
+        return False
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return False
+    if ip in _PROXY_TUN_NET or ip in _CGNAT_NET:
+        return False
+    return True
+
+
+def _lan_priority(ip_str: str) -> int:
+    ip = ipaddress.ip_address(ip_str)
+    if ip in _RFC1918_192:
+        return 0
+    if ip in _RFC1918_10:
+        return 1
+    if ip in _RFC1918_172:
+        return 2
+    return 3
+
+
+def _pick_lan_ip(default_ip: str, host_ips: list[str]) -> str:
+    if default_ip and _is_real_lan_ipv4(default_ip):
+        return default_ip
+    candidates = [ip for ip in host_ips if _is_real_lan_ipv4(ip)]
+    if candidates:
+        candidates.sort(key=_lan_priority)
+        return candidates[0]
+    if default_ip and not default_ip.startswith("127."):
+        return default_ip
+    for ip in host_ips:
+        if ip and not ip.startswith("127."):
+            return ip
+    return ""
+
+
 def lan_ip() -> str:
-    """默认路由的局域网地址；没有网络时退回主机名解析。"""
+    """默认路由的局域网地址；遇到代理 TUN 虚拟网卡时从本机网卡挑真实局域网 IP。"""
+    default_ip = ""
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.connect(("8.8.8.8", 80))
-            ip = sock.getsockname()[0]
+            default_ip = sock.getsockname()[0]
         finally:
             sock.close()
-        if ip and not ip.startswith("127."):
-            return ip
     except OSError:
         pass
+    if default_ip and _is_real_lan_ipv4(default_ip):
+        return default_ip
+
+    host_ips: list[str] = []
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
-            if ip and not ip.startswith("127."):
-                return ip
+            if ip and ip not in host_ips:
+                host_ips.append(ip)
     except OSError:
         pass
-    return ""
+    return _pick_lan_ip(default_ip, host_ips)
 
 
 # `tailscale serve status` 有点慢；面板每次打开都调一次没必要，缓存 10 秒

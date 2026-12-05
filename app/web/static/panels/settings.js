@@ -2,7 +2,9 @@
 (() => {
   window.VeyraPanels = window.VeyraPanels || {};
   window.VeyraPanels.settings = function (ctx) {
-    const { panelEl, confirmDialog, escapeHtml, loadHistory, refreshMeta } = ctx;
+    const { panelEl, UIT, confirmDialog, escapeHtml, loadHistory, refreshMeta } = ctx;
+    const fmtBytes = (value) => (UIT && UIT.fmtBytes ? UIT.fmtBytes(value) : String(value || 0));
+    const fmtWhen = (ts) => (UIT && UIT.fmtWhen ? UIT.fmtWhen(ts) : String(ts || ''));
 
     async function renderSettings() {
       panelEl.innerHTML =
