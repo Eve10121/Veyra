@@ -2,7 +2,33 @@ r"""桌面端更新检查：版本号解析/比较，以及 `check()` 对 GitHub
 
 from __future__ import annotations
 
+import importlib.util
+import re
+from pathlib import Path
+
 from services import app_update
+
+
+def test_app_version_matches_pyproject():
+    from version import APP_VERSION
+
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(
+        rf'(?m)^version\s*=\s*"{re.escape(APP_VERSION)}"', text
+    ), f"pyproject.toml 的 version 与 app/version.py 的 {APP_VERSION} 不一致"
+
+
+def test_bump_version_helpers():
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "bump_version", root / "tools" / "bump-version.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.next_version("0.1.7", "patch") == "0.1.8"
+    assert module.next_version("0.1.7", "minor") == "0.2.0"
+    assert module.next_version("0.1.7", "major") == "1.0.0"
 
 
 def test_parse_and_compare_versions():
