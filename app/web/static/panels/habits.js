@@ -10,6 +10,7 @@
       const HB_TABS = [
         ['look', '外观与称呼'],
         ['cua', '电脑操作'],
+        ['schedules', '定时任务'],
         ['remote', '手机访问'],
       ];
       let hbTab = 'look';
@@ -107,7 +108,71 @@
           '<span>执行高危工具前先问我（关程序 / 游戏脚本 / 写文件 / 桌面键鼠等）</span>' +
         '</label>' +
         '</div>' +
-        '<div class="row hb-save"' + (hbTab === 'remote' ? ' hidden' : '') + '>' +
+        pane('schedules') +
+          '<div class="hb-section">' +
+            '<div class="mm-card-head">' +
+              '<div class="mm-card-title"><h3>一键预设模板</h3><span class="mm-pill">点击填入或微调</span></div>' +
+              '<div class="mm-card-actions"><button type="button" id="scRefresh">刷新</button></div>' +
+            '</div>' +
+            '<div class="form-actions" id="scPresets" style="margin-bottom:12px">' +
+              '<button type="button" data-preset="morning-briefing">早安简报（每天 08:30）</button>' +
+              '<button type="button" data-preset="evening-review">晚间复盘（每天 22:00）</button>' +
+              '<button type="button" data-preset="weekly-digest">每周信息追踪（周一 09:00）</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="hb-section">' +
+            '<div class="mm-card-head">' +
+              '<div class="mm-card-title"><h3 id="scFormTitle">新建定时任务</h3><span class="mm-pill" id="scEditHint">默认只读安全模式</span></div>' +
+            '</div>' +
+            '<input type="hidden" id="scId" value="" />' +
+            '<div class="form-grid">' +
+              '<label>任务名称<input type="text" id="scName" placeholder="例如：每日早安简报" autocomplete="off" /></label>' +
+              '<label>执行模式<select id="scType"><option value="briefing">结构化简报（省 Token）</option><option value="agent_prompt">自由智能体指令</option></select></label>' +
+              '<label>周期<select id="scKind">' +
+                '<option value="daily">每天</option>' +
+                '<option value="weekdays">工作日（周一～周五）</option>' +
+                '<option value="weekends">周末（周六～周日）</option>' +
+                '<option value="weekly">每周指定星期</option>' +
+                '<option value="interval">每隔 N 分钟</option>' +
+                '<option value="once">单次定点</option>' +
+              '</select></label>' +
+              '<label id="scAtWrap">时间（HH:MM）<input type="text" id="scAt" value="08:30" placeholder="08:30" /></label>' +
+              '<label id="scDaysWrap" hidden>星期几（1=周一…7=周日，逗号分隔）<input type="text" id="scDays" value="1" placeholder="1,3,5" /></label>' +
+              '<label id="scIntWrap" hidden>间隔分钟（最少 15）<input type="number" id="scInterval" min="15" max="10080" value="60" /></label>' +
+              '<label id="scOnceWrap" hidden>定点时间（YYYY-MM-DD HH:MM）<input type="text" id="scRunAt" placeholder="2026-12-07 09:00" /></label>' +
+              '<label>错过补跑策略<select id="scMisfire"><option value="run_once_within_2h">2 小时内补跑 1 次</option><option value="skip">关机错过直接跳过</option></select></label>' +
+            '</div>' +
+            '<div id="scSourcesWrap" style="margin-top:10px">' +
+              '<div class="muted" style="margin-bottom:6px">简报素材来源（单源失败自动容错跳过）：</div>' +
+              '<div style="display:flex;flex-wrap:wrap;gap:12px">' +
+                '<label class="check-inline"><input type="checkbox" class="sc-src" value="weather" checked /> 今日天气</label>' +
+                '<label class="check-inline"><input type="checkbox" class="sc-src" value="todo" checked /> 未完成待办</label>' +
+                '<label class="check-inline"><input type="checkbox" class="sc-src" value="profile_promises" checked /> 长期档案约定</label>' +
+                '<label class="check-inline"><input type="checkbox" class="sc-src" value="kb_recent" /> 本地知识库</label>' +
+              '</div>' +
+              '<label style="display:block;margin-top:8px">附带网页搜索关键词（可选，每行一条，最多 2 条）<textarea id="scWebQ" rows="2" placeholder="留空则不联网搜索"></textarea></label>' +
+            '</div>' +
+            '<label style="display:block;margin-top:8px">整理口吻 / 执行指令<textarea id="scPrompt" rows="3" placeholder="例如：用自然简短的口吻整理成早安简报，重点提醒今天要做的事。"></textarea></label>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:8px">' +
+              '<label class="check-inline"><input type="checkbox" id="scQuiet" checked /> 遵守勿扰时段</label>' +
+              '<label class="check-inline"><input type="checkbox" id="scWork" /> 允许调用工作工具（电脑操作/游戏脚本，默认关）</label>' +
+            '</div>' +
+            '<div class="form-actions" style="margin-top:10px">' +
+              '<button type="button" class="primary" id="scSave">保存任务</button>' +
+              '<button type="button" id="scReset">清空重置</button>' +
+              '<span class="status" id="scStatus"></span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="hb-section">' +
+            '<div class="mm-card-head"><div class="mm-card-title"><h3>已配置任务</h3><span class="mm-pill" id="scCount">读取中…</span></div></div>' +
+            '<div class="mem-list" id="scList"><p class="muted">读取中…</p></div>' +
+          '</div>' +
+          '<div class="hb-section">' +
+            '<div class="mm-card-head"><div class="mm-card-title"><h3>最近执行记录</h3><span class="mm-pill">最近 20 条</span></div></div>' +
+            '<div class="mem-list" id="scRuns"><p class="muted">暂无记录</p></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="row hb-save"' + (hbTab === 'remote' || hbTab === 'schedules' ? ' hidden' : '') + '>' +
           '<span class="status" id="hbStatus"></span>' +
           '<button class="primary" id="hbSave">保存设置</button>' +
         '</div>';
@@ -124,9 +189,226 @@
             node.hidden = node.getAttribute('data-hbpane') !== key;
           });
           const saveRow = panelEl.querySelector('.hb-save');
-          if (saveRow) saveRow.hidden = key === 'remote';
+          if (saveRow) saveRow.hidden = key === 'remote' || key === 'schedules';
+          if (key === 'schedules') loadSchedules();
         };
       });
+
+      // —— 定时任务面板逻辑 ——
+      let scPresetsCache = [];
+      const scKindEl = document.getElementById('scKind');
+      const scTypeEl = document.getElementById('scType');
+      const syncScFields = () => {
+        const k = scKindEl ? scKindEl.value : 'daily';
+        const t = scTypeEl ? scTypeEl.value : 'briefing';
+        const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
+        show('scAtWrap', k !== 'once' && k !== 'interval');
+        show('scDaysWrap', k === 'weekly');
+        show('scIntWrap', k === 'interval');
+        show('scOnceWrap', k === 'once');
+        show('scSourcesWrap', t === 'briefing');
+      };
+      if (scKindEl) scKindEl.onchange = syncScFields;
+      if (scTypeEl) scTypeEl.onchange = syncScFields;
+      syncScFields();
+
+      const fillScForm = (task, isPreset) => {
+        document.getElementById('scId').value = isPreset ? '' : (task.id || '');
+        document.getElementById('scName').value = task.name || '';
+        const sched = task.schedule || {};
+        const act = task.action || {};
+        document.getElementById('scKind').value = sched.kind || 'daily';
+        document.getElementById('scAt').value = sched.at || '08:30';
+        document.getElementById('scDays').value = (sched.days || []).join(',');
+        document.getElementById('scInterval').value = sched.interval_minutes || 60;
+        document.getElementById('scRunAt').value = sched.run_at || '';
+        document.getElementById('scType').value = act.type || 'briefing';
+        document.getElementById('scPrompt').value = act.prompt || '';
+        document.getElementById('scWebQ').value = (act.web_queries || []).join('\n');
+        document.getElementById('scMisfire').value = task.misfire || 'run_once_within_2h';
+        document.getElementById('scQuiet').checked = task.respect_quiet !== false;
+        document.getElementById('scWork').checked = !!task.allow_work_tools;
+        const srcs = new Set(act.sources || []);
+        panelEl.querySelectorAll('.sc-src').forEach((cb) => { cb.checked = srcs.has(cb.value); });
+        document.getElementById('scFormTitle').textContent = isPreset ? '从模板新建任务（可直接保存或微调）' : `编辑任务：${task.name || task.id}`;
+        syncScFields();
+      };
+
+      const resetScForm = () => {
+        fillScForm({
+          name: '',
+          schedule: { kind: 'daily', at: '08:30', days: [1], interval_minutes: 60, run_at: '' },
+          action: { type: 'briefing', sources: ['weather', 'todo', 'profile_promises'], web_queries: [], prompt: '' },
+          misfire: 'run_once_within_2h',
+          respect_quiet: true,
+          allow_work_tools: false,
+        }, true);
+        document.getElementById('scFormTitle').textContent = '新建定时任务';
+      };
+
+      const scResetBtn = document.getElementById('scReset');
+      if (scResetBtn) scResetBtn.onclick = resetScForm;
+      const scRefreshBtn = document.getElementById('scRefresh');
+      if (scRefreshBtn) scRefreshBtn.onclick = () => loadSchedules();
+
+      panelEl.querySelectorAll('#scPresets button[data-preset]').forEach((btn) => {
+        btn.onclick = () => {
+          const pid = btn.getAttribute('data-preset');
+          const found = scPresetsCache.find((p) => p.id === pid);
+          if (found) fillScForm(found, true);
+        };
+      });
+
+      const scSaveBtn = document.getElementById('scSave');
+      if (scSaveBtn) {
+        scSaveBtn.onclick = async () => {
+          const st = document.getElementById('scStatus');
+          const sources = Array.from(panelEl.querySelectorAll('.sc-src:checked')).map((c) => c.value);
+          const payload = {
+            id: (document.getElementById('scId').value || '').trim(),
+            name: (document.getElementById('scName').value || '').trim(),
+            enabled: true,
+            schedule: {
+              kind: document.getElementById('scKind').value,
+              at: (document.getElementById('scAt').value || '').trim(),
+              days: (document.getElementById('scDays').value || '').trim(),
+              interval_minutes: Number(document.getElementById('scInterval').value || 0),
+              run_at: (document.getElementById('scRunAt').value || '').trim(),
+            },
+            action: {
+              type: document.getElementById('scType').value,
+              sources,
+              web_queries: (document.getElementById('scWebQ').value || '').trim(),
+              prompt: (document.getElementById('scPrompt').value || '').trim(),
+            },
+            misfire: document.getElementById('scMisfire').value,
+            respect_quiet: !!document.getElementById('scQuiet').checked,
+            allow_work_tools: !!document.getElementById('scWork').checked,
+          };
+          st.className = 'status';
+          st.textContent = '保存中…';
+          try {
+            const resp = await fetch('/api/schedules', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              st.className = 'status bad';
+              st.textContent = data.error || '保存失败';
+              return;
+            }
+            st.className = 'status good';
+            st.textContent = '已保存';
+            resetScForm();
+            renderSchedules(data);
+          } catch (err) {
+            st.className = 'status bad';
+            st.textContent = '保存失败：' + err;
+          }
+        };
+      }
+
+      const fmtCountdown = (sec) => {
+        if (!sec || sec <= 0) return '即将执行';
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        if (h >= 24) return `${Math.floor(h / 24)} 天 ${h % 24} 小时后`;
+        if (h > 0) return `${h} 小时 ${m} 分钟后`;
+        return `${Math.max(1, m)} 分钟后`;
+      };
+
+      function renderSchedules(data) {
+        scPresetsCache = data.presets || scPresetsCache;
+        const listEl = document.getElementById('scList');
+        const runsEl = document.getElementById('scRuns');
+        const countEl = document.getElementById('scCount');
+        if (!listEl) return;
+        const tasks = data.tasks || [];
+        if (countEl) {
+          const on = tasks.filter((t) => t.enabled).length;
+          countEl.textContent = tasks.length ? `${on}/${tasks.length} 个已启用` : '尚未配置';
+        }
+        if (!tasks.length) {
+          listEl.innerHTML = '<p class="muted">还没有定时任务。可以点上方「早安简报」一键模板快速创建。</p>';
+        } else {
+          listEl.innerHTML = '';
+          tasks.forEach((t) => {
+            const nxt = t.enabled && t.next_run_at
+              ? `${new Date(t.next_run_at * 1000).toLocaleString('zh-CN', { hour12: false })}（${fmtCountdown(t.countdown_seconds)}）`
+              : '已暂停';
+            const modeTag = (t.action || {}).type === 'briefing' ? '简报' : '智能体';
+            const permTag = t.allow_work_tools ? '工作模式' : '只读';
+            const stTag = t.running ? '运行中…' : (t.last_status || (t.enabled ? '待触发' : '已暂停'));
+            const row = document.createElement('div');
+            row.className = 'version-row';
+            row.innerHTML =
+              '<div class="vhead">' +
+                `<b>${escapeHtml(t.name)}</b>` +
+                `<span class="mem-tag">${escapeHtml(t.schedule_label || '')}</span> ` +
+                `<span class="mem-tag">${escapeHtml(modeTag)} · ${escapeHtml(permTag)}</span> ` +
+                `<span class="mem-tag">${escapeHtml(stTag)}</span>` +
+              '</div>' +
+              `<div class="vnote">下次：${escapeHtml(nxt)}` +
+                (t.last_summary ? `<br>上次摘要：${escapeHtml(t.last_summary)}` : '') +
+              '</div>' +
+              '<div class="vactions">' +
+                `<button type="button" data-sc="run"${t.running ? ' disabled' : ''}>立即试跑</button>` +
+                `<button type="button" data-sc="toggle">${t.enabled ? '暂停' : '启用'}</button>` +
+                '<button type="button" data-sc="edit">编辑</button>' +
+                '<button type="button" class="danger" data-sc="del">删除</button>' +
+              '</div>';
+            row.querySelector('[data-sc="run"]').onclick = async () => {
+              await fetch(`/api/schedules/${encodeURIComponent(t.id)}/run`, { method: 'POST' });
+              loadSchedules();
+            };
+            row.querySelector('[data-sc="toggle"]').onclick = async () => {
+              await fetch(`/api/schedules/${encodeURIComponent(t.id)}/toggle`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: !t.enabled }),
+              });
+              loadSchedules();
+            };
+            row.querySelector('[data-sc="edit"]').onclick = () => fillScForm(t, false);
+            row.querySelector('[data-sc="del"]').onclick = async () => {
+              await fetch(`/api/schedules/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
+              loadSchedules();
+            };
+            listEl.appendChild(row);
+          });
+        }
+        if (runsEl) {
+          const runs = data.runs || [];
+          if (!runs.length) {
+            runsEl.innerHTML = '<p class="muted">暂无执行记录</p>';
+          } else {
+            runsEl.innerHTML = runs.map((r) => {
+              const when = r.at ? new Date(r.at * 1000).toLocaleString('zh-CN', { hour12: false }) : '';
+              return (
+                '<div class="version-row">' +
+                  `<div class="vhead"><b>${escapeHtml(r.task_name || r.task_id)}</b>` +
+                  `<span class="mem-tag">${escapeHtml(r.status || '')}${r.manual ? ' · 试跑' : ''} · ${r.elapsed || 0}s</span>` +
+                  `<span>${escapeHtml(when)}</span></div>` +
+                  `<div class="vnote">${escapeHtml(r.summary || '')}</div>` +
+                '</div>'
+              );
+            }).join('');
+          }
+        }
+      }
+
+      async function loadSchedules() {
+        try {
+          const data = await (await fetch('/api/schedules')).json();
+          if (data && data.ok) renderSchedules(data);
+        } catch (err) {
+          const listEl = document.getElementById('scList');
+          if (listEl) listEl.innerHTML = `<p class="muted">读取定时任务失败：${escapeHtml(String(err))}</p>`;
+        }
+      }
+      if (hbTab === 'schedules') loadSchedules();
       // —— 手机访问：开关 + 复制地址 ——
       const remoteOn = document.getElementById('remoteOn');
       const remoteUrl = document.getElementById('remoteUrl');

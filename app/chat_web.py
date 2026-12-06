@@ -53,6 +53,7 @@ from services import auth  # noqa: E402
 from services import backup as backup_service  # noqa: E402  - 数据备份（记忆/人设/配置/扩展状态）
 from services import kb_index  # noqa: E402  - 本地知识库启动静默增量同步
 from services import proactive_web  # noqa: E402  - 网页版主动开口：自己挑时机说一句
+from services import scheduler as scheduler_service  # noqa: E402  - 核心定时任务与每日简报
 from services import session_repair  # noqa: E402  - 洗掉"工具调用写进正文"的坏历史（§27.10）
 from services import tts as tts_service  # noqa: E402
 from services import ui_prefs  # noqa: E402
@@ -332,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         "开" if proactive_web.load()["enabled"] else "关",
     )
     threading.Thread(target=_proactive_watch, name="proactive-watch", daemon=True).start()
+    scheduler_service.start_loop(bridge._proactive)
     # 本地 SenseVoice 后台预热：第一次按麦克风不用再等模型加载（约 2~3 秒）。
     # 失败无所谓（没装就退回 whisper），所以扔在守护线程里，别拖慢启动。
     try:

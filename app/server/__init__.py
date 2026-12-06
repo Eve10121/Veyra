@@ -17,6 +17,7 @@ from . import (
     routes_persona,
     routes_pet,
     routes_proactive,
+    routes_schedules,
     routes_sessions,
     routes_tts,
     routes_ui,
@@ -42,6 +43,7 @@ routes_games.register(router)
 routes_versions.register(router)
 routes_backup.register(router)
 routes_proactive.register(router)
+routes_schedules.register(router)
 routes_app.register(router)
 
 __all__ = ["router"]

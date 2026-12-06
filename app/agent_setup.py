@@ -23,6 +23,7 @@ from ext_tools import ExtToolRegistry
 from services import extensions as ext_assets
 from services import kb_tools
 from services import mcp_hub
+from services import schedule_tools
 from services import memory_profile
 from services import narration
 from services import turn_guards as _turn_guards
@@ -104,6 +105,10 @@ def build_agent(settings, *, host=None) -> Agent:
         runtimes = [*runtimes, *kb_tools.active_runtimes(settings)]
     except Exception:  # noqa: BLE001 - 知识库工具装配失败不能拖垮整个 Agent
         logger.warning("装配本地知识库工具失败（其余扩展不受影响）", exc_info=True)
+    try:
+        runtimes = [*runtimes, *schedule_tools.active_runtimes()]
+    except Exception:  # noqa: BLE001 - 定时任务工具装配失败不能拖垮整个 Agent
+        logger.warning("装配定时任务工具失败（其余扩展不受影响）", exc_info=True)
     try:
         runtimes = [*runtimes, *mcp_hub.active_runtimes()]
     except Exception:  # noqa: BLE001 - MCP 坏了不能拖垮整个 Agent

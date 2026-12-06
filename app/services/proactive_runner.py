@@ -233,6 +233,123 @@ class ProactiveRunner:
             return
         self.set_tray_notice(text, source=f"主动·{kind}")
 
+    def run_scheduled(
+        self,
+        key: str,
+        prompt: str,
+        *,
+        allow_work_tools: bool = False,
+        source: str = "定时任务",
+    ) -> str:
+        """供核心调度引擎同步调用（在独立事件循环中执行一轮定时任务并多端推送）。"""
+        fut = asyncio.run_coroutine_threadsafe(
+            self._run_scheduled_async(
+                key,
+                prompt,
+                allow_work_tools=allow_work_tools,
+                source=source,
+            ),
+            self._loop,
+        )
+        return str(fut.result(180) or "")
+
+    async def _run_scheduled_async(
+        self,
+        key: str,
+        prompt: str,
+        *,
+        allow_work_tools: bool = False,
+        source: str = "定时任务",
+    ) -> str:
+        """执行一轮定时任务：默认强制 chat 只读模式，完成后统一推送网页/桌宠/托盘/手机。"""
+        conversation = self._sessions.get(key)
+        if conversation is None:
+            return ""
+        settings = self._get_settings()
+        agent = self._get_agent()
+        mode = session_mode.WORK if allow_work_tools else session_mode.CHAT
+        token = session_mode.set_current(mode)
+        reply = None
+        try:
+            async with conversation.lock:
+                self._apply_persona(mode, key)
+                memory_recall.install(
+                    conversation,
+                    session_dir=settings.session_dir,
+                    imported_dir=Path(settings.session_dir).parent / "imported",
+                )
+                start = len(conversation.turns)
+                conversation.add_user(prompt)
+                conversation.echo_pending = True
+                try:
+                    stim = Stimulus(
+                        session_key=key,
+                        text=prompt,
+                        images=[],
+                        channel="web",
+                    )
+                    reply = await agent.turn(stim, self._make_channel(), conversation)
+                finally:
+                    conversation.echo_pending = False
+                try:
+                    del conversation.turns[start]
+                except (IndexError, TypeError):
+                    pass
+                conversation.save()
+        finally:
+            session_mode.reset(token)
+
+        text = (getattr(reply, "text", "") or "").strip() if reply else ""
+        if not text:
+            return ""
+        emotion, text = session_repair.split_emotion(text)
+        if not text:
+            return ""
+        try:
+            for turn in reversed(conversation.turns):
+                if turn.get("role") == "assistant" and isinstance(turn.get("content"), str):
+                    cleaned_turn = session_repair.strip_emotion(turn["content"])
+                    if cleaned_turn != turn["content"]:
+                        turn["content"] = cleaned_turn
+                        conversation.save()
+                    if emotion:
+                        turn["emotion"] = emotion
+                    break
+        except Exception:  # noqa: BLE001
+            logger.debug("清理定时消息里的情绪标记失败", exc_info=True)
+        usage = getattr(agent.llm, "last_usage", {}) or {}
+        if usage.get("prompt_tokens"):
+            agent.memory.prompt_tokens[key] = int(usage["prompt_tokens"])
+        usage_service.record(
+            getattr(settings, "model", "") or "?",
+            usage,
+            provider=usage_service.provider_of(getattr(settings, "base_url", "")),
+        )
+        logger.info("定时任务完成（%s @ %s）：%s", source, key, text[:60])
+        if key == self._get_active_key():
+            self._emit(
+                {
+                    "type": "reply",
+                    "text": text,
+                    "actions": [],
+                    "elapsed": round(getattr(reply, "elapsed", 0.0), 1),
+                    "steps": [],
+                    "proactive": source,
+                    "emotion": emotion,
+                }
+            )
+            self._publish_pet_bubble(text)
+            self.set_tray_notice(text, source=source)
+        else:
+            with self._tray_lock:
+                self._unread[key] = self._unread.get(key, 0) + 1
+            try:
+                title = str(getattr(conversation, "title", "") or "")
+            except Exception:  # noqa: BLE001
+                title = ""
+            self.set_tray_notice(f"「{title or key}」{text}", source=source)
+        return text
+
     def trigger(self, text: str, source: str = "扩展") -> bool:
         """扩展说「该提醒了」：以她的人设起一轮对话，页面收到 event + reply。"""
         if self._quiet_left() > 0:
