@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -17,7 +19,75 @@ except ImportError:  # 单独跑调试时补路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "app"))
     from services import mcp_client
 
-DEFAULT_EXE = str(Path.home() / ".local" / "bin" / "windows-mcp.exe")
+WORKSPACE = Path(__file__).resolve().parents[3]
+BUNDLED_EXE = WORKSPACE / "runtime" / "windows-mcp" / "windows-mcp.exe"
+LOCAL_EXE = Path.home() / ".local" / "bin" / "windows-mcp.exe"
+
+
+class McpUnavailable(RuntimeError):
+    """没找到可用的 Windows-MCP（路径不存在 / 没装内置包）。"""
+
+
+def _module_available() -> bool:
+    try:
+        return importlib.util.find_spec("windows_mcp") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _resolve_command(configured: str) -> tuple[str, list[str]]:
+    """按 配置 → 内置 exe → 内置 Python 包 → PATH → 用户目录 找启动命令。"""
+    text = str(configured or "").strip().strip('"')
+    if text and (Path(text).is_file() or shutil.which(text)):
+        return text, []
+    if BUNDLED_EXE.is_file():
+        return str(BUNDLED_EXE), []
+    if _module_available():
+        # 安装包里把 windows-mcp 装进了 .python/Lib/site-packages：
+        # 用当前解释器 -m 启动，避免 pip 生成的 .exe 写死构建机路径。
+        return sys.executable, ["-m", "windows_mcp"]
+    found = shutil.which("windows-mcp")
+    if found:
+        return found, []
+    if LOCAL_EXE.is_file():
+        return str(LOCAL_EXE), []
+    return "", []
+
+
+def _missing_message(configured: str = "") -> str:
+    extra = f"\n（现在配置的是：{configured}，这个文件不存在）" if str(configured or "").strip() else ""
+    return (
+        "找不到 Windows-MCP，电脑操作暂时用不了。\n"
+        "可以在「扩展 → windows_mcp」把 command 指到 windows-mcp.exe，"
+        "或者重新安装最新版 Veyra（安装包已经内置 Windows-MCP）。" + extra
+    )
+
+
+def _conf(ctx) -> tuple[str, list[str], float, str]:
+    cfg = {}
+    if ctx is not None:
+        try:
+            cfg = dict(ctx.config)
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    configured = str(cfg.get("command") or "").strip()
+    command, base = _resolve_command(configured)
+    try:
+        timeout = float(cfg.get("timeout_seconds") or 120)
+    except (TypeError, ValueError):
+        timeout = 120.0
+    return command, base, timeout, configured
+
+
+def _server(ctx) -> "mcp_client.McpServer":
+    command, base, timeout, configured = _conf(ctx)
+    if not command:
+        raise McpUnavailable(_missing_message(configured))
+    server = mcp_client.get("windows", command, [*base, "serve"], call_timeout=timeout)
+    if not server.alive:
+        server.start()
+    return server
+
 
 _ARRAY = {"loc", "from_loc", "window_loc", "window_size", "region", "display", "args"}
 _INT = {"clicks", "wheel_times", "duration", "timeout", "interval",
@@ -25,29 +95,6 @@ _INT = {"clicks", "wheel_times", "duration", "timeout", "interval",
 _BOOL = {"drag", "clear", "press_enter", "use_vision", "use_dom",
          "use_annotation", "use_ui_tree", "recursive", "append", "overwrite",
          "show_hidden", "press_ctrl"}
-
-
-def _conf(ctx) -> tuple[str, float]:
-    cfg = {}
-    if ctx is not None:
-        try:
-            cfg = dict(ctx.config)
-        except Exception:  # noqa: BLE001
-            cfg = {}
-    exe = str(cfg.get("command") or DEFAULT_EXE)
-    try:
-        timeout = float(cfg.get("timeout_seconds") or 120)
-    except (TypeError, ValueError):
-        timeout = 120.0
-    return exe, timeout
-
-
-def _server(ctx) -> "mcp_client.McpServer":
-    exe, timeout = _conf(ctx)
-    server = mcp_client.get("windows", exe, ["serve"], call_timeout=timeout)
-    if not server.alive:
-        server.start()
-    return server
 
 
 def _coerce(name: str, value):
@@ -119,6 +166,10 @@ def _call(tool: str, args: dict, ctx, *, want_image: bool = False, retries: int 
     for attempt in range(max(1, retries)):
         try:
             result = _server(ctx).call(tool, _clean(args), timeout=timeout)
+        except McpUnavailable as exc:
+            if quiet:
+                raise
+            return str(exc)
         except Exception as exc:  # noqa: BLE001 - 连不上/超时都要能说清楚
             if quiet:
                 raise
@@ -440,4 +491,11 @@ def win_displays(ctx=None):
 
 
 def win_status(ctx=None):
-    return _call("ControlStatus", {}, ctx)
+    """ControlStatus 是较新版本才有的工具；内置 0.8.5 没有时给一句人话。"""
+    out = _call("ControlStatus", {}, ctx)
+    if isinstance(out, str) and "Unknown tool" in out:
+        return (
+            "当前内置的 Windows-MCP（0.8.5）没有 ControlStatus 工具；"
+            "截图、点击、输入、快捷键等其他电脑操作都正常。"
+        )
+    return out

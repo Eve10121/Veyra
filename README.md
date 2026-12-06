@@ -73,6 +73,9 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 > Linux / macOS 暂不提供桌宠小窗、游戏自动化与 Win32 桌面控制，相关扩展与开关会自动过滤或提示禁用。
 >
 > Windows 的分发包已自带 WebView2 宿主（桌宠小窗、原生窗口开箱即用）；想加载 Live2D 模型的话，把 `Live2DCubismCore.dll` 放进 `runtime\webview\` 即可 —— 包内不附带，避免 Live2D 的单独许可。
+>
+> Windows 包还内置了 **Windows-MCP**（「电脑操纵」扩展依赖它），版本固定为 `0.8.5`——最后一个支持 Python 3.12 的版本，
+> 新用户装完即可用，不用自己 `uv tool install`。源码运行/本地打包前可执行 `tools\vendor-windows-mcp.ps1` 把它装进 `.python`。
 
 ### 手机 App（Android APK）
 

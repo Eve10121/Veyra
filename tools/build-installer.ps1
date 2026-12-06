@@ -78,6 +78,13 @@ Copy-Item $pySrc $pyDst -Recurse -Force
 Get-ChildItem -Path $pyDst -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force
 
+# 4b. Windows-MCP 必须已经装进 .python/Lib/site-packages，否则新用户装完不能用「电脑操纵」
+$pyExe = Join-Path $pyDst "python.exe"
+& $pyExe -c "import windows_mcp" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    throw "缺少内置 Windows-MCP：先运行 tools\\vendor-windows-mcp.ps1（需要 uv 和网络）"
+}
+
 # 5. 可选：WebView2 宿主二进制（排除 userdata*、*.log、*.bak*）
 $wvSrc = Join-Path $Root "runtime\webview"
 if (Test-Path (Join-Path $wvSrc "Veyra.exe")) {
@@ -96,6 +103,14 @@ if (Test-Path (Join-Path $wvSrc "Veyra.exe")) {
             Copy-Item $srcFile (Join-Path $wvDst $file) -Force
         }
     }
+}
+
+# 5b. 可选：独立的 windows-mcp.exe（以后有单文件二进制时原地带上）
+$wmSrc = Join-Path $Root "runtime\windows-mcp"
+if (Test-Path $wmSrc) {
+    $wmDst = Join-Path $stageDir "runtime\windows-mcp"
+    New-Item -ItemType Directory -Force -Path $wmDst | Out-Null
+    Copy-Item (Join-Path $wmSrc "*") $wmDst -Recurse -Force
 }
 
 # 6. 生成便携版 zip
