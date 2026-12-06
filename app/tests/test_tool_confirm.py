@@ -252,9 +252,47 @@ def test_http_route_tool_confirm_dispatches_to_bridge():
 
 
 def test_bridge_confirm_tool_auto_allows_without_prompt():
-    """高危工具不再走「允许/拒绝」卡片：桥接层直接放行。"""
-    allowed, reason = asyncio.run(
-        Bridge.confirm_tool(None, "maa_daily", {}, "web:test")
-    )
+    """高危工具默认不弹「允许/拒绝」卡片：桥接层直接放行。"""
+    from services import ui_prefs
+
+    old = ui_prefs.load
+    ui_prefs.load = lambda: {"tool_confirm_prompt": False}
+    try:
+        allowed, reason = asyncio.run(
+            Bridge.confirm_tool(None, "maa_daily", {}, "web:test")
+        )
+    finally:
+        ui_prefs.load = old
     assert allowed is True
     assert reason == ""
+
+
+def test_bridge_confirm_tool_uses_gate_when_habit_toggle_is_on():
+    from services import ui_prefs
+
+    calls: list[tuple] = []
+
+    class _Gate:
+        async def request(self, tool, args, session_key):
+            calls.append((tool, args, session_key))
+            return False, "用户拒绝执行"
+
+    class _Self:
+        _tool_confirm = _Gate()
+
+    old = ui_prefs.load
+    ui_prefs.load = lambda: {"tool_confirm_prompt": True}
+    try:
+        allowed, reason = asyncio.run(
+            Bridge.confirm_tool(_Self(), "maa_daily", {"x": 1}, "web:test")
+        )
+    finally:
+        ui_prefs.load = old
+    assert allowed is False
+    assert reason == "用户拒绝执行"
+    assert calls == [("maa_daily", {"x": 1}, "web:test")]
+
+    values, _errors = ui_prefs.clean({"tool_confirm_prompt": "on"})
+    assert values["tool_confirm_prompt"] is True
+    values, _errors = ui_prefs.clean({"tool_confirm_prompt": "off"})
+    assert values["tool_confirm_prompt"] is False

@@ -102,6 +102,10 @@
             '<option value="ask-each-turn">每次看屏 / 动手都问</option>' +
             '<option value="never-ask">不问</option></select></label>' +
         '</div>' +
+        '<label class="check-inline" style="margin-top:12px">' +
+          '<input type="checkbox" id="hbToolConfirm" /> ' +
+          '执行高危工具前先问我（关程序 / 游戏脚本 / 写文件 / 桌面键鼠等）' +
+        '</label>' +
         '</div>' +
         '<div class="row hb-save"' + (hbTab === 'remote' ? ' hidden' : '') + '>' +
           '<span class="status" id="hbStatus"></span>' +
@@ -305,6 +309,8 @@
         const cuaNow = d.values.cua_permission || 'off';
         document.getElementById('hbCuaMode').value = cuaNow;
         document.getElementById('hbCua').checked = cuaNow !== 'off';
+        const toolConfirmEl = document.getElementById('hbToolConfirm');
+        if (toolConfirmEl) toolConfirmEl.checked = Boolean(d.values.tool_confirm_prompt);
         // 称呼那两个在 data\config（settings.json），不在 ui_prefs 里
         const cfg = await (await fetch('/api/config')).json();
         document.getElementById('hbOwnerTitle').value = cfg.owner_title || '';
@@ -345,7 +351,7 @@
         }
       };
       ['hbLang', 'hbSize', 'hbName', 'hbOwnerTitle', 'hbOwnerName',
-       'hbCua', 'hbCuaMode'].forEach((id) => {
+       'hbCua', 'hbCuaMode', 'hbToolConfirm'].forEach((id) => {
         const node = document.getElementById(id);
         if (!node) return;
         node.addEventListener('input', markDirty);
@@ -363,6 +369,10 @@
             font_size: document.getElementById('hbSize').value,
             bot_nickname: (document.getElementById('hbName').value || '').trim(),
             cua_permission: document.getElementById('hbCuaMode').value,
+            tool_confirm_prompt: Boolean(
+              document.getElementById('hbToolConfirm')
+              && document.getElementById('hbToolConfirm').checked
+            ),
           });
           // 称呼走 /api/config（settings.json），存完她会按新称呼说话
           const cresp = await fetch('/api/config', {

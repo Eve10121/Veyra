@@ -49,6 +49,9 @@ DEFAULTS: dict[str, Any] = {
     #   ask-once       看屏不问，第一次动鼠标键盘要点头（点头后 30 分钟有效）
     #   never-ask      不问
     "cua_permission": "off",
+    # 高危工具（关程序、游戏脚本、写文件、桌面键鼠 / risk=confirm）执行前是否弹「允许/拒绝」。
+    # 默认 false：跟 2026-12-06 起的免确认行为一致；在 习惯 → 电脑操作 打开。
+    "tool_confirm_prompt": False,
     # 顶栏显示的名字。留空 = 用人设里的角色名（【角色名字】那行）。
     # 只影响界面，不改提示词、不改窗口标题（标题被打字热键依赖着，动不得）。
     "bot_nickname": "",
@@ -150,7 +153,8 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
     for key, raw in (updates or {}).items():
         if raw is None or key not in DEFAULTS:
             continue
-        if key in {"voice_enabled", "voice_auto_send", "pet_enabled", "remote_access"}:
+        if key in {"voice_enabled", "voice_auto_send", "pet_enabled", "remote_access",
+                   "tool_confirm_prompt"}:
             # 别用 bool("false")（那是 True）；字符串按常见写法判断
             if isinstance(raw, str):
                 values[key] = raw.strip().lower() in {"1", "true", "yes", "on"}

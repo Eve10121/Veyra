@@ -943,9 +943,16 @@ class Bridge:
     async def confirm_tool(
         self, tool: str, args: dict, session_key: str
     ) -> tuple[bool, str]:
-        # 2026-12-06 主人明确要求：高危工具不再弹「允许 / 拒绝」卡片，直接执行。
-        # 保留方法签名，扩展里的 confirm_tool 钩子仍可照常挂；只是这里永远放行。
-        return True, ""
+        # 默认免确认（2026-12-06 主人要求）；「习惯 → 电脑操作」打开后恢复允许/拒绝卡片。
+        try:
+            from services import ui_prefs
+
+            prompt = bool(ui_prefs.load().get("tool_confirm_prompt"))
+        except Exception:  # noqa: BLE001 - 读偏好失败按免确认处理，别把工具卡死
+            prompt = False
+        if not prompt:
+            return True, ""
+        return await self._tool_confirm.request(tool, args, session_key)
 
     def note_tool_confirm(
         self,
