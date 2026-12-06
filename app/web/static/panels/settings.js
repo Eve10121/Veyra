@@ -516,6 +516,21 @@
         };
       }
 
+      function formatUpdateError(raw) {
+        const msg = String(raw || '').trim();
+        const low = msg.toLowerCase();
+        if (low.includes('getaddrinfo failed') || low.includes('11001') || low.includes('name resolution')) {
+          return '无法解析 GitHub 域名，请检查网络连接或下方「网络代理」设置（可排查系统代理是否残留已关闭端口）。';
+        }
+        if (low.includes('timed out') || low.includes('timeout')) {
+          return '连接 GitHub 超时，请检查网络或开启代理后重试。';
+        }
+        if (low.includes('proxy') || low.includes('10061') || low.includes('connection refused')) {
+          return '代理连接失败，请检查代理软件是否已启动或端口是否正确。';
+        }
+        return msg || '网络不可用，请稍后重试。';
+      }
+
       async function checkUpdate() {
         updateCheck.disabled = true;
         updateStatus.className = 'status';
@@ -523,6 +538,7 @@
         try {
           const resp = await fetch('/api/app/update?refresh=1', { cache: 'no-store' });
           const data = await resp.json().catch(() => ({}));
+          if (data && data.current) updateSummary.textContent = `当前版本 v${data.current}`;
           if (!resp.ok || !data.ok) throw new Error(data.error || `失败（${resp.status}）`);
           paintVersion(data);
           if (!data.has_update) {
@@ -531,7 +547,7 @@
           }
         } catch (err) {
           updateStatus.className = 'status bad';
-          updateStatus.textContent = '检查失败：' + String(err.message || err);
+          updateStatus.textContent = '检查失败：' + formatUpdateError(err && err.message ? err.message : err);
         } finally {
           updateCheck.disabled = false;
         }
@@ -581,7 +597,12 @@
       fetch('/api/app/update', { cache: 'no-store' })
         .then((resp) => (resp.ok ? resp.json() : null))
         .then((data) => {
-          if (data && data.ok) paintVersion(data);
+          if (!data) return;
+          if (data.ok) {
+            paintVersion(data);
+          } else if (data.current) {
+            updateSummary.textContent = `当前版本 v${data.current}`;
+          }
         })
         .catch(() => {});
     }
