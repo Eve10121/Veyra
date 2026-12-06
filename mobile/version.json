@@ -1,5 +1,5 @@
 {
-    "versionCode": 39,
-    "versionName": "0.1.22",
-    "notes": "通用 MCP 接入：扩展页可导入/测试外部 MCP 服务（stdio + Streamable HTTP），工具自动接入确认闸门、对话模式隔离与任务过程可视化。"
+    "versionCode": 40,
+    "versionName": "0.1.23",
+    "notes": "本地知识库挂载（Local RAG）：支持只读挂载本地笔记与文档目录，结构感知切片、FTS5 + Embedding 混合检索、出处引用、人格作用域隔离与记忆面板管理。"
 }
