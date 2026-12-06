@@ -1,0 +1,24 @@
+{
+  "id": "nkas",
+  "name": "胜利女神：NIKKE（NKAS）",
+  "aliases": ["nikke", "妮姬", "胜利女神", "nkas"],
+  "icon": "",
+  "homepage": "https://github.com/megumiss/NIKKEAutoScript",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "megumiss/NIKKEAutoScript",
+      "asset_pattern": "NKAS_*_full-cn.7z|NKAS_*.7z",
+      "strip_top_dir": true
+    }
+  ],
+  "gui_exe": "nkas.exe",
+  "cli_exe": "nkas.exe",
+  "cli_args": [],
+  "game_processes": ["nikke.exe"],
+  "requires_admin": false,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

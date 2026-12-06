@@ -1,0 +1,24 @@
+{
+  "id": "maalysk",
+  "name": "恋与深空（MaaLYSK）",
+  "aliases": ["恋与深空", "深空", "maalysk", "lysk"],
+  "icon": "",
+  "homepage": "https://github.com/Witty36/MaaLYSK",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "Witty36/MaaLYSK",
+      "asset_pattern": "MaaLYSK-win-x86_64-*.zip",
+      "strip_top_dir": false
+    }
+  ],
+  "gui_exe": "MFAAvalonia.exe",
+  "cli_exe": "MaaPiCli.exe",
+  "cli_args": ["-d"],
+  "game_processes": [],
+  "requires_admin": false,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 45,
+  "platforms": ["win32"]
+}

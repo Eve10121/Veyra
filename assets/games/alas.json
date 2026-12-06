@@ -8,7 +8,7 @@
     {
       "type": "github_release",
       "repo": "LmeSzinc/AzurLaneAutoScript",
-      "asset_pattern": "*AzurLaneAutoScript*.zip|*Alas*.zip",
+      "asset_pattern": "AlasApp_*_fullcn.7z|AlasApp_*_full.7z",
       "strip_top_dir": true
     }
   ],

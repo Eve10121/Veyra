@@ -414,3 +414,86 @@ def test_installer_mirrorchyan_cdk_secret_and_check_updates():
             )
             assert res["okww"]["has_update"] is True
             assert res["okww"]["latest_version"] == "v1.1.0"
+
+
+def test_catalog_contains_expanded_fifteen_games():
+    items = game_queue.load_catalog()
+    ids = {item["id"] for item in items}
+    expected = {
+        "maa",
+        "m7a",
+        "okww",
+        "bettergi",
+        "zzz-od",
+        "m9a",
+        "alas",
+        "ok-gf2",
+        "mpa",
+        "maaend",
+        "maayys",
+        "maalysk",
+        "nkas",
+        "src",
+        "maagf2",
+    }
+    assert expected.issubset(ids)
+    assert game_queue.resolve_game_id("战双", items) == "mpa"
+    assert game_queue.resolve_game_id("终末地", items) == "maaend"
+    assert game_queue.resolve_game_id("阴阳师", items) == "maayys"
+    assert game_queue.resolve_game_id("恋与深空", items) == "maalysk"
+    assert game_queue.resolve_game_id("nikke", items) == "nkas"
+
+
+def test_custom_script_add_run_and_remove_preserves_files():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        with mock.patch.object(game_lock, "LOCK_FILE", tmp_path / "game-auto.lock"):
+            cat_dir = tmp_path / "catalog"
+            cat_dir.mkdir()
+            state_file = tmp_path / "games_state.json"
+            reports_dir = tmp_path / "reports"
+            script_dir = tmp_path / "my_baas"
+            script_dir.mkdir()
+            cli = script_dir / "baas.cmd"
+            cli.write_text("@echo off\n", encoding="utf-8")
+
+            ok, _, entry = game_queue.add_custom_game(
+                "蔚蓝档案（BAAS）",
+                path=str(script_dir),
+                cli_exe="baas.cmd",
+                cli_args="--daily --silent",
+                gui_exe="baas.cmd",
+                state_file=state_file,
+                catalog_dir=cat_dir,
+            )
+            assert ok and entry is not None
+            gid = entry["id"]
+            assert entry["mode"] == "custom"
+            assert entry["cli_args"] == ["--daily", "--silent"]
+
+            executed: list[tuple[str, list[str]]] = []
+
+            class FakeRunner(game_queue.GenericGameRunner):
+                def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                    executed.append((manifest["id"], list(manifest["cli_args"])))
+                    return game_queue.RunResult(ok=True, exit_code=0, summary="自定义脚本完成", tail_logs=[])
+
+            mgr = game_queue.GameQueueManager(
+                catalog_dir=cat_dir,
+                state_file=state_file,
+                reports_dir=reports_dir,
+                runner=FakeRunner(),
+            )
+            items = mgr.manager_items()
+            assert any(it["id"] == gid and it["mode"] == "custom" and it["installed"] for it in items)
+
+            ok_run, _ = mgr.start(["蔚蓝档案（BAAS）"], sync=True)
+            assert ok_run
+            assert executed == [(gid, ["--daily", "--silent"])]
+
+            ok_rm, msg = game_queue.remove_game(
+                gid, delete_files=True, state_file=state_file, catalog_dir=cat_dir
+            )
+            assert ok_rm
+            assert "未删除本地文件" in msg
+            assert cli.is_file()

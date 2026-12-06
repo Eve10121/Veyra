@@ -42,6 +42,7 @@
       extension: '深度扩展',
       link: '本地目录',
       managed: '托管安装',
+      custom: '自定义脚本',
     };
 
     async function renderGames() {
@@ -110,19 +111,38 @@
 
         addDrawer.innerHTML =
           '<div class="game-drawer-head">' +
-            '<strong>添加游戏（在线安装或绑定本地目录）</strong>' +
+            '<strong>添加游戏（在线安装 / 绑定目录 / 自定义脚本）</strong>' +
             '<button type="button" id="gameAddClose">关闭</button>' +
           '</div>' +
           '<div class="game-add-form">' +
-            '<label>选择游戏' +
-              '<select id="gameAddSelect">' + optionsHtml + '</select>' +
-            '</label>' +
             '<label>添加方式' +
               '<select id="gameAddMode">' +
                 '<option value="install">在线自动安装（托管到 data/games/installed）</option>' +
-                '<option value="link">绑定本地已有脚本目录（永不删文件）</option>' +
+                '<option value="link">绑定内置游戏的本地目录（永不删文件）</option>' +
+                '<option value="custom">自定义本地脚本（任意游戏/脚本，填目录与入口）</option>' +
               '</select>' +
             '</label>' +
+            '<label id="gameAddSelectWrap">选择游戏（内置 ' + catalog.length + ' 款）' +
+              '<select id="gameAddSelect">' + optionsHtml + '</select>' +
+            '</label>' +
+            '<div id="gameAddCustomWrap" class="game-add-form" hidden>' +
+              '<label>游戏名称' +
+                '<input type="text" id="gameAddCustomName" placeholder="例如 蔚蓝档案（BAAS）或 尘白禁区（SAA）" />' +
+              '</label>' +
+              '<label>命令行入口文件名（位于下方目录内）' +
+                '<input type="text" id="gameAddCustomCli" placeholder="例如 run.cmd 或 script.exe" />' +
+              '</label>' +
+              '<label>命令行参数（可选）' +
+                '<input type="text" id="gameAddCustomArgs" placeholder="例如 --daily" />' +
+              '</label>' +
+              '<label>图形界面程序名（可选，留空不显示启动 GUI）' +
+                '<input type="text" id="gameAddCustomGui" placeholder="例如 launcher.exe" />' +
+              '</label>' +
+              '<label class="game-switch">' +
+                '<input type="checkbox" id="gameAddCustomAdmin" />' +
+                '启动 GUI 时需要管理员权限' +
+              '</label>' +
+            '</div>' +
             '<label id="gameAddPathWrap" hidden>本地脚本目录路径' +
               '<input type="text" id="gameAddPath" placeholder="例如 D:\\Games\\ok-ww" />' +
             '</label>' +
@@ -145,6 +165,13 @@
           '</div>';
 
         const sel = document.getElementById('gameAddSelect');
+        const selWrap = document.getElementById('gameAddSelectWrap');
+        const customWrap = document.getElementById('gameAddCustomWrap');
+        const customName = document.getElementById('gameAddCustomName');
+        const customCli = document.getElementById('gameAddCustomCli');
+        const customArgs = document.getElementById('gameAddCustomArgs');
+        const customGui = document.getElementById('gameAddCustomGui');
+        const customAdmin = document.getElementById('gameAddCustomAdmin');
         const modeSel = document.getElementById('gameAddMode');
         const pathWrap = document.getElementById('gameAddPathWrap');
         const pathInput = document.getElementById('gameAddPath');
@@ -157,14 +184,23 @@
         const mcHint = document.getElementById('gameMcHint');
 
         function updateModeUi() {
-          const isLink = modeSel.value === 'link';
-          pathWrap.hidden = !isLink;
-          submitBtn.textContent = isLink ? '确认绑定' : '开始在线安装';
+          const mode = modeSel.value;
+          const isCustom = mode === 'custom';
+          const needPath = mode === 'link' || isCustom;
+          selWrap.hidden = isCustom;
+          customWrap.hidden = !isCustom;
+          pathWrap.hidden = !needPath;
+          submitBtn.textContent = mode === 'install'
+            ? '开始在线安装'
+            : (isCustom ? '添加自定义脚本' : '确认绑定');
+          updateHint();
         }
-        modeSel.onchange = updateModeUi;
-        updateModeUi();
 
         function updateHint() {
+          if (modeSel.value === 'custom') {
+            hint.textContent = '自定义脚本移除时只删配置记录，绝不删除本地磁盘文件。';
+            return;
+          }
           const cur = catalog.find((c) => c.id === sel.value);
           if (!cur) return;
           const parts = [];
@@ -173,8 +209,9 @@
           if (cur.homepage) parts.push('主页：' + cur.homepage);
           hint.textContent = parts.join(' · ');
         }
+        modeSel.onchange = updateModeUi;
         sel.onchange = updateHint;
-        updateHint();
+        updateModeUi();
 
         mcSave.onclick = async () => {
           mcSave.disabled = true;
@@ -197,13 +234,25 @@
         submitBtn.onclick = async () => {
           submitBtn.disabled = true;
           const mode = modeSel.value;
+          const body = mode === 'custom'
+            ? {
+                mode: 'custom',
+                name: customName.value.trim(),
+                path: pathInput.value.trim(),
+                cli_exe: customCli.value.trim(),
+                cli_args: customArgs.value.trim(),
+                gui_exe: customGui.value.trim(),
+                requires_admin: customAdmin.checked,
+                in_queue: queueChk.checked,
+              }
+            : {
+                id: sel.value,
+                mode: mode,
+                path: mode === 'link' ? pathInput.value.trim() : '',
+                in_queue: queueChk.checked,
+              };
           try {
-            const res = await gamesRequest('/api/games/add', {
-              id: sel.value,
-              mode: mode,
-              path: mode === 'link' ? pathInput.value.trim() : '',
-              in_queue: queueChk.checked,
-            });
+            const res = await gamesRequest('/api/games/add', body);
             if (!res || !res.ok) {
               hint.textContent = '操作失败：' + (res && (res.error || res.message) ? (res.error || res.message) : '请检查参数');
               submitBtn.disabled = false;

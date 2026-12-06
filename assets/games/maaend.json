@@ -1,0 +1,29 @@
+{
+  "id": "maaend",
+  "name": "明日方舟：终末地（MaaEnd）",
+  "aliases": ["终末地", "明日方舟终末地", "maaend", "endfield"],
+  "icon": "",
+  "homepage": "https://github.com/MaaEnd/MaaEnd",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "MaaEnd/MaaEnd",
+      "asset_pattern": "MaaEnd-win-x86_64-*.zip",
+      "strip_top_dir": false
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "MaaEnd",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "MFAAvalonia.exe",
+  "cli_exe": "MaaPiCli.exe",
+  "cli_args": ["-d"],
+  "game_processes": ["Endfield.exe"],
+  "requires_admin": false,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

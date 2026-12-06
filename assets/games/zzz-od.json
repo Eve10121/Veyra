@@ -8,7 +8,7 @@
     {
       "type": "github_release",
       "repo": "DoctorReid/ZenlessZoneZero-OneDragon",
-      "asset_pattern": "*OneDragon*.zip|*OneDragon*.7z",
+      "asset_pattern": "*Full-Environment.zip|*OneDragon-Launcher.zip|*OneDragon*.zip",
       "strip_top_dir": true
     },
     {

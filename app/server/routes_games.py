@@ -60,6 +60,22 @@ def add_game(handler) -> None:
     payload = read_json(handler)
     game_id = str(payload.get("id") or payload.get("game_id") or "").strip()
     mode = str(payload.get("mode") or "link").strip().lower()
+    if mode == "custom":
+        ok, message, entry = game_queue.add_custom_game(
+            str(payload.get("name") or ""),
+            path=str(payload.get("path") or ""),
+            cli_exe=str(payload.get("cli_exe") or ""),
+            cli_args=payload.get("cli_args") or "",
+            gui_exe=str(payload.get("gui_exe") or ""),
+            requires_admin=bool(payload.get("requires_admin", False)),
+            in_queue=bool(payload.get("in_queue", True)),
+            game_id=game_id,
+        )
+        if not ok:
+            json_reply(handler, {"ok": False, "error": message}, 400)
+            return
+        json_reply(handler, {"ok": True, "message": message, "entry": entry, "games": games.view()})
+        return
     if mode == "install":
         source_pref = str(payload.get("source") or "auto").strip().lower()
         ok, message = game_installer.start_install(

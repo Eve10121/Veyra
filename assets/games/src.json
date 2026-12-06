@@ -1,0 +1,24 @@
+{
+  "id": "src",
+  "name": "崩坏：星穹铁道（SRC）",
+  "aliases": ["src", "starrailcopilot", "星铁src"],
+  "icon": "",
+  "homepage": "https://github.com/LmeSzinc/StarRailCopilot",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "LmeSzinc/StarRailCopilot",
+      "asset_pattern": "StarRailCopilot_*_fullcn.7z|StarRailCopilot_*_full.7z",
+      "strip_top_dir": true
+    }
+  ],
+  "gui_exe": "StarRailCopilot.exe",
+  "cli_exe": "StarRailCopilot.exe",
+  "cli_args": [],
+  "game_processes": ["StarRail.exe"],
+  "requires_admin": false,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

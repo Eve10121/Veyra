@@ -13,6 +13,8 @@ import asyncio
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -251,6 +253,129 @@ def add_game(
     return True, f"已添加 {manifest['name']}。", entry
 
 
+def _manifest_for_entry(
+    gid: str, entry: dict[str, Any], cat: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    if gid in cat:
+        return cat[gid]
+    if str(entry.get("mode") or "") != "custom":
+        return None
+    name = str(entry.get("name") or gid).strip() or gid
+    raw_args = entry.get("cli_args") or []
+    cli_args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+    return {
+        "id": gid,
+        "name": name,
+        "aliases": [gid, name],
+        "icon": "",
+        "homepage": str(entry.get("homepage") or ""),
+        "sources": [],
+        "gui_exe": str(entry.get("gui_exe") or "").strip(),
+        "cli_exe": str(entry.get("cli_exe") or "").strip(),
+        "cli_args": cli_args,
+        "game_processes": [],
+        "requires_admin": bool(entry.get("requires_admin", False)),
+        "extension_adapter": "",
+        "daily_tool": "",
+        "lock_game": gid,
+        "encoding": str(entry.get("encoding") or "utf-8").strip() or "utf-8",
+        "timeout_min": max(1, int(entry.get("timeout_min") or 45)),
+        "platforms": ["win32"],
+    }
+
+
+def _all_manifests(
+    state: dict[str, Any], cat: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = dict(cat)
+    for gid, entry in (state.get("games") or {}).items():
+        if gid not in merged:
+            mf = _manifest_for_entry(gid, entry, cat)
+            if mf is not None:
+                merged[gid] = mf
+    return list(merged.values())
+
+
+def add_custom_game(
+    name: str,
+    *,
+    path: str,
+    cli_exe: str,
+    cli_args: list[str] | str = "",
+    gui_exe: str = "",
+    requires_admin: bool = False,
+    in_queue: bool = True,
+    game_id: str = "",
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """添加用户自定义的本地游戏脚本，无需修改内置清单。"""
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        return False, "请填写自定义游戏名称。", None
+    raw_path = str(path or "").strip()
+    if not raw_path:
+        return False, "请填写本地脚本目录路径。", None
+    folder = Path(raw_path).expanduser()
+    if not folder.is_dir():
+        return False, f"目录不存在：{folder}", None
+    clean_cli = str(cli_exe or "").strip()
+    if not clean_cli:
+        return False, "请填写命令行入口文件名（如 run.cmd 或 script.exe）。", None
+    if not (folder / clean_cli).is_file():
+        return False, f"目录里找不到可执行文件：{folder / clean_cli}", None
+
+    if isinstance(cli_args, str):
+        parsed_args = shlex.split(cli_args, posix=False) if cli_args.strip() else []
+    elif isinstance(cli_args, list):
+        parsed_args = [str(a) for a in cli_args if str(a).strip()]
+    else:
+        parsed_args = []
+
+    clean_gui = str(gui_exe or "").strip()
+    cat = catalog_map(catalog_dir)
+
+    with _state_lock:
+        state = _sync_extension_entries(_read_raw_state(state_file), cat)
+        games_map = state["games"]
+        raw_id = str(game_id or "").strip()
+        if raw_id:
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", raw_id).strip("-").lower()
+            gid = slug if slug.startswith("custom-") else f"custom-{slug or 'game'}"
+        else:
+            ascii_slug = re.sub(r"[^a-zA-Z0-9]+", "-", clean_name).strip("-").lower()[:24]
+            base_id = f"custom-{ascii_slug}" if ascii_slug else "custom-game"
+            gid = base_id
+            idx = 2
+            while gid in games_map or gid in cat:
+                gid = f"{base_id}-{idx}"
+                idx += 1
+
+        existing = games_map.get(gid)
+        order = (
+            int(existing.get("order", 0))
+            if isinstance(existing, dict)
+            else max((int(v.get("order", 0)) for v in games_map.values()), default=-1) + 1
+        )
+        entry = {
+            "id": gid,
+            "mode": "custom",
+            "name": clean_name,
+            "path": str(folder.resolve()),
+            "cli_exe": clean_cli,
+            "cli_args": parsed_args,
+            "gui_exe": clean_gui,
+            "requires_admin": bool(requires_admin),
+            "version": "",
+            "in_queue": bool(in_queue),
+            "order": order,
+            "last_done_date": str((existing or {}).get("last_done_date") or ""),
+        }
+        games_map[gid] = entry
+        _write_raw_state(state, state_file)
+    return True, f"已添加自定义脚本 {clean_name}。", entry
+
+
 def remove_game(
     game_id: str,
     *,
@@ -368,12 +493,12 @@ def launch_gui(
 ) -> tuple[bool, str]:
     """启动游戏脚本的图形界面（用于首次配置）。"""
     cat = catalog_map(catalog_dir)
-    gid = resolve_game_id(game_id, list(cat.values()))
-    if not gid or gid not in cat:
-        return False, f"未找到游戏：{game_id}"
-    manifest = cat[gid]
     state = load_state(state_file=state_file, catalog_dir=catalog_dir)
+    gid = resolve_game_id(game_id, _all_manifests(state, cat))
     entry = state["games"].get(gid) or {}
+    manifest = _manifest_for_entry(gid, entry, cat)
+    if not gid or manifest is None:
+        return False, f"未找到游戏：{game_id}"
     gui_exe = str(manifest.get("gui_exe") or "").strip()
     if not gui_exe:
         return False, f"{manifest['name']} 未声明图形界面程序。"
@@ -656,7 +781,7 @@ class GameQueueManager:
     def _ordered_entries(self, state: dict[str, Any], cat: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
         rows: list[tuple[int, str, dict[str, Any], dict[str, Any]]] = []
         for gid, entry in (state.get("games") or {}).items():
-            manifest = cat.get(gid)
+            manifest = _manifest_for_entry(gid, entry, cat)
             if not manifest:
                 continue
             rows.append((int(entry.get("order", 999)), gid, entry, manifest))
@@ -689,9 +814,11 @@ class GameQueueManager:
 
             targets: list[str] = []
             already_done: list[str] = []
+            all_mf = _all_manifests(state, cat)
+            mf_by_id = {m["id"]: m for m in all_mf}
             if games:
                 for raw in games:
-                    gid = resolve_game_id(raw, list(cat.values()))
+                    gid = resolve_game_id(raw, all_mf)
                     if not gid or gid not in state["games"]:
                         return False, f"未在管家中添加游戏：{raw}"
                     if gid in targets:
@@ -742,7 +869,7 @@ class GameQueueManager:
         with self._lock:
             self._worker = worker
         worker.start()
-        names = "、".join(cat[g]["name"] for g in targets if g in cat)
+        names = "、".join(mf_by_id[g]["name"] for g in targets if g in mf_by_id)
         return True, f"已开始日常队列（共 {len(targets)} 款：{names}）。"
 
     def run_single(self, game_id: str, *, force: bool = True, proactive: Any = None, sync: bool = False) -> tuple[bool, str]:
@@ -790,11 +917,11 @@ class GameQueueManager:
             for idx, gid in enumerate(targets):
                 if self._stop_event.is_set():
                     break
-                manifest = cat.get(gid)
-                if not manifest:
-                    continue
                 state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
                 entry = state["games"].get(gid) or {}
+                manifest = _manifest_for_entry(gid, entry, cat)
+                if not manifest:
+                    continue
                 bdate = business_date(now=self._now(), reset_hour=state["reset_hour"])
 
                 with self._lock:
