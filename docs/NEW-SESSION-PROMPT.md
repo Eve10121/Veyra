@@ -35,7 +35,7 @@
    历史注记：2026-10-22 从 qqbot 内核快照进来时设成只读，是为了保护上游同步；
    上游目录 `D:\qqpet` 里的结构后来已经改成 `qqbot\dispatcher.py`，那份同步关系
    早已名存实亡，本次一并取消。
-2. **`app\tests` 现有 911 个测试是验收线**，改完必须 `911/911`、`exit 0`（推荐直接跑统一门禁 `tools\check.py`，含 AST、JS 语法与 C# 编译校验）：
+2. **`app\tests` 现有 916 个测试是验收线**，改完必须 `916/916`、`exit 0`（推荐直接跑统一门禁 `tools\check.py`，含 AST、JS 语法与 C# 编译校验）：
 
    ```powershell
    & 'D:\Veyra\.python\python.exe' 'D:\Veyra\tools\check.py'

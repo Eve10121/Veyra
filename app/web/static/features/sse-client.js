@@ -22,6 +22,7 @@
       refreshTurnActions,
       appendStreamDelta,
       pushTurnProgress,
+      pushTurnStep,
       speak,
       touchLike,
       toBottom,
@@ -119,14 +120,22 @@
         return;
       }
       if (ev.type === 'step') {
-        // 边做边说：她在这一步的判断（"此时在B站首页，我去点搜索框"）
+        // 任务过程：思考 / 工具调用 / 命令 / 文件…（新事件带 step 对象，老事件只有 text）
         clearStreamRow();
-        pushTurnProgress(ev.text || '');
+        pushTurnStep(ev.step || ev.text || '');
+        showTyping(true);
         return;
       }
       if (ev.type === 'tool') {
         clearStreamRow();
-        pushTurnProgress(ev.name ? `在调用 ${ev.name}` : '在忙');
+        pushTurnStep({
+          kind: 'tool',
+          label: '工具调用',
+          name: ev.name || '',
+          detail: ev.name || '',
+          status: 'running',
+        });
+        showTyping(true);
         return;
       }
       if (ev.type === 'image') {

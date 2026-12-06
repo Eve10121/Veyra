@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import queue
 import secrets
@@ -52,6 +53,82 @@ from services.session_service import (
 )
 
 logger = logging.getLogger("chat_web")
+
+# —— 任务过程步骤（给页面画「思考 / 命令 / 工具 / 文件…」用）——
+
+STEP_LABELS = {
+    "think": "思考",
+    "shell": "运行命令",
+    "file": "文件操作",
+    "web": "网页",
+    "desktop": "桌面操作",
+    "game": "游戏任务",
+    "memory": "记忆",
+    "tool": "工具调用",
+}
+
+_STEP_SHELL = {"powershell", "process"}
+_STEP_FILE = {"filesystem"}
+_STEP_WEB = {"web_search", "fetch_page", "scrape"}
+_STEP_MEMORY = {
+    "remember", "search_notes", "list_todos", "add_reminder", "add_alarm",
+    "get_weather", "get_time",
+}
+_STEP_DESKTOP = {
+    "snapshot", "screenshot", "click", "type", "scroll", "move", "shortcut",
+    "app", "wait", "waitfor", "clipboard", "displayinventory", "controlstatus",
+    "multiselect", "multiedit", "registry", "notification",
+}
+
+
+def step_kind(name: str) -> str:
+    """把工具名归成页面能画图标的几类。"""
+    low = str(name or "").strip().lower()
+    if low.startswith(("m7a_", "maa_")):
+        return "game"
+    if low in _STEP_SHELL:
+        return "shell"
+    if low in _STEP_FILE:
+        return "file"
+    if low in _STEP_WEB:
+        return "web"
+    if low in _STEP_MEMORY:
+        return "memory"
+    if low in _STEP_DESKTOP:
+        return "desktop"
+    return "tool"
+
+
+def step_args(call: dict) -> tuple[str, str]:
+    """把工具参数压成一行（列表用）+ 展开版（详情用）；密钥只留 ***。"""
+    function = call.get("function") if isinstance(call, dict) else {}
+    raw = (function or {}).get("arguments") or "{}"
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return "", str(raw)[:300]
+    if not isinstance(data, dict):
+        return str(data)[:160], str(data)[:600]
+    brief: list[str] = []
+    full: list[str] = []
+    for key, value in data.items():
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        text = str(text)
+        if any(word in str(key).lower() for word in ("key", "token", "secret", "password", "cookie", "auth")):
+            text = "***"
+        brief.append(f"{key}={text}")
+        full.append(f"{key}: {text}")
+    line = ", ".join(brief)
+    return line[:180], ("\n".join(full))[:800]
+
+
+def step_failed(note: object) -> bool:
+    text = str(note or "").strip()
+    return text.startswith(("出错", "失败", "错误", "拒绝", "找不到", "Unknown tool", "Error"))
+
+
+def step_summary(note: object) -> str:
+    return " ".join(str(note or "").split())[:200]
 
 
 class WebChannel:
@@ -349,6 +426,8 @@ class Bridge:
         mode_token = None
         narration_token = None
         stream_token = None
+        tools = None
+        original_run = None
         with self._turn_lock:
             self._current_task = asyncio.current_task()
             self._stream_buf = stream_buf
@@ -423,15 +502,90 @@ class Bridge:
             )
             self.emit({"type": "status", "state": "thinking"})
             self.note_pet_status("think")
-            # —— 边做边说（Phase 4.5）——
-            steps: list[str] = []
+            # —— 任务过程：边做边说的判断 + 每一步工具调用 ——
+            step_records: list[dict] = []
+            step_seq = 0
+            tools = None
+            original_run = None
+
+            def _emit_step(record: dict) -> None:
+                try:
+                    self.emit(
+                        {
+                            "type": "step",
+                            "step": dict(record),
+                            "text": record.get("text") or "",
+                        }
+                    )
+                except Exception:  # noqa: BLE001 - 过程推送失败不能影响任务
+                    logger.debug("过程推送失败", exc_info=True)
+
+            def _new_step(kind: str, *, name: str = "", detail: str = "",
+                          detail_full: str = "", status: str = "running",
+                          text: str = "") -> dict:
+                nonlocal step_seq
+                step_seq += 1
+                record = {
+                    "id": step_seq,
+                    "kind": kind,
+                    "label": STEP_LABELS.get(kind, "工具调用"),
+                    "name": str(name or "")[:80],
+                    "detail": str(detail or "")[:180],
+                    "detail_full": str(detail_full or detail or "")[:800],
+                    "status": status,
+                    "at": round(time.time(), 3),
+                }
+                if text:
+                    record["text"] = str(text)[:300]
+                step_records.append(record)
+                _emit_step(record)
+                return record
+
+            def _finish_step(record: dict, status: str, summary: str = "") -> None:
+                record["status"] = status
+                record["summary"] = str(summary or "")[:300]
+                record["elapsed"] = round(time.time() - float(record.get("at") or time.time()), 2)
+                _emit_step(record)
 
             def _step(line: str) -> None:
-                if not line or line in steps or len(steps) >= narration.MAX_STEPS:
+                text = str(line or "").strip()
+                if not text:
                     return
-                steps.append(line)
-                logger.info("过程：%s", line)
-                self.emit({"type": "step", "text": line})
+                if any(item.get("kind") == "think" and item.get("detail") == text
+                       for item in step_records):
+                    return
+                _new_step("think", detail=text, status="done", text=text)
+                logger.info("过程：%s", text)
+
+            tools = self.agent.tools
+            original_run = getattr(tools, "run", None)
+
+            if callable(original_run):
+                async def _narrated_run(call, stim, conversation=None):
+                    function = call.get("function") if isinstance(call, dict) else {}
+                    name = str((function or {}).get("name") or "工具")
+                    brief, full = step_args(call if isinstance(call, dict) else {})
+                    record = _new_step(
+                        step_kind(name), name=name,
+                        detail=brief or name, detail_full=full or brief,
+                    )
+                    try:
+                        result = await original_run(call, stim, conversation)
+                    except Exception as exc:  # noqa: BLE001 - 记一笔再原样抛给内核
+                        _finish_step(record, "error", f"{type(exc).__name__}: {exc}")
+                        raise
+                    if isinstance(result, tuple) and result:
+                        note = result[0]
+                    elif isinstance(result, str):
+                        note = result
+                    else:
+                        note = ""
+                    _finish_step(
+                        record, "error" if step_failed(note) else "done", step_summary(note)
+                    )
+                    return result
+
+                tools.run = _narrated_run
 
             def _on_delta(piece: str) -> None:
                 if not piece:
@@ -451,6 +605,19 @@ class Bridge:
                     reply = await self.agent.turn(stim, WebChannel(self), conversation)
                 finally:
                     conversation.echo_pending = False
+                if step_records and conversation.turns:
+                    # 把过程挂到这一轮的 assistant 上，刷新/换设备后历史里也能翻到
+                    for item in reversed(conversation.turns):
+                        if item.get("role") == "assistant":
+                            item["steps"] = [dict(step) for step in step_records]
+                            try:
+                                item["elapsed"] = round(float(reply.elapsed), 1)
+                            except (TypeError, ValueError):
+                                item["elapsed"] = 0.0
+                            break
+                    notify = getattr(conversation, "_notify", None)
+                    if callable(notify):
+                        notify()
         except asyncio.CancelledError:
             partial = session_repair.strip_stream_tail("".join(stream_buf))
             if partial:
@@ -470,6 +637,8 @@ class Bridge:
             self.emit({"type": "error", "text": f"出了点问题：{exc}"})
             return
         finally:
+            if tools is not None and callable(original_run):
+                tools.run = original_run
             if stream_token is not None:
                 reset_stream_sink(stream_token)
             if narration_token is not None:
@@ -597,7 +766,7 @@ class Bridge:
             "actions": [[name, summary] for name, summary in reply.actions],
             "elapsed": round(reply.elapsed, 1),
             # 她这一轮每步的判断（页面折叠显示；实时那几行已经推过 step 了）
-            "steps": list(steps),
+            "steps": [dict(step) for step in step_records],
             # 情绪（只来自模型标签）：页面点朗读时带给 /api/tts 选音色
             "emotion": voice_emotion,
         }

@@ -311,6 +311,15 @@ class Conversation:
                     ]
                     if refs:
                         turn["images"] = refs
+                steps = item.get("steps")
+                if isinstance(steps, list):
+                    clean = [step for step in steps if isinstance(step, dict)]
+                    if clean:
+                        turn["steps"] = clean[:80]
+                        try:
+                            turn["elapsed"] = float(item.get("elapsed") or 0)
+                        except (TypeError, ValueError):
+                            turn["elapsed"] = 0.0
                 conv.turns.append(turn)
         for item in data.get("actions") or []:
             if isinstance(item, dict) and item.get("tool"):

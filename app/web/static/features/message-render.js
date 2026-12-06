@@ -69,7 +69,72 @@
       return note;
     }
 
-    function syncTurnStepsBlock(box, stepsList) {
+    const STEP_ICONS = {
+      think: '💭', shell: '⌘', file: '📄', web: '🌐',
+      desktop: '🖱', game: '🎮', memory: '🧠', tool: '🔧',
+    };
+
+    function normalizeStep(step, index) {
+      if (typeof step === 'string') {
+        return { id: `s${index}`, kind: 'think', label: '思考', detail: step, status: 'done' };
+      }
+      return step && typeof step === 'object' ? step : {};
+    }
+
+    function makeStepRow(step, index) {
+      const item = normalizeStep(step, index);
+      const row = document.createElement('div');
+      row.className = 'proc-step' + (item.status ? ` is-${item.status}` : '');
+      const icon = document.createElement('span');
+      icon.className = 'proc-icon';
+      icon.textContent = STEP_ICONS[item.kind] || STEP_ICONS.tool;
+      const body = document.createElement('div');
+      body.className = 'proc-body';
+      const head = document.createElement('div');
+      head.className = 'proc-head';
+      const label = document.createElement('span');
+      label.className = 'proc-label';
+      label.textContent = item.label || '过程';
+      head.appendChild(label);
+      if (item.name && item.name !== item.label) {
+        const name = document.createElement('span');
+        name.className = 'proc-name';
+        name.textContent = item.name;
+        head.appendChild(name);
+      }
+      const meta = document.createElement('span');
+      meta.className = 'proc-meta';
+      if (item.status === 'running') meta.textContent = '进行中…';
+      else if (item.elapsed) meta.textContent = `${item.elapsed}s`;
+      else if (item.status === 'error') meta.textContent = '失败';
+      head.appendChild(meta);
+      body.appendChild(head);
+      if (item.detail) {
+        const detail = document.createElement('div');
+        detail.className = 'proc-detail';
+        detail.textContent = item.detail;
+        body.appendChild(detail);
+      }
+      if (item.summary) {
+        const result = document.createElement('div');
+        result.className = 'proc-result';
+        result.textContent = item.summary;
+        body.appendChild(result);
+      }
+      const moreText = [item.detail_full, item.summary].filter(Boolean).join('\n\n');
+      if (moreText && (item.detail_full || item.summary)) {
+        const more = document.createElement('div');
+        more.className = 'proc-more';
+        more.textContent = moreText;
+        body.appendChild(more);
+        row.classList.add('has-more');
+        row.addEventListener('click', () => row.classList.toggle('open'));
+      }
+      row.append(icon, body);
+      return row;
+    }
+
+    function syncTurnStepsBlock(box, stepsList, elapsed) {
       if (!box || !stepsList || !stepsList.length) return;
       let det = box.querySelector('details.steps');
       if (!det) {
@@ -82,14 +147,9 @@
       const wasOpen = Boolean(det.open);
       det.innerHTML = '';
       const sum = document.createElement('summary');
-      sum.textContent = `过程 · ${stepsList.length} 步`;
+      sum.textContent = `过程 · ${stepsList.length} 步` + (elapsed ? ` · ${elapsed}s` : '');
       det.appendChild(sum);
-      stepsList.forEach((line) => {
-        const step = document.createElement('div');
-        step.className = 'step';
-        step.textContent = line;
-        det.appendChild(step);
-      });
+      stepsList.forEach((step, index) => det.appendChild(makeStepRow(step, index)));
       det.open = wasOpen;
     }
 
@@ -151,8 +211,8 @@
       }
       box.appendChild(bubble);
       if (opts.steps && opts.steps.length) {
-        // 边做边说：她这一轮每步的判断，默认收起来，想看再点开
-        syncTurnStepsBlock(box, opts.steps);
+        // 她这一轮每步的判断/工具调用，默认收起来，想看再点开
+        syncTurnStepsBlock(box, opts.steps, opts.elapsed);
       }
       if (role !== 'user' && text) {
         // 点她的消息才念：点复制按钮、外链或代码块时不触发朗读
@@ -316,12 +376,15 @@
         typingRow.appendChild(bubble);
         log.appendChild(typingRow);
       }
-      const label = doing || (activeTurnLog.length ? activeTurnLog[activeTurnLog.length - 1] : '');
+      const last = activeTurnLog.length ? activeTurnLog[activeTurnLog.length - 1] : '';
+      const label = doing || (last
+        ? (typeof last === 'string' ? last : (last.detail || last.label || ''))
+        : '');
       const bubble = typingRow.querySelector('.bubble');
       if (bubble) {
         if (activeTurnLog.length > 0) {
           let det = bubble.querySelector('details.live-progress');
-          const wasOpen = det ? Boolean(det.open) : false;
+          const wasOpen = det ? Boolean(det.open) : true;
           if (!det) {
             bubble.innerHTML =
               '<details class="live-progress">' +
@@ -343,10 +406,7 @@
           if (stepsEl) {
             stepsEl.innerHTML = '';
             activeTurnLog.forEach((entry, idx) => {
-              const row = document.createElement('div');
-              row.className = 'live-step';
-              row.textContent = `${idx + 1}. ${entry}`;
-              stepsEl.appendChild(row);
+              stepsEl.appendChild(makeStepRow(entry, idx));
             });
           }
         } else {
@@ -361,11 +421,28 @@
       toBottom(true);
     }
 
+    function pushTurnStep(step) {
+      let item = step;
+      if (typeof item === 'string') {
+        item = { kind: 'think', label: '思考', detail: item, status: 'done' };
+      }
+      if (!item || typeof item !== 'object') return;
+      const id = item.id;
+      if (id !== undefined && id !== null) {
+        const idx = activeTurnLog.findIndex((entry) => entry && entry.id === id);
+        if (idx >= 0) activeTurnLog[idx] = { ...activeTurnLog[idx], ...item };
+        else activeTurnLog.push(item);
+      } else if (!activeTurnLog.some(
+        (entry) => entry && entry.detail === item.detail && entry.label === item.label
+      )) {
+        activeTurnLog.push(item);
+      }
+    }
+
     function pushTurnProgress(label) {
       const clean = String(label || '').trim();
-      if (clean && activeTurnLog[activeTurnLog.length - 1] !== clean) {
-        activeTurnLog.push(clean);
-      }
+      if (!clean) return;
+      pushTurnStep(clean);
       showTyping(true, clean);
     }
 
@@ -597,7 +674,13 @@
           // 以前挂在文字气泡里当缩略图，看起来就像"图片不是一条消息"（2026-11-18 用户反馈）。
           // 顺序也照实时来：图是干活过程中发的，文字是最后说的，所以图在前、话在后。
           (item.images || []).forEach((src) => addRow('bot', '', { image: src }));
-          if (text || !(item.images && item.images.length)) addRow('bot', text, { emotion: item.emotion });
+          if (text || !(item.images && item.images.length)) {
+            addRow('bot', text, {
+              emotion: item.emotion,
+              steps: item.steps,
+              elapsed: item.elapsed,
+            });
+          }
         }
         // 一条 turn 可能被拆成好几个气泡：**每一行**都要带 id，右键/多选删除才对得上
         if (item.id !== undefined && item.id !== null) {
@@ -638,6 +721,7 @@
       appendMemorySavedBadge,
       showTyping,
       pushTurnProgress,
+      pushTurnStep,
       clearStreamRow,
       appendStreamDelta,
       anchorScroll,

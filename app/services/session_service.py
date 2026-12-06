@@ -89,6 +89,11 @@ def format_history(conversation) -> list[dict]:
             entry["emotion"] = str(turn["emotion"])
         if turn.get("archived"):
             entry["archived"] = True
+        steps = turn.get("steps")
+        if isinstance(steps, list) and steps:
+            entry["steps"] = steps
+        if turn.get("elapsed"):
+            entry["elapsed"] = turn["elapsed"]
         media = turn.get("images")
         if isinstance(media, list) and media:
             urls = [
