@@ -1,5 +1,5 @@
 {
-    "versionCode": 35,
-    "versionName": "0.1.18",
-    "notes": "安装包内置 Windows-MCP（电脑操纵）：独立的 Python 3.14 运行时 + windows-mcp 0.9.1，开箱即用；主程序仍是 Python 3.12。"
+    "versionCode": 36,
+    "versionName": "0.1.19",
+    "notes": "工作任务过程可视化：实时显示思考、运行命令、桌面操作等每一步；高危工具不再弹允许/拒绝；应用内更新走设置里的代理，并支持暂停、继续、取消下载。"
 }
