@@ -1,5 +1,5 @@
 {
-    "versionCode": 34,
-    "versionName": "0.1.17",
-    "notes": "电脑端启动时自动检查更新：有新版弹窗，可直接「立即更新并重启」，也可以「不再提醒」这一版；更新前自动备份数据。"
+    "versionCode": 35,
+    "versionName": "0.1.18",
+    "notes": "安装包内置 Windows-MCP（电脑操纵）：独立的 Python 3.14 运行时 + windows-mcp 0.9.1，开箱即用；主程序仍是 Python 3.12。"
 }
