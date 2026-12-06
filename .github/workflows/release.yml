@@ -51,13 +51,11 @@ jobs:
           (Get-Content $pth.FullName) -replace '^#import site', 'import site' | Set-Content $pth.FullName -Encoding ascii
           pip install --no-cache-dir --target ".python/Lib/site-packages" "httpx>=0.27" "python-docx>=1.1"
 
-      - name: Vendor Windows-MCP into the bundled Python
+      - name: Vendor Windows-MCP runtime (Python 3.14)
         shell: pwsh
         run: |
-          # 0.8.5 是最后一个支持 Python 3.12 的版本（0.8.6+ 要求 3.14）；
-          # 用 uv 按 .python 解释器解析 wheel，避免 pip 把构建机路径写进 .exe。
-          uv pip install --python .python\python.exe --target .python\Lib\site-packages "windows-mcp==0.8.5"
-          .\.python\python.exe -c "import windows_mcp; print('windows-mcp', windows_mcp.__file__)"
+          powershell -ExecutionPolicy Bypass -File tools/vendor-windows-mcp.ps1
+          .\runtime\windows-mcp\python\python.exe -c "import windows_mcp; print('windows-mcp', windows_mcp.__file__)"
 
       - name: Build WebView2 host
         shell: pwsh

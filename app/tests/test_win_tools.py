@@ -26,17 +26,34 @@ class _Ctx:
         self.config = dict(config or {})
 
 
-def _patch(module, *, bundled: Path, local: Path, module_ok: bool, which: str | None):
-    old = (module.BUNDLED_EXE, module.LOCAL_EXE, module._module_available, module.shutil.which)
+def _patch(module, *, bundled: Path, local: Path, module_ok: bool, which: str | None,
+           bundled_python: Path | None = None, runtime_ok: bool = False):
+    old = (
+        module.BUNDLED_EXE,
+        module.BUNDLED_PYTHON,
+        module.LOCAL_EXE,
+        module._module_available,
+        module._runtime_python_ready,
+        module.shutil.which,
+    )
     module.BUNDLED_EXE = bundled
+    module.BUNDLED_PYTHON = bundled_python or (bundled.with_name("no-python.exe"))
     module.LOCAL_EXE = local
     module._module_available = lambda: module_ok
+    module._runtime_python_ready = lambda: runtime_ok
     module.shutil.which = lambda name: which if str(name) == "windows-mcp" else None
     return old
 
 
 def _restore(module, old):
-    module.BUNDLED_EXE, module.LOCAL_EXE, module._module_available, module.shutil.which = old
+    (
+        module.BUNDLED_EXE,
+        module.BUNDLED_PYTHON,
+        module.LOCAL_EXE,
+        module._module_available,
+        module._runtime_python_ready,
+        module.shutil.which,
+    ) = old
 
 
 def test_resolve_prefers_configured_existing_path():
@@ -67,11 +84,33 @@ def test_resolve_prefers_bundled_exe_over_module_and_which():
             _restore(module, old)
 
 
+def test_resolve_prefers_bundled_python_runtime():
+    module = _load()
+    with temp_dir("wmcp_runtime") as base:
+        py = base / "runtime" / "windows-mcp" / "python" / "python.exe"
+        py.parent.mkdir(parents=True)
+        py.write_text("", encoding="utf-8")
+        old = _patch(
+            module,
+            bundled=base / "no-bundled.exe",
+            local=base / "no-local.exe",
+            module_ok=True,
+            which="C:/which/windows-mcp.exe",
+            bundled_python=py,
+            runtime_ok=True,
+        )
+        try:
+            # 独立 Python 3.14 优先于 .python 里可能残留的 3.12 版本
+            assert module._resolve_command("") == (str(py), ["-m", "windows_mcp"])
+        finally:
+            _restore(module, old)
+
+
 def test_resolve_uses_bundled_python_module():
     module = _load()
     with temp_dir("wmcp_module") as base:
         old = _patch(module, bundled=base / "no-bundled.exe", local=base / "no-local.exe",
-                     module_ok=True, which=None)
+                     module_ok=True, which=None, runtime_ok=False)
         try:
             assert module._resolve_command("") == (sys.executable, ["-m", "windows_mcp"])
         finally:

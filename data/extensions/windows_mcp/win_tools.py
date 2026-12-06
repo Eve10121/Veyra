@@ -21,6 +21,10 @@ except ImportError:  # 单独跑调试时补路径
 
 WORKSPACE = Path(__file__).resolve().parents[3]
 BUNDLED_EXE = WORKSPACE / "runtime" / "windows-mcp" / "windows-mcp.exe"
+BUNDLED_PYTHON = WORKSPACE / "runtime" / "windows-mcp" / "python" / "python.exe"
+BUNDLED_SITE = (
+    WORKSPACE / "runtime" / "windows-mcp" / "python" / "Lib" / "site-packages" / "windows_mcp"
+)
 LOCAL_EXE = Path.home() / ".local" / "bin" / "windows-mcp.exe"
 
 
@@ -35,16 +39,24 @@ def _module_available() -> bool:
         return False
 
 
+def _runtime_python_ready() -> bool:
+    """内置的 Python 3.14 运行时（Windows-MCP 0.9.x 需要）。"""
+    return BUNDLED_PYTHON.is_file() and (BUNDLED_SITE / "__init__.py").is_file()
+
+
 def _resolve_command(configured: str) -> tuple[str, list[str]]:
-    """按 配置 → 内置 exe → 内置 Python 包 → PATH → 用户目录 找启动命令。"""
+    """按 配置 → 内置 exe → 内置 Python 3.14 → .python 模块 → PATH → 用户目录 找启动命令。"""
     text = str(configured or "").strip().strip('"')
     if text and (Path(text).is_file() or shutil.which(text)):
         return text, []
     if BUNDLED_EXE.is_file():
         return str(BUNDLED_EXE), []
+    if _runtime_python_ready():
+        # 安装包里带的是独立的 Python 3.14 + windows-mcp 0.9.x：
+        # 用它的 python.exe -m 启动，完全不碰主程序用的 .python（3.12）。
+        return str(BUNDLED_PYTHON), ["-m", "windows_mcp"]
     if _module_available():
-        # 安装包里把 windows-mcp 装进了 .python/Lib/site-packages：
-        # 用当前解释器 -m 启动，避免 pip 生成的 .exe 写死构建机路径。
+        # 兼容旧包/开发机：windows-mcp 装在当前 .python 里
         return sys.executable, ["-m", "windows_mcp"]
     found = shutil.which("windows-mcp")
     if found:

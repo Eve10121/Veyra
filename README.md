@@ -74,8 +74,9 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 >
 > Windows 的分发包已自带 WebView2 宿主（桌宠小窗、原生窗口开箱即用）；想加载 Live2D 模型的话，把 `Live2DCubismCore.dll` 放进 `runtime\webview\` 即可 —— 包内不附带，避免 Live2D 的单独许可。
 >
-> Windows 包还内置了 **Windows-MCP**（「电脑操纵」扩展依赖它），版本固定为 `0.8.5`——最后一个支持 Python 3.12 的版本，
-> 新用户装完即可用，不用自己 `uv tool install`。源码运行/本地打包前可执行 `tools\vendor-windows-mcp.ps1` 把它装进 `.python`。
+> Windows 包还内置了 **Windows-MCP**（「电脑操纵」扩展依赖它）：独立的一份 Python 3.14 运行时 +
+> `windows-mcp 0.9.1`，放在 `runtime\windows-mcp\python\`，不碰主程序用的 `.python`（3.12），
+> 新用户装完即可用，不用自己 `uv tool install`。源码运行/本地打包前执行 `tools\vendor-windows-mcp.ps1` 生成这份运行时。
 
 ### 手机 App（Android APK）
 
