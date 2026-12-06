@@ -5,7 +5,18 @@
   "homepage": "https://m7a.top/",
   "detect": {
     "config_key": "m7a_dir",
-    "check": "m7a.exe"
+    "check": "m7a.exe",
+    "paths": [
+      "%ProgramFiles%\\March7thAssistant",
+      "%ProgramFiles(x86)%\\March7thAssistant",
+      "%LOCALAPPDATA%\\March7thAssistant"
+    ],
+    "folders": [
+      "March7thAssistant*",
+      "March7th Assistant*",
+      "*/March7thAssistant*",
+      "*/March7th Assistant*"
+    ]
   },
   "version": "1",
   "description": "接三月七小助手（M7A）：星铁日常、清体力、周常，走它的 m7a.exe",

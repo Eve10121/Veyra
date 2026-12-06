@@ -25,11 +25,12 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from paths import CONFIG_DIR, DATA_DIR
+from paths import CONFIG_DIR, DATA_DIR, WORKSPACE
 
 logger = logging.getLogger("extensions")
 
@@ -142,6 +143,17 @@ class ExtensionRuntime:
         return ExtContext(self, bridge)
 
 
+def _detect_hints(raw: dict) -> dict:
+    """`paths` / `folders`：配置为空时自动找安装目录。"""
+    def _list(key: str) -> list[str]:
+        value = raw.get(key)
+        if not isinstance(value, list):
+            return []
+        return [str(item).strip() for item in value if str(item).strip()]
+
+    return {"paths": _list("paths"), "folders": _list("folders")}
+
+
 def _parse_install(raw: Any, name: str) -> dict:
     """manifest 的 `install` 段：从哪下、解到哪、装完怎么认。"""
     if not isinstance(raw, dict):
@@ -149,7 +161,7 @@ def _parse_install(raw: Any, name: str) -> dict:
     repo = str(raw.get("repo") or "").strip()
     if not repo:
         return {}
-    return {
+    spec = {
         "label": str(raw.get("label") or "下载安装"),
         "repo": repo,
         "asset": str(raw.get("asset") or "*.zip"),
@@ -158,6 +170,8 @@ def _parse_install(raw: Any, name: str) -> dict:
         "config_key": str(raw.get("config_key") or ""),
         "hint": str(raw.get("hint") or ""),
     }
+    spec.update(_detect_hints(raw))
+    return spec
 
 
 def _parse_detect(raw: Any) -> dict:
@@ -168,13 +182,95 @@ def _parse_detect(raw: Any) -> dict:
     check = str(raw.get("check") or "").strip()
     if not key or not check:
         return {}
-    return {"config_key": key, "check": check}
+    spec = {"config_key": key, "check": check}
+    spec.update(_detect_hints(raw))
+    return spec
+
+
+# 探测安装目录要走盘符，别每次刷新面板都扫一遍
+_detect_cache: dict[tuple[str, str], tuple[float, str]] = {}
+_DETECT_TTL = 30.0
+
+
+def _fixed_drives() -> list[Path]:
+    drives: list[Path] = []
+    for letter in "CDEFGHIJ":
+        drive = Path(f"{letter}:/")
+        try:
+            if drive.is_dir():
+                drives.append(drive)
+        except OSError:
+            continue
+    return drives
+
+
+def _detect_folder(name: str, spec: dict, check: str) -> str:
+    """按 install/detect 里声明的 paths / folders 找一份装了 check 的目录。"""
+    if not check:
+        return ""
+    cache_key = (str(name or ""), check)
+    now = time.time()
+    hit = _detect_cache.get(cache_key)
+    if hit and now - hit[0] < _DETECT_TTL:
+        cached = hit[1]
+        if not cached or (Path(cached) / check).is_file():
+            return cached
+
+    candidates: list[Path] = []
+    target = str(spec.get("target") or "").strip()
+    if target:
+        candidates.append(WORKSPACE / target)
+    for raw in spec.get("paths") or []:
+        expanded = os.path.expandvars(os.path.expanduser(str(raw)))
+        if "%" not in expanded:
+            candidates.append(Path(expanded))
+    for folder in candidates:
+        try:
+            if (folder / check).is_file():
+                _detect_cache[cache_key] = (now, str(folder))
+                return str(folder)
+        except OSError:
+            continue
+
+    patterns = spec.get("folders") or []
+    if patterns:
+        for drive in _fixed_drives():
+            for pattern in patterns:
+                try:
+                    matches = drive.glob(str(pattern))
+                except (OSError, ValueError):
+                    continue
+                for match in matches:
+                    try:
+                        if (match / check).is_file():
+                            _detect_cache[cache_key] = (now, str(match))
+                            return str(match)
+                    except OSError:
+                        continue
+    _detect_cache[cache_key] = (now, "")
+    return ""
+
+
+def _autofill_detected(ext: "Extension", folder: Path) -> None:
+    """配置为空时，把自动找到的安装目录填进内存配置（工具和面板都用它）。"""
+    spec = getattr(ext, "install", None) or getattr(ext, "detect", None) or {}
+    check = str(spec.get("check") or "")
+    key = str(spec.get("config_key") or "")
+    if not key or not check:
+        return
+    current = ext.config.get(key)
+    if current:
+        return
+    found = _detect_folder(ext.name, spec, check)
+    if found:
+        ext.config[key] = found
 
 
 def _install_ok(ext: "Extension") -> bool:
     """装没装：配置里那个目录下有没有 `check` 指的那个文件。
 
-    `install` 段有 repo 时走它；没有一键下载的扩展（如 m7a）用 `detect` 段。
+    配置为空时按 manifest 的 paths / folders 自动找（比如 E:\\MAA、
+    D:\\gamescript\\March7thAssistant_full 这种默认没填的情况）。
     """
     spec = getattr(ext, "install", None) or getattr(ext, "detect", None) or {}
     check = str(spec.get("check") or "")
@@ -182,6 +278,10 @@ def _install_ok(ext: "Extension") -> bool:
         return False
     key = str(spec.get("config_key") or "")
     folder = ext.config.get(key) if key else ""
+    if not folder and key:
+        folder = _detect_folder(ext.name, spec, check)
+        if folder:
+            ext.config[key] = folder
     if not folder:
         return False
     try:
@@ -477,6 +577,7 @@ def discover() -> list[Extension]:
             key: stored.get(key, spec.get("default"))
             for key, spec in ext.config_spec.items()
         }
+        _autofill_detected(ext, folder)
         tools = data.get("tools") or []
         if isinstance(tools, list):
             for item in tools:
