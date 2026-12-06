@@ -45,6 +45,21 @@ def export_card(handler) -> None:
     except ValueError as exc:
         json_reply(handler, {"ok": False, "error": str(exc)}, 400)
         return
+    if payload.get("pick_folder"):
+        chosen = persona_card.pick_export_folder("选择人设卡片导出文件夹")
+        if not chosen:
+            json_reply(handler, {"ok": True, "cancelled": True})
+            return
+        try:
+            saved = persona_card.save_card_to_dir(card, chosen, filename)
+        except (OSError, ValueError) as exc:
+            json_reply(handler, {"ok": False, "error": f"写入失败：{exc}"}, 400)
+            return
+        json_reply(
+            handler,
+            {"ok": True, "saved_path": str(saved), "filename": saved.name, "warnings": warnings},
+        )
+        return
     json_reply(handler, {"ok": True, "card": card, "warnings": warnings, "filename": filename})
 
 

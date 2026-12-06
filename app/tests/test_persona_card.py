@@ -189,3 +189,29 @@ def test_routes_persona_card_export_preview_import():
         assert h_imp.status == 200
         d_imp = json.loads(h_imp.wfile.getvalue().decode("utf-8"))
         assert d_imp["ok"] is True and d_imp["mode"] == "new"
+
+
+def test_export_pick_folder_writes_to_chosen_directory():
+    with _isolated_card_env() as (root, _snaps):
+        out_dir = root / "exports"
+        out_dir.mkdir()
+        persona.save_session("web:main", "【角色名字】导出路径测试\n正文。")
+        old_pick = persona_card.pick_export_folder
+        try:
+            persona_card.pick_export_folder = lambda title="": str(out_dir)
+            h_ok = _Handler("/api/persona/card/export", {"session_key": "web:main", "include_avatar": False, "pick_folder": True})
+            routes_persona.export_card(h_ok)
+            assert h_ok.status == 200
+            d_ok = json.loads(h_ok.wfile.getvalue().decode("utf-8"))
+            assert d_ok["ok"] is True and d_ok["saved_path"]
+            saved = Path(d_ok["saved_path"])
+            assert saved.is_file() and saved.parent == out_dir.resolve()
+
+            # 用户取消选择文件夹
+            persona_card.pick_export_folder = lambda title="": ""
+            h_cancel = _Handler("/api/persona/card/export", {"session_key": "web:main", "include_avatar": False, "pick_folder": True})
+            routes_persona.export_card(h_cancel)
+            assert h_cancel.status == 200
+            assert json.loads(h_cancel.wfile.getvalue().decode("utf-8"))["cancelled"] is True
+        finally:
+            persona_card.pick_export_folder = old_pick

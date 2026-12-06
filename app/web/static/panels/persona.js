@@ -141,7 +141,23 @@
 
       if (pCardExport) {
         pCardExport.onclick = async () => {
-          pStatus('正在生成分享卡片…');
+          let dirHandle = null;
+          let useHostPicker = false;
+          if (typeof window.showDirectoryPicker === 'function') {
+            try {
+              dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+            } catch (err) {
+              if (err && err.name === 'AbortError') {
+                pStatus('已取消导出');
+                return;
+              }
+              // WebView2 等环境不支持 showDirectoryPicker 时，改用宿主原生文件夹选择框
+              useHostPicker = true;
+            }
+          } else {
+            useHostPicker = true;
+          }
+          pStatus(useHostPicker ? '请在弹出的文件夹窗口中选择导出路径…' : '正在导出人设卡片…');
           try {
             const resp = await fetch('/api/persona/card/export', {
               method: 'POST',
@@ -150,6 +166,7 @@
                 session_key: pSess ? pSess.value : '',
                 include_avatar: true,
                 include_appearance: true,
+                pick_folder: useHostPicker,
               }),
             });
             const data = await resp.json().catch(() => ({}));
@@ -157,16 +174,34 @@
               pStatus(data.error || '导出失败', 'bad');
               return;
             }
-            const blob = new Blob([JSON.stringify(data.card, null, 2) + '\n'], { type: 'application/json' });
+            if (data.cancelled) {
+              pStatus('已取消导出');
+              return;
+            }
+            const warn = (data.warnings || []).length ? `（${data.warnings.join('；')}）` : '';
+            if (data.saved_path) {
+              pStatus(`已导出到：${data.saved_path}${warn}`, 'good');
+              return;
+            }
+            const filename = data.filename || 'veyra-card.json';
+            const content = JSON.stringify(data.card, null, 2) + '\n';
+            if (dirHandle) {
+              const fh = await dirHandle.getFileHandle(filename, { create: true });
+              const writable = await fh.createWritable();
+              await writable.write(content);
+              await writable.close();
+              pStatus(`已导出到所选文件夹：${filename}${warn}`, 'good');
+              return;
+            }
+            const blob = new Blob([content], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = data.filename || 'veyra-card.json';
+            a.download = filename;
             document.body.appendChild(a);
             a.click();
             a.remove();
             URL.revokeObjectURL(url);
-            const warn = (data.warnings || []).length ? `（${data.warnings.join('；')}）` : '';
             pStatus(`已导出人设卡片（不含任何聊天记录或密钥）${warn}`, 'good');
           } catch (err) {
             pStatus('导出失败：' + err, 'bad');

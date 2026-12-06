@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,6 +57,46 @@ def _extract_name(persona_text: str, fallback: str = "veyra-persona") -> str:
 def _safe_filename(name: str) -> str:
     cleaned = _SAFE_FILENAME_RE.sub("-", str(name or "").strip()).strip("-")[:40]
     return f"veyra-card-{cleaned or 'persona'}.json"
+
+
+def pick_export_folder(title: str = "选择人设卡片导出文件夹") -> str:
+    """在 Windows 上弹出原生文件夹选择框，返回用户选择的目录路径（取消返回空串）。"""
+    if os.name != "nt":
+        return ""
+    safe_title = str(title or "").replace("'", "''")
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        f"$d.Description = '{safe_title}'; "
+        "$d.ShowNewFolderButton = $true; "
+        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        return str(proc.stdout or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def save_card_to_dir(card: dict[str, Any], directory: str | Path, filename: str) -> Path:
+    """将人设卡片原子写入用户选定的目录。"""
+    target_dir = Path(directory).resolve()
+    if not target_dir.is_dir():
+        raise ValueError(f"目标文件夹不存在：{target_dir}")
+    safe_name = Path(str(filename or "veyra-card.json")).name
+    if not safe_name.lower().endswith(".json"):
+        safe_name += ".json"
+    dest = target_dir / safe_name
+    tmp = dest.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, dest)
+    return dest
 
 
 def _save_session_avatar(session_key: str, data: bytes) -> Path:
@@ -314,4 +355,6 @@ __all__ = [
     "export_card",
     "import_card",
     "parse_card",
+    "pick_export_folder",
+    "save_card_to_dir",
 ]
