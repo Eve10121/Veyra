@@ -127,7 +127,7 @@
       if (systemOpt) {
         systemOpt.textContent = cfg.detected_system_proxy
           ? `跟随系统代理（${cfg.detected_system_proxy}）`
-          : '跟随系统代理（未检测到）';
+          : '跟随系统代理（未检测到，将直连）';
       }
       proxyModeEl.value = cfg.proxy_mode || 'system';
       proxyUrlEl.value = cfg.proxy_url || '';

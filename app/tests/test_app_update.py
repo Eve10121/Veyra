@@ -156,11 +156,19 @@ def test_proxy_config_is_used_for_update_downloads():
         kwargs = app_update._proxy_kwargs("https://github.com/Eve10121/Veyra")
         assert "proxy" not in kwargs
 
-        # 系统代理没探测到、但手填了代理地址：更新仍应尝试手填的那个
+        # 跟随系统代理、但系统没探测到：必须直连，不能拿手填地址兜底
         app_update.net_proxy.httpx_kwargs = lambda *a, **k: {"trust_env": False}
         app_update.set_proxy("system", "http://127.0.0.1:7897")
         kwargs = app_update._proxy_kwargs("https://github.com/Eve10121/Veyra")
-        assert kwargs["proxy"] == "http://127.0.0.1:7897"
+        assert "proxy" not in kwargs
+
+        # 系统探测到了才用系统代理
+        app_update.net_proxy.httpx_kwargs = lambda *a, **k: {
+            "trust_env": False,
+            "proxy": "http://127.0.0.1:1080",
+        }
+        kwargs = app_update._proxy_kwargs("https://github.com/Eve10121/Veyra")
+        assert kwargs["proxy"] == "http://127.0.0.1:1080"
     finally:
         app_update.net_proxy.httpx_kwargs = old_kwargs
         app_update._proxy_cfg.update(old)

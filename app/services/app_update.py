@@ -63,22 +63,17 @@ def set_proxy(mode: str = "system", url: str = "") -> None:
 
 
 def _proxy_kwargs(target_url: str) -> dict:
-    kwargs = net_proxy.httpx_kwargs(
+    """更新也按设置页的代理模式走：
+
+    - system：探测到系统代理才用，没有就直连；
+    - custom：只走手填代理，失败也不偷偷直连；
+    - direct：永远直连。
+    """
+    return net_proxy.httpx_kwargs(
         target_url,
         mode=_proxy_cfg["mode"],
         proxy_url=_proxy_cfg["url"],
     )
-    # 兜底：很多人的「代理地址」填了 127.0.0.1:7897，但下拉仍停在「跟随系统代理」，
-    # 而系统代理又没被探测到。更新是 GitHub 大文件下载，宁可用手填的地址试一下。
-    if (
-        "proxy" not in kwargs
-        and _proxy_cfg["mode"] == "system"
-        and _proxy_cfg["url"]
-    ):
-        clean, err = net_proxy.validate_proxy_url(_proxy_cfg["url"])
-        if clean and not err:
-            kwargs["proxy"] = clean
-    return kwargs
 
 _INSTALLER_UPDATE_SCRIPT = """
 $ErrorActionPreference = 'Continue'
