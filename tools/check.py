@@ -26,6 +26,7 @@ JS_SCAN_DIR = APP_DIR / "web" / "static"
 JS_TESTS = (
     APP_DIR / "tests" / "ui_utils.test.js",
     APP_DIR / "tests" / "panels_dom.test.js",
+    APP_DIR / "tests" / "mobile_back.test.js",
 )
 NODE_FALLBACKS = (
     Path(r"C:\Program Files\nodejs\node.exe"),

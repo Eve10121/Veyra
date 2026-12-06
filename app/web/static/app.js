@@ -110,6 +110,11 @@ if ('serviceWorker' in navigator) {
       openBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
     const close = () => setOpen(false);
+    // 给返回键逻辑用：手机端抽屉开着时，返回键先关抽屉
+    window.__veyraRail = {
+      isOpen: () => sheet.classList.contains('rail-open'),
+      close,
+    };
 
     openBtn.onclick = () => setOpen(!sheet.classList.contains('rail-open'));
     scrim.onclick = close;
@@ -781,11 +786,13 @@ if ('serviceWorker' in navigator) {
   // 浏览器还会在重新显示时恢复旧偏移 —— 所以先记标记，等回到聊天界面再贴底。
   // 2026-12-04 用户反馈：从 188 轮的会话切到 398 轮的会话，停在上一段的位置。
   let chatBottomPending = false;
+  let mobileBack = null;
   function requestChatBottom() {
     chatBottomPending = true;
   }
 
-  function setPanel(name) {
+  function setPanel(name, options = {}) {
+    if (mobileBack) mobileBack.notePanel(name, Boolean(options && options.fromBack));
     stopGamesPoll();
     panelEl.dataset.panel = name;
     document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
@@ -828,6 +835,21 @@ if ('serviceWorker' in navigator) {
   document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
     btn.addEventListener('click', () => setPanel(btn.dataset.panel));
   });
+
+  // —— 手机返回键：先关侧边栏，再回上一个面板，别一退就回连接页 ——
+  if (typeof F.mobileBack === 'function') {
+    mobileBack = F.mobileBack({
+      isRailOpen: () => Boolean(window.__veyraRail && window.__veyraRail.isOpen()),
+      closeRail: () => {
+        if (window.__veyraRail) window.__veyraRail.close();
+      },
+      getPanel: () => panelEl.dataset.panel || 'chat',
+      setPanel: (name) => setPanel(name, { fromBack: true }),
+    });
+    window.veyraHandleBack = () => mobileBack.handle();
+  } else {
+    window.veyraHandleBack = () => false;
+  }
 
 
   // 启动：先套界面偏好；没接模型就直接停在「开始」

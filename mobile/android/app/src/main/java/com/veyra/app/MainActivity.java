@@ -103,22 +103,55 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 连接失败时的兜底：远程地址打不开，WebView 停在自己的错误页，没有历史可退，
-     * 按返回键会直接退出 app——用户就只能杀进程，换不了地址（2026-11-19 实测）。
-     * 这里拦一下：只要当前不是连接页，就载回连接页。
+     * 返回键先交给页面里的导航栈处理：
+     * - 侧边栏开着 → 关侧边栏，留在当前界面；
+     * - 在「开始 / 习惯 / 设置…」→ 退回上一个面板；
+     * - 在对话首页 → moveTaskToBack，不再退到选择连接方式的页面。
+     * 只有页面没有 hook（连接页 / 加载失败）才走原来的兜底。
      */
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
         Bridge bridge = getBridge();
         WebView web = bridge == null ? null : bridge.getWebView();
-        if (web != null) {
-            String local = bridge.getLocalUrl();
-            String cur = web.getUrl();
-            boolean onConnectPage = local != null && cur != null && cur.startsWith(local);
-            if (!web.canGoBack() && !onConnectPage) {
+        if (web == null) {
+            super.onBackPressed();
+            return;
+        }
+        web.evaluateJavascript(
+                "(function(){try{if(!window.veyraHandleBack)return 'none';"
+                        + "return window.veyraHandleBack()?'handled':'root';}"
+                        + "catch(e){return 'none';}})()",
+                value -> {
+                    String result = value == null ? "" : value.replace("\"", "");
+                    if ("handled".equals(result)) {
+                        return;
+                    }
+                    if ("root".equals(result)) {
+                        moveTaskToBack(true);
+                        return;
+                    }
+                    fallbackBack(bridge, web);
+                });
+    }
+
+    /** 页面没有导航 hook 时的旧兜底：连不上就载回连接页，别把用户困在错误页。 */
+    @SuppressWarnings("deprecation")
+    private void fallbackBack(Bridge bridge, WebView web) {
+        String local = bridge == null ? null : bridge.getLocalUrl();
+        String cur = web.getUrl();
+        boolean onConnectPage = local != null && cur != null && cur.startsWith(local);
+        if (!web.canGoBack() && !onConnectPage) {
+            if (local != null) {
                 web.loadUrl(local);
                 return;
             }
+            super.onBackPressed();
+            return;
+        }
+        if (web.canGoBack()) {
+            web.goBack();
+            return;
         }
         super.onBackPressed();
     }
