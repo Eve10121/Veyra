@@ -102,9 +102,9 @@
             '<option value="ask-each-turn">每次看屏 / 动手都问</option>' +
             '<option value="never-ask">不问</option></select></label>' +
         '</div>' +
-        '<label class="check-inline" style="margin-top:12px">' +
+        '<label class="check-inline" style="display:flex;flex-direction:row;align-items:center;gap:10px;margin-top:12px">' +
           '<input type="checkbox" id="hbToolConfirm" /> ' +
-          '执行高危工具前先问我（关程序 / 游戏脚本 / 写文件 / 桌面键鼠等）' +
+          '<span>执行高危工具前先问我（关程序 / 游戏脚本 / 写文件 / 桌面键鼠等）</span>' +
         '</label>' +
         '</div>' +
         '<div class="row hb-save"' + (hbTab === 'remote' ? ' hidden' : '') + '>' +
