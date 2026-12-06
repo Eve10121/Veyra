@@ -1165,6 +1165,24 @@ class Bridge:
         self.loop.call_soon_threadsafe(self._sync_extensions)
         return True, "", self.extensions_view(), 200
 
+    def rebuild_mcp(self) -> tuple[bool, str, dict, int]:
+        """MCP 配置/测试结果变了：重建 Agent，让新工具表生效。"""
+        if self._busy.locked():
+            return False, "正在回复，等这一轮说完再改", {}, 409
+        before = self.agent
+        ok, error = self.agent_service.rebuild()
+        if not ok:
+            return False, f"没生效：{error}", {}, 500
+        self._retire_agent(before)
+        self.loop.call_soon_threadsafe(self._sync_extensions)
+        try:
+            from services import mcp_hub
+
+            view = mcp_hub.public_view()
+        except Exception:  # noqa: BLE001
+            view = {}
+        return True, "", view, 200
+
     # —— 主动开口（扩展事件用）——
     def proactive(self, text: str, source: str = "扩展") -> bool:
         return self._proactive.trigger(text, source=source)

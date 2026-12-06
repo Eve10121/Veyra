@@ -132,6 +132,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         web_router.dispatch(self, "POST")
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not auth.guard(self):
+            return
+        web_router.dispatch(self, "DELETE")
+
 
 # 浏览器候选、启动参数、开窗方式都在 window_host.py 里（T2 换宿主只改那一个文件）。
 

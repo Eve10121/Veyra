@@ -10,6 +10,7 @@ from . import (
     routes_extensions,
     routes_games,
     routes_media,
+    routes_mcp,
     routes_memory,
     routes_onboarding,
     routes_persona,
@@ -34,6 +35,7 @@ routes_memory.register(router)
 routes_onboarding.register(router)
 routes_ui.register(router)
 routes_extensions.register(router)
+routes_mcp.register(router)
 routes_games.register(router)
 routes_versions.register(router)
 routes_backup.register(router)

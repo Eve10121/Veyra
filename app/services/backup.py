@@ -136,7 +136,16 @@ def create(reason: str = "manual", *, min_interval: float = 0.0, force: bool = F
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in files:
             try:
-                zf.writestr(_entry(path), path.read_bytes())
+                data = path.read_bytes()
+                if path.name == "mcp_servers.json" and path.parent.name == "config":
+                    # 备份里不能带明文 token：env / headers 只保留 ${VAR} 引用
+                    try:
+                        from services import mcp_hub
+
+                        data = mcp_hub.redact_config_for_backup(data.decode("utf-8")).encode("utf-8")
+                    except Exception:  # noqa: BLE001
+                        pass
+                zf.writestr(_entry(path), data)
             except OSError:
                 continue  # 单个文件读不动不该让整份备份失败
 

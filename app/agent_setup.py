@@ -21,6 +21,7 @@ from agent_core.engine.memory import Memory
 
 from ext_tools import ExtToolRegistry
 from services import extensions as ext_assets
+from services import mcp_hub
 from services import memory_profile
 from services import narration
 from services import turn_guards as _turn_guards
@@ -98,6 +99,10 @@ def build_agent(settings, *, host=None) -> Agent:
     enable_game_daily_direct()
     gate_pre_actions()
     runtimes = ext_assets.load_runtimes()
+    try:
+        runtimes = [*runtimes, *mcp_hub.active_runtimes()]
+    except Exception:  # noqa: BLE001 - MCP 坏了不能拖垮整个 Agent
+        logger.warning("装配 MCP 工具失败（其余扩展不受影响）", exc_info=True)
     prompt = ext_assets.env_prompt(runtimes)
     settings = replace(
         settings, system_prompt=compose_system_prompt(settings.system_prompt, prompt)

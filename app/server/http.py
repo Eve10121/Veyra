@@ -33,6 +33,9 @@ class Router:
     def post(self, path: str):
         return self._register("POST", path)
 
+    def delete(self, path: str):
+        return self._register("DELETE", path)
+
     def prefix(self, prefix: str):
         """前缀路由（静态资源用）；匹配时取最长前缀。"""
 

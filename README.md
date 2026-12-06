@@ -22,6 +22,7 @@
 | 人格与会话 | 每个会话有独立的人设、会话与记忆，key 形如 `web:<人格名>`，彼此隔离 |
 | 记忆 | 常驻摘要（≤600 字，专名锚定）→ 批次摘要（每 20 条一句，只追加）→ 归档原文检索（SQLite FTS5 + BM25 增量索引 + 按天时间衰减）；外加精简全量注入的长期慢变量档案与可读可编辑的 Markdown 记忆笔记 |
 | 扩展 | 跨平台：提醒、待办、便签、天气、系统信息、`docgen` 写 Word；仅 Windows：MAA 明日方舟、三月七小助手（星铁）、关程序、桌宠、Windows 控制 |
+| MCP | 扩展页「MCP 服务」可粘贴 Claude Desktop / Cursor 风格的 `mcpServers` JSON，接入文件系统、Obsidian、Playwright、GitHub 等外部 MCP；支持 stdio + Streamable HTTP、风险等级、对话模式隔离与子工具禁用（[说明](docs/MCP.md)） |
 | 任务过程 | 干活时实时显示「思考 / 运行命令 / 桌面操作 / 文件 / 网页 / 游戏任务」每一步，带状态、耗时，点开可看参数和结果；刷新后历史里也能回看 |
 | 文档 | **收** Word（.doc/.docx）/ Excel（.xlsx）/ PDF / 纯文本 → 抽正文进对话；**产** `.docx`（`write_doc`：可按模板套排版、填占位符、指定目录） |
 | 搜索 | 三层：DeepSeek 原生服务端搜索（带引用摘要）→ 模型网关 `/tools/search` → Bing RSS / DuckDuckGo 抓取；启动日志会写走的是哪层 |
