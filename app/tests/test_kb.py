@@ -104,10 +104,13 @@ class _Handler:
 
 
 def test_sensitive_dirs_rejected_and_noise_dirs_skipped():
-    for bad in ("/etc", "/etc/ssh", "/usr/bin", "C:\\Windows", "C:\\Windows\\System32", "~/.ssh", "C:\\"):
+    for bad in ("/etc", "/etc/ssh", "/usr/bin", "/var", "/var/log", "C:\\Windows", "C:\\Windows\\System32", "~/.ssh", "C:\\"):
         resolved, err = kb_index.validate_kb_path(bad)
         assert resolved is None, f"敏感目录不应通过校验：{bad}"
         assert err
+    # macOS 临时目录 /var/folders 与 /private/var/folders 不应被误判为敏感系统目录
+    assert kb_index._is_sensitive_path("/var/folders/ab/tmp123/vault") == ""
+    assert kb_index._is_sensitive_path("/private/var/folders/ab/tmp123/vault") == ""
 
     with _isolated_kb_env() as root:
         vault = root / "vault"

@@ -69,7 +69,14 @@ _POSIX_FORBIDDEN = (
     "/usr",
     "/bin",
     "/sbin",
-    "/var",
+    "/var/log",
+    "/var/lib",
+    "/var/run",
+    "/var/spool",
+    "/var/mail",
+    "/var/db",
+    "/private/var/log",
+    "/private/var/db",
     "/proc",
     "/sys",
     "/dev",
@@ -81,6 +88,8 @@ _POSIX_FORBIDDEN = (
     "/library",
     "/private/etc",
 )
+
+_POSIX_FORBIDDEN_EXACT = frozenset({"/var", "/private/var"})
 
 _WIN_FORBIDDEN_ROOTS = (
     "windows",
@@ -139,7 +148,9 @@ def _is_sensitive_path(raw: str, resolved: Path | None = None) -> str:
     if not norm_slash or norm_slash == "/" or re.fullmatch(r"[a-z]:", low):
         return "不允许挂载磁盘或系统根目录"
 
-    # POSIX 敏感目录（跨平台按字面先拦，避免测试环境差异）
+    # POSIX 敏感目录（跨平台按字面先拦，避免测试环境差异；放行 macOS /var/folders 与 /var/tmp）
+    if low in _POSIX_FORBIDDEN_EXACT:
+        return f"不允许挂载系统敏感目录：{text}"
     for prefix in _POSIX_FORBIDDEN:
         if low == prefix or low.startswith(prefix + "/"):
             return f"不允许挂载系统敏感目录：{text}"
@@ -176,6 +187,8 @@ def _is_sensitive_path(raw: str, resolved: Path | None = None) -> str:
         if cand == cand.parent:
             return "不允许挂载磁盘或系统根目录"
         posix_low = cand.as_posix().lower().rstrip("/")
+        if posix_low in _POSIX_FORBIDDEN_EXACT:
+            return f"不允许挂载系统敏感目录：{cand}"
         for prefix in _POSIX_FORBIDDEN:
             if posix_low == prefix or posix_low.startswith(prefix + "/"):
                 return f"不允许挂载系统敏感目录：{cand}"
