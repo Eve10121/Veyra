@@ -92,6 +92,12 @@ DEFAULTS: dict[str, Any] = {
     # 手机地址：留空 = 用自动探测的（Tailscale / 局域网）。填了就按这个显示/复制，
     # 探测出来的地址不对（多网卡、虚拟网卡、域名）时用它兜底。
     "remote_url": "",
+    # 桌宠轻量情境感知（Windows 专属，默认关闭 Opt-in，只读进程名映射分类，绝不截图）：
+    "context_watch_enabled": False,
+    "context_focus_minutes": 90.0,
+    "context_night_hour": "23:30",
+    "context_use_llm": False,
+    "context_apps": "",
 }
 
 # 数值型偏好：取值范围。超界夹住而不是报错——滑块永远在范围内，手改 json 也别炸。
@@ -102,6 +108,7 @@ RANGES: dict[str, tuple[float, float]] = {
     "chat_texture_opacity": (0.0, 80.0),
     "bubble_angle": (0.0, 360.0),
     "chat_bg_angle": (0.0, 360.0),
+    "context_focus_minutes": (45.0, 180.0),
 }
 
 # 配色预设：浅色/深色共用同一组 id，CSS 里各自给背景和主色
@@ -154,7 +161,7 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
         if raw is None or key not in DEFAULTS:
             continue
         if key in {"voice_enabled", "voice_auto_send", "pet_enabled", "remote_access",
-                   "tool_confirm_prompt"}:
+                   "tool_confirm_prompt", "context_watch_enabled", "context_use_llm"}:
             # 别用 bool("false")（那是 True）；字符串按常见写法判断
             if isinstance(raw, str):
                 values[key] = raw.strip().lower() in {"1", "true", "yes", "on"}
@@ -184,6 +191,17 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
             # 自由文本：手机访问地址（可以填局域网 / Tailscale / 域名），最长 500
             text = "".join(ch for ch in str(raw) if ch.isprintable()).strip()
             values[key] = text[:500]
+            continue
+        if key == "context_night_hour":
+            text = str(raw).strip()
+            if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", text):
+                errors.append("context_night_hour 要是 HH:MM 格式（如 23:30）")
+                continue
+            values[key] = text
+            continue
+        if key == "context_apps":
+            text = "".join(ch for ch in str(raw) if ch.isprintable()).strip()
+            values[key] = text[:300]
             continue
         if key == "theme_accent":
             # 只收 #rrggbb；空串表示「用预设」

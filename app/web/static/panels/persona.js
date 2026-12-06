@@ -26,7 +26,35 @@
                 '<label class="ps-sess-wrap"><span>当前对话</span><select id="pSess" title="切换对话（人格跟着对话走）"></select></label>' +
                 '<span class="ps-badge" id="pBadge">读取中…</span>' +
               '</div>' +
-              '<span class="ps-meta" id="pMeta">0 字</span>' +
+              '<div style="display:flex;align-items:center;gap:8px">' +
+                '<button type="button" id="pCardExport" title="导出不含记忆与密钥的分享卡片">导出卡片</button>' +
+                '<button type="button" id="pCardImportBtn" title="导入 *.veyra-card.json 角色卡片">导入卡片</button>' +
+                '<input type="file" id="pCardFile" accept=".json,application/json" hidden />' +
+                '<span class="ps-meta" id="pMeta">0 字</span>' +
+              '</div>' +
+            '</div>' +
+            '<div id="pCardPreview" class="form-card" style="margin:10px 0;padding:12px" hidden>' +
+              '<div class="mm-card-head">' +
+                '<div class="mm-card-title"><h3 id="pCardName">卡片预览</h3><span class="mm-pill" id="pCardAuthor"></span></div>' +
+                '<button type="button" id="pCardClose">取消</button>' +
+              '</div>' +
+              '<div style="display:flex;gap:12px;align-items:flex-start;margin:8px 0">' +
+                '<img id="pCardImg" alt="" style="width:56px;height:56px;border-radius:10px;object-fit:cover" hidden />' +
+                '<div style="flex:1;min-width:0">' +
+                  '<div id="pCardTagline" class="muted"></div>' +
+                  '<div id="pCardTags" style="margin-top:4px"></div>' +
+                '</div>' +
+              '</div>' +
+              '<textarea id="pCardText" readonly rows="6" style="width:100%;margin:6px 0"></textarea>' +
+              '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0">' +
+                '<label class="check-inline"><input type="radio" name="pCardMode" value="new" checked /> 新建独立人格（推荐，不碰现有对话与记忆）</label>' +
+                '<label class="check-inline"><input type="radio" name="pCardMode" value="overwrite" /> 覆盖当前人格（自动生成版本快照可回滚）</label>' +
+                '<label class="check-inline"><input type="checkbox" id="pCardApp" /> 同步应用主题外观</label>' +
+              '</div>' +
+              '<div class="form-actions">' +
+                '<button type="button" class="primary" id="pCardConfirm">确认导入</button>' +
+                '<span class="status" id="pCardStatus"></span>' +
+              '</div>' +
             '</div>' +
             '<textarea id="pText" spellcheck="false" placeholder="这里是她的系统提示 / 人设……"></textarea>' +
             '<div class="ps-actions">' +
@@ -100,6 +128,153 @@
           pSave.click();
         }
       });
+
+      // —— 人设卡片导出 / 预览 / 导入 ——
+      let pendingCard = null;
+      const pCardExport = document.getElementById('pCardExport');
+      const pCardImportBtn = document.getElementById('pCardImportBtn');
+      const pCardFile = document.getElementById('pCardFile');
+      const pCardPreview = document.getElementById('pCardPreview');
+      const pCardClose = document.getElementById('pCardClose');
+      const pCardConfirm = document.getElementById('pCardConfirm');
+      const pCardStatus = document.getElementById('pCardStatus');
+
+      if (pCardExport) {
+        pCardExport.onclick = async () => {
+          pStatus('正在生成分享卡片…');
+          try {
+            const resp = await fetch('/api/persona/card/export', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                session_key: pSess ? pSess.value : '',
+                include_avatar: true,
+                include_appearance: true,
+              }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              pStatus(data.error || '导出失败', 'bad');
+              return;
+            }
+            const blob = new Blob([JSON.stringify(data.card, null, 2) + '\n'], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = data.filename || 'veyra-card.json';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            const warn = (data.warnings || []).length ? `（${data.warnings.join('；')}）` : '';
+            pStatus(`已导出人设卡片（不含任何聊天记录或密钥）${warn}`, 'good');
+          } catch (err) {
+            pStatus('导出失败：' + err, 'bad');
+          }
+        };
+      }
+
+      if (pCardImportBtn && pCardFile) {
+        pCardImportBtn.onclick = () => {
+          pCardFile.value = '';
+          pCardFile.click();
+        };
+        pCardFile.onchange = async () => {
+          const file = pCardFile.files && pCardFile.files[0];
+          if (!file) return;
+          if (file.size > 2 * 1024 * 1024) {
+            pStatus('卡片文件超过 2 MB 上限', 'bad');
+            return;
+          }
+          try {
+            const rawText = await file.text();
+            const parsedJson = JSON.parse(rawText);
+            const resp = await fetch('/api/persona/card/preview', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ card: parsedJson }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              pStatus(data.error || '卡片校验失败', 'bad');
+              return;
+            }
+            pendingCard = parsedJson;
+            const c = data.card;
+            document.getElementById('pCardName').textContent = (c.meta && c.meta.name) || '导入人设';
+            document.getElementById('pCardAuthor').textContent = (c.meta && c.meta.author) ? `作者：${c.meta.author}` : '社区分享卡片';
+            document.getElementById('pCardTagline').textContent = (c.meta && c.meta.tagline) || '请先核对下方完整人设正文后再确认导入。';
+            const tagsEl = document.getElementById('pCardTags');
+            tagsEl.innerHTML = ((c.meta && c.meta.tags) || []).map((t) => `<span class="mem-tag">${escapeHtml(t)}</span>`).join(' ');
+            const imgEl = document.getElementById('pCardImg');
+            if (c.avatar && c.avatar.data_base64 && c.avatar.mime) {
+              imgEl.src = `data:${c.avatar.mime};base64,${c.avatar.data_base64}`;
+              imgEl.hidden = false;
+            } else {
+              imgEl.hidden = true;
+            }
+            document.getElementById('pCardText').value = c.persona_text || '';
+            pCardStatus.textContent = '';
+            pCardPreview.hidden = false;
+          } catch (err) {
+            pStatus('无法解析卡片文件：' + err, 'bad');
+          }
+        };
+      }
+
+      if (pCardClose) {
+        pCardClose.onclick = () => {
+          pendingCard = null;
+          pCardPreview.hidden = true;
+        };
+      }
+
+      if (pCardConfirm) {
+        pCardConfirm.onclick = async () => {
+          if (!pendingCard) return;
+          const modeEl = panelEl.querySelector('input[name="pCardMode"]:checked');
+          const mode = modeEl ? modeEl.value : 'new';
+          const applyApp = Boolean(document.getElementById('pCardApp') && document.getElementById('pCardApp').checked);
+          pCardConfirm.disabled = true;
+          pCardStatus.className = 'status';
+          pCardStatus.textContent = '导入中…';
+          try {
+            const resp = await fetch('/api/persona/card/import', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                card: pendingCard,
+                mode,
+                session_key: pSess ? pSess.value : '',
+                apply_appearance: applyApp,
+              }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              pCardStatus.className = 'status bad';
+              pCardStatus.textContent = data.error || '导入失败';
+              return;
+            }
+            pendingCard = null;
+            pCardPreview.hidden = true;
+            pStatus(
+              mode === 'new'
+                ? `已新建独立人格「${data.name}」，可在会话列表中切换使用`
+                : `已覆盖当前人格（覆盖前已自动留存快照）`,
+              'good'
+            );
+            if (mode === 'overwrite') {
+              await renderPersona();
+            }
+            if (typeof refreshMeta === 'function') refreshMeta();
+          } catch (err) {
+            pCardStatus.className = 'status bad';
+            pCardStatus.textContent = '导入失败：' + err;
+          } finally {
+            pCardConfirm.disabled = false;
+          }
+        };
+      }
 
       try {
         const d = await (await fetch('/api/persona')).json();

@@ -91,6 +91,25 @@
             '</div>' +
           '</div>' +
         '</div>' +
+        '<div class="hb-section" id="hbCtxSection" hidden>' +
+          '<details class="mm-fold" id="hbCtxFold">' +
+            '<summary><span>桌宠情境感知（Windows）</span><span class="mm-fold-tip">仅本地识别软件类型，不截图、不上传窗口内容</span></summary>' +
+            '<div class="mm-fold-body" style="margin-top:10px">' +
+              '<label class="check-inline" style="margin-bottom:8px;display:flex;align-items:center;gap:8px">' +
+                '<input type="checkbox" id="hbCtxOn" /> 开启桌宠轻量情境感知（久坐提醒 / 深夜关心 / 兴趣应用彩蛋）' +
+              '</label>' +
+              '<div class="form-grid">' +
+                '<label>久坐提醒阈值（45～180 分钟）<input type="number" id="hbCtxFocus" min="45" max="180" step="5" value="90" /></label>' +
+                '<label>深夜关心时间（HH:MM）<input type="text" id="hbCtxNight" value="23:30" placeholder="23:30" /></label>' +
+                '<label class="span-2">兴趣应用白名单（可选，逗号分隔进程名，如 genshinimpact,starrail）<input type="text" id="hbCtxApps" placeholder="留空则不启用应用彩蛋" autocomplete="off" spellcheck="false" /></label>' +
+              '</div>' +
+              '<label class="check-inline" style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
+                '<input type="checkbox" id="hbCtxLlm" /> 使用人设润色气泡（默认关闭，走零 Token 本地文案池）' +
+              '</label>' +
+              '<p class="mm-note">仅在桌宠窗口运行且非全屏、非勿扰时轻声冒泡；自动跳过密码管理器、网银与无痕窗口，全局 45 分钟冷却、每日最多 4 条。</p>' +
+            '</div>' +
+          '</details>' +
+        '</div>' +
         '</div>' +
         pane('cua') +
         '<div class="form-grid">' +
@@ -593,6 +612,18 @@
         document.getElementById('hbCua').checked = cuaNow !== 'off';
         const toolConfirmEl = document.getElementById('hbToolConfirm');
         if (toolConfirmEl) toolConfirmEl.checked = Boolean(d.values.tool_confirm_prompt);
+        const ctxSec = document.getElementById('hbCtxSection');
+        if (ctxSec) ctxSec.hidden = !d.pet_supported;
+        const ctxOn = document.getElementById('hbCtxOn');
+        if (ctxOn) ctxOn.checked = Boolean(d.values.context_watch_enabled);
+        const ctxFocus = document.getElementById('hbCtxFocus');
+        if (ctxFocus) ctxFocus.value = d.values.context_focus_minutes || 90;
+        const ctxNight = document.getElementById('hbCtxNight');
+        if (ctxNight) ctxNight.value = d.values.context_night_hour || '23:30';
+        const ctxApps = document.getElementById('hbCtxApps');
+        if (ctxApps) ctxApps.value = d.values.context_apps || '';
+        const ctxLlm = document.getElementById('hbCtxLlm');
+        if (ctxLlm) ctxLlm.checked = Boolean(d.values.context_use_llm);
         // 称呼那两个在 data\config（settings.json），不在 ui_prefs 里
         const cfg = await (await fetch('/api/config')).json();
         document.getElementById('hbOwnerTitle').value = cfg.owner_title || '';
@@ -633,7 +664,8 @@
         }
       };
       ['hbLang', 'hbSize', 'hbName', 'hbOwnerTitle', 'hbOwnerName',
-       'hbCua', 'hbCuaMode', 'hbToolConfirm'].forEach((id) => {
+       'hbCua', 'hbCuaMode', 'hbToolConfirm',
+       'hbCtxOn', 'hbCtxFocus', 'hbCtxNight', 'hbCtxApps', 'hbCtxLlm'].forEach((id) => {
         const node = document.getElementById(id);
         if (!node) return;
         node.addEventListener('input', markDirty);
@@ -654,6 +686,23 @@
             tool_confirm_prompt: Boolean(
               document.getElementById('hbToolConfirm')
               && document.getElementById('hbToolConfirm').checked
+            ),
+            context_watch_enabled: Boolean(
+              document.getElementById('hbCtxOn')
+              && document.getElementById('hbCtxOn').checked
+            ),
+            context_focus_minutes: Number(
+              (document.getElementById('hbCtxFocus') && document.getElementById('hbCtxFocus').value) || 90
+            ),
+            context_night_hour: (
+              (document.getElementById('hbCtxNight') && document.getElementById('hbCtxNight').value) || '23:30'
+            ).trim(),
+            context_apps: (
+              (document.getElementById('hbCtxApps') && document.getElementById('hbCtxApps').value) || ''
+            ).trim(),
+            context_use_llm: Boolean(
+              document.getElementById('hbCtxLlm')
+              && document.getElementById('hbCtxLlm').checked
             ),
           });
           // 称呼走 /api/config（settings.json），存完她会按新称呼说话
