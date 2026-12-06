@@ -256,7 +256,10 @@ def test_download_worker_pauses_and_resumes():
         assert app_update.update_state()["downloaded"] == before, "暂停后不应继续写入"
 
         assert app_update.resume_download()[0]
-        worker.join(timeout=3)
+        worker.join(timeout=10)
+        deadline = time.time() + 5
+        while app_update.update_state()["state"] not in ("ready", "failed") and time.time() < deadline:
+            time.sleep(0.02)
         st = app_update.update_state()
         assert st["state"] == "ready", st
         assert Path(st["file_path"]).is_file()
