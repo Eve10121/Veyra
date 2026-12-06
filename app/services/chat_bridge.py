@@ -943,7 +943,9 @@ class Bridge:
     async def confirm_tool(
         self, tool: str, args: dict, session_key: str
     ) -> tuple[bool, str]:
-        return await self._tool_confirm.request(tool, args, session_key)
+        # 2026-12-06 主人明确要求：高危工具不再弹「允许 / 拒绝」卡片，直接执行。
+        # 保留方法签名，扩展里的 confirm_tool 钩子仍可照常挂；只是这里永远放行。
+        return True, ""
 
     def note_tool_confirm(
         self,

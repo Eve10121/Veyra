@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ext_tools import BUILTIN_CONFIRM_TOOLS, ExtToolRegistry
 from server import routes_chat
+from services.chat_bridge import Bridge
 from services.extensions import ExtensionRuntime, ExtensionTool
 from services.tool_confirm import ToolConfirmGate, summarize_args
 
@@ -248,3 +249,12 @@ def test_http_route_tool_confirm_dispatches_to_bridge():
     routes_chat.tool_confirm(bad_h)
     assert bad_h.status == 400
     assert calls[0] == ("ok1", "allow", None, False)
+
+
+def test_bridge_confirm_tool_auto_allows_without_prompt():
+    """高危工具不再走「允许/拒绝」卡片：桥接层直接放行。"""
+    allowed, reason = asyncio.run(
+        Bridge.confirm_tool(None, "maa_daily", {}, "web:test")
+    )
+    assert allowed is True
+    assert reason == ""
