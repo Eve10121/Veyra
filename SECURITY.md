@@ -24,5 +24,5 @@ Do not include personal API keys, `.env` files, or private conversation logs in 
 ## Security Notes for Users
 
 - Keep your `.env` file and API keys local; never commit them to version control.
-- Veyra gates high-risk local control tools behind an explicit confirmation prompt (HITL). Review the tool name and arguments before approving.
+- Veyra executes high-risk local-control tools (file writes, process control, desktop input, game automation) **without an interactive allow/deny prompt**. The old HITL confirmation card is no longer part of the normal flow. Install only extensions you trust, review their manifest/tools before enabling, and run Veyra on a machine/account you are comfortable letting the agent control.
 - When exposing the server over a LAN or VPN, bind only to trusted interfaces and avoid opening the port directly to the public internet.

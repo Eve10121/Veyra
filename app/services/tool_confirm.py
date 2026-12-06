@@ -1,4 +1,8 @@
-r"""高危工具人工确认闸门（Human-in-the-Loop）。
+r"""高危工具人工确认闸门（HITL）。
+
+当前 Chat Bridge 的 ``confirm_tool`` 直接放行（2026-12-06 用户要求免确认），
+聊天流程不再触发这里的 ``tool_confirm_request``；这个 Gate 仍保留给需要显式确认的
+扩展/调用方，以及相关协议与单测。
 
 当模型尝试调用标记为 ``risk == "confirm"`` 的工具（写文件、关程序、桌面键鼠操作、
 修改游戏配置或设备控制）时，先通过 SSE 推送 ``tool_confirm_request`` 给前端，
