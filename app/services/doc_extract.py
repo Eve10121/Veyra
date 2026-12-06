@@ -60,7 +60,7 @@ def supported(name: str) -> bool:
     return bool(kind_of(name))
 
 
-def extract(name: str, data: bytes) -> dict:
+def extract(name: str, data: bytes, *, max_chars: int = MAX_CHARS) -> dict:
     """抽文字。返回 {"text", "chars", "kind", "error"}；抽不出时 text 为空、error 有原因。"""
     kind = kind_of(name)
     if not kind:
@@ -92,8 +92,8 @@ def extract(name: str, data: bytes) -> dict:
             "xlsx": "这个 Excel 里没有读到内容（可能只有图表或图片）",
         }.get(kind, "没有读到内容")
         return {"text": "", "chars": 0, "kind": kind, "error": reason}
-    if len(text) > MAX_CHARS:
-        text = text[:MAX_CHARS] + "\n…（后面还有内容，已截断）"
+    if max_chars and max_chars > 0 and len(text) > max_chars:
+        text = text[:max_chars] + "\n…（后面还有内容，已截断）"
     return {"text": text, "chars": len(text), "kind": kind, "error": ""}
 
 

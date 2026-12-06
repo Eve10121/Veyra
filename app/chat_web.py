@@ -51,6 +51,7 @@ from server import router as web_router  # noqa: E402  - HTTP 路由表（server
 from services import asr as asr_service  # noqa: E402
 from services import auth  # noqa: E402
 from services import backup as backup_service  # noqa: E402  - 数据备份（记忆/人设/配置/扩展状态）
+from services import kb_index  # noqa: E402  - 本地知识库启动静默增量同步
 from services import proactive_web  # noqa: E402  - 网页版主动开口：自己挑时机说一句
 from services import session_repair  # noqa: E402  - 洗掉"工具调用写进正文"的坏历史（§27.10）
 from services import tts as tts_service  # noqa: E402
@@ -314,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
             logger.warning("自动备份没做成", exc_info=True)
 
     threading.Thread(target=_auto_backup, name="auto-backup", daemon=True).start()
+    kb_index.sync_all_async(settings=settings)
 
     # 主动开口：每分钟问一次「该不该由她先说话」（决策在 services\proactive_web.py）。
     # 默认关闭；会话开关在页面上，状态存 data\config\proactive.json。

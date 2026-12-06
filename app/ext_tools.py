@@ -122,6 +122,15 @@ class ExtToolRegistry(ToolRegistry):
         if name in (getattr(runtime, "hide_tools", None) or ()):
             logger.debug("扩展工具 %s 被 manifest 的 hide_tools 隐藏", name)
             return False
+        if name in ("kb_search", "kb_read"):
+            try:
+                from services import kb_index, memory_profile
+
+                if not kb_index.has_enabled_kb(scope=memory_profile.active_key()):
+                    logger.debug("当前人格下没有已启用的知识库，不暴露 %s", name)
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
         gate = str(getattr(runtime, "requires_ui", "") or "")
         if gate:
             try:

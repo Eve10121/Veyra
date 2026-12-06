@@ -21,6 +21,7 @@ from agent_core.engine.memory import Memory
 
 from ext_tools import ExtToolRegistry
 from services import extensions as ext_assets
+from services import kb_tools
 from services import mcp_hub
 from services import memory_profile
 from services import narration
@@ -99,6 +100,10 @@ def build_agent(settings, *, host=None) -> Agent:
     enable_game_daily_direct()
     gate_pre_actions()
     runtimes = ext_assets.load_runtimes()
+    try:
+        runtimes = [*runtimes, *kb_tools.active_runtimes(settings)]
+    except Exception:  # noqa: BLE001 - 知识库工具装配失败不能拖垮整个 Agent
+        logger.warning("装配本地知识库工具失败（其余扩展不受影响）", exc_info=True)
     try:
         runtimes = [*runtimes, *mcp_hub.active_runtimes()]
     except Exception:  # noqa: BLE001 - MCP 坏了不能拖垮整个 Agent

@@ -11,6 +11,7 @@
         '<div class="mm-stats" id="mMeta">读取中…</div>' +
         '<div class="hb-tabs" id="mTabs" role="tablist">' +
           '<button type="button" class="hb-tab active" data-tab="session" role="tab" aria-selected="true">对话记忆</button>' +
+          '<button type="button" class="hb-tab" data-tab="kb" role="tab" aria-selected="false">知识库</button>' +
           '<button type="button" class="hb-tab" data-tab="files" role="tab" aria-selected="false">文件与版本</button>' +
           '<button type="button" class="hb-tab" data-tab="policy" role="tab" aria-selected="false">策略与调试</button>' +
         '</div>' +
@@ -55,6 +56,44 @@
               '<summary><span>对话内容记录</span><span class="mm-fold-tip">点击展开查看最近对话与已归档记录</span></summary>' +
               '<div class="mem-body" id="mBody"></div>' +
             '</details>' +
+          '</div>' +
+        '</div>' +
+        '<div id="mPaneKb" hidden>' +
+          '<div class="form-card mm-card">' +
+            '<div class="mm-card-head">' +
+              '<div class="mm-card-title"><h3>挂载本地文件夹</h3><span class="mm-pill" id="kbScopePill">只读索引</span></div>' +
+            '</div>' +
+            '<div class="form-grid">' +
+              '<label>知识库名称<input type="text" id="kbName" placeholder="例如：我的 Obsidian 笔记" autocomplete="off" /></label>' +
+              '<label>作用域<select id="kbScope"><option value="global">全局（所有人格共用）</option></select></label>' +
+              '<label class="span-2">本地文件夹路径<input type="text" id="kbPath" placeholder="例如：D:/Notes/Obsidian" autocomplete="off" spellcheck="false" /></label>' +
+            '</div>' +
+            '<div class="mm-card-foot">' +
+              '<button type="button" class="primary" id="kbAdd">挂载并索引</button>' +
+              '<span class="status" id="kbAddStatus"></span>' +
+            '</div>' +
+            '<p class="mm-note">只读索引 .md / .txt / .docx / .doc / .xlsx / .pdf 等文档，绝不改动原文件；自动跳过 .git / .obsidian / node_modules 与系统敏感目录。</p>' +
+          '</div>' +
+          '<div class="form-card mm-card">' +
+            '<div class="mm-card-head">' +
+              '<div class="mm-card-title"><h3>已挂载知识库</h3><span class="mm-pill" id="kbCountHint">读取中…</span></div>' +
+              '<div class="mm-card-actions">' +
+                '<button type="button" id="kbRefresh">刷新</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="mem-list" id="kbList"><p class="muted">读取中…</p></div>' +
+          '</div>' +
+          '<div class="form-card mm-card">' +
+            '<div class="mm-card-head">' +
+              '<div class="mm-card-title"><h3>试搜知识库</h3><span class="mm-pill">FTS5 / 混合检索</span></div>' +
+            '</div>' +
+            '<div class="mm-search-row">' +
+              '<input type="text" id="kbTestQ" class="mm-search-input" placeholder="输入关键词或问题，实时预览命中切片与出处…" />' +
+              '<select id="kbTestTarget" style="max-width:160px"><option value="">全部知识库</option></select>' +
+              '<button type="button" class="primary" id="kbTestGo">试搜</button>' +
+            '</div>' +
+            '<div class="mm-status-line"><span class="status" id="kbTestStatus"></span></div>' +
+            '<div class="mem-body mm-results" id="kbTestOut"></div>' +
           '</div>' +
         '</div>' +
         '<div id="mPaneFiles" hidden>' +
@@ -150,6 +189,7 @@
       const mTabBtns = Array.from(document.querySelectorAll('#mTabs .hb-tab'));
       const mPanes = {
         session: document.getElementById('mPaneSession'),
+        kb: document.getElementById('mPaneKb'),
         files: document.getElementById('mPaneFiles'),
         policy: document.getElementById('mPanePolicy'),
       };
@@ -164,8 +204,239 @@
           Object.entries(mPanes).forEach(([k, el]) => {
             if (el) el.hidden = k !== target;
           });
+          if (target === 'kb') {
+            loadKbs();
+          }
         });
       });
+
+      // —— 知识库面板事件 ——
+      let kbPollTimer = null;
+      const clearKbPoll = () => {
+        if (kbPollTimer) {
+          clearTimeout(kbPollTimer);
+          kbPollTimer = null;
+        }
+      };
+
+      const kbAddBtn = document.getElementById('kbAdd');
+      const kbAddStatus = document.getElementById('kbAddStatus');
+      if (kbAddBtn) {
+        kbAddBtn.onclick = async () => {
+          const name = (document.getElementById('kbName').value || '').trim();
+          const path = (document.getElementById('kbPath').value || '').trim();
+          const scope = (document.getElementById('kbScope').value || 'global').trim();
+          if (!path) {
+            kbAddStatus.className = 'status err';
+            kbAddStatus.textContent = '请先填写本地文件夹路径';
+            return;
+          }
+          kbAddBtn.disabled = true;
+          kbAddStatus.className = 'status';
+          kbAddStatus.textContent = '校验目录并开始索引…';
+          try {
+            const resp = await fetch('/api/kb', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name, path, scope, enabled: true }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              kbAddStatus.className = 'status err';
+              kbAddStatus.textContent = data.error || '挂载失败';
+              return;
+            }
+            document.getElementById('kbName').value = '';
+            document.getElementById('kbPath').value = '';
+            kbAddStatus.className = 'status ok';
+            kbAddStatus.textContent = '已挂载，正在后台建立索引…';
+            renderKbView(data);
+          } catch (err) {
+            kbAddStatus.className = 'status err';
+            kbAddStatus.textContent = '挂载失败：' + err;
+          } finally {
+            kbAddBtn.disabled = false;
+          }
+        };
+      }
+
+      const kbRefreshBtn = document.getElementById('kbRefresh');
+      if (kbRefreshBtn) kbRefreshBtn.onclick = () => loadKbs();
+
+      const kbTestQ = document.getElementById('kbTestQ');
+      const kbTestGo = document.getElementById('kbTestGo');
+      const runKbSearch = async () => {
+        const query = (kbTestQ.value || '').trim();
+        const kb = (document.getElementById('kbTestTarget').value || '').trim();
+        const status = document.getElementById('kbTestStatus');
+        const out = document.getElementById('kbTestOut');
+        if (!query) {
+          out.innerHTML = '';
+          status.textContent = '';
+          return;
+        }
+        status.className = 'status';
+        status.textContent = '检索中…';
+        out.innerHTML = '';
+        try {
+          const resp = await fetch('/api/kb/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, kb, limit: 5 }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            status.className = 'status err';
+            status.textContent = data.error || '检索失败';
+            return;
+          }
+          const hits = data.hits || [];
+          status.className = 'status ok';
+          status.textContent = hits.length ? `命中 ${hits.length} 条切片` : '没有命中相关内容';
+          if (!hits.length) {
+            out.innerHTML = '<p class="muted">没有找到匹配切片，请确认对应知识库已启用且完成同步。</p>';
+            return;
+          }
+          out.innerHTML = hits.map((h, i) => {
+            const loc = `${h.kb_name || h.kb_id} / ${h.rel_path}` + (h.heading ? ` § ${h.heading}` : '');
+            const meta = `chunk #${h.chunk_index} · score ${h.score}` + (h.semantic_sim ? ` · sim ${h.semantic_sim}` : '') + ` · ${h.match_type || 'fts'}`;
+            return (
+              `<div class="mem-turn assistant">` +
+                `<div class="mem-role">${i + 1}. ${escapeHtml(loc)} <span class="mem-tag">${escapeHtml(meta)}</span></div>` +
+                `<div class="mem-text">${escapeHtml(h.content || '')}</div>` +
+              `</div>`
+            );
+          }).join('');
+        } catch (err) {
+          status.className = 'status err';
+          status.textContent = '检索失败：' + err;
+        }
+      };
+      if (kbTestGo) kbTestGo.onclick = runKbSearch;
+      if (kbTestQ) {
+        kbTestQ.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); runKbSearch(); }
+        });
+      }
+
+      function renderKbView(data) {
+        const listEl = document.getElementById('kbList');
+        const hintEl = document.getElementById('kbCountHint');
+        const scopeSel = document.getElementById('kbScope');
+        const targetSel = document.getElementById('kbTestTarget');
+        if (!listEl) {
+          clearKbPoll();
+          return;
+        }
+        const activeScope = data.active_scope || 'web:main';
+        if (scopeSel) {
+          const prev = scopeSel.value || 'global';
+          scopeSel.innerHTML =
+            '<option value="global">全局（所有人格共用）</option>' +
+            `<option value="${escapeHtml(activeScope)}">仅当前人格（${escapeHtml(prettyKey ? prettyKey(activeScope) : activeScope)}）</option>`;
+          scopeSel.value = prev === activeScope ? activeScope : 'global';
+        }
+        const bases = data.bases || [];
+        if (targetSel) {
+          const prevT = targetSel.value || '';
+          targetSel.innerHTML = '<option value="">全部知识库</option>' +
+            bases.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name || b.id)}</option>`).join('');
+          targetSel.value = bases.some((b) => b.id === prevT) ? prevT : '';
+        }
+        if (hintEl) {
+          const enabledN = bases.filter((b) => b.enabled).length;
+          hintEl.textContent = bases.length ? `${enabledN}/${bases.length} 个已启用` : '尚未挂载';
+        }
+        if (!bases.length) {
+          listEl.innerHTML = '<p class="muted">还没有挂载本地知识库。在上方填入 Obsidian 或文档目录即可开始只读索引。</p>';
+          clearKbPoll();
+          return;
+        }
+        listEl.innerHTML = '';
+        let anySyncing = false;
+        bases.forEach((b) => {
+          const sync = b.sync || {};
+          const isSyncing = sync.state === 'syncing';
+          if (isSyncing) anySyncing = true;
+          const badge = !b.enabled
+            ? '已停用'
+            : isSyncing
+              ? `同步中（已扫描 ${sync.scanned || 0}）`
+              : sync.state === 'error'
+                ? `同步失败：${sync.error || '未知错误'}`
+                : '就绪';
+          const lastAt = sync.finished_at
+            ? new Date(sync.finished_at * 1000).toLocaleString('zh-CN', { hour12: false })
+            : (b.updated_at ? new Date(b.updated_at * 1000).toLocaleString('zh-CN', { hour12: false }) : '未同步');
+          const scopeLabel = b.scope === 'global' ? '全局' : (prettyKey ? prettyKey(b.scope) : b.scope);
+          const vecNote = b.vec_count > 0 ? ` · 向量 ${b.vec_count}/${b.chunk_count}` : '';
+
+          const row = document.createElement('div');
+          row.className = 'version-row';
+          row.innerHTML =
+            '<div class="vhead">' +
+              `<b>${escapeHtml(b.name || b.id)}</b>` +
+              `<span class="mem-tag">${escapeHtml(scopeLabel)}</span> ` +
+              `<span class="mem-tag">${escapeHtml(badge)}</span>` +
+            '</div>' +
+            `<div class="vnote">${escapeHtml(b.path || '')}<br>` +
+              `${b.file_count || 0} 个文件 · ${b.chunk_count || 0} 个切片${escapeHtml(vecNote)} · 最近更新 ${escapeHtml(lastAt)}</div>` +
+            '<div class="vactions">' +
+              `<button type="button" data-act="sync"${isSyncing ? ' disabled' : ''}>立即同步</button>` +
+              `<button type="button" data-act="rebuild"${isSyncing ? ' disabled' : ''}>全量重建</button>` +
+              `<button type="button" data-act="toggle">${b.enabled ? '停用' : '启用'}</button>` +
+              '<button type="button" class="danger" data-act="remove">移除</button>' +
+            '</div>';
+
+          row.querySelector('[data-act="sync"]').onclick = async () => {
+            await fetch(`/api/kb/${encodeURIComponent(b.id)}/sync`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rebuild: false }),
+            });
+            loadKbs();
+          };
+          row.querySelector('[data-act="rebuild"]').onclick = async () => {
+            await fetch(`/api/kb/${encodeURIComponent(b.id)}/sync`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rebuild: true }),
+            });
+            loadKbs();
+          };
+          row.querySelector('[data-act="toggle"]').onclick = async () => {
+            await fetch(`/api/kb/${encodeURIComponent(b.id)}/toggle`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: !b.enabled }),
+            });
+            loadKbs();
+          };
+          row.querySelector('[data-act="remove"]').onclick = async () => {
+            const ok = await confirmDialog(`移除知识库「${b.name || b.id}」？\n\n只会清理本地检索索引，绝不会删除你磁盘上的原文件。`);
+            if (!ok) return;
+            await fetch(`/api/kb/${encodeURIComponent(b.id)}`, { method: 'DELETE' });
+            loadKbs();
+          };
+          listEl.appendChild(row);
+        });
+
+        clearKbPoll();
+        if (anySyncing && document.getElementById('kbList')) {
+          kbPollTimer = setTimeout(() => loadKbs(), 1500);
+        }
+      }
+
+      async function loadKbs() {
+        try {
+          const resp = await fetch('/api/kb');
+          const data = await resp.json().catch(() => ({}));
+          if (data && data.ok) renderKbView(data);
+        } catch (err) {
+          const listEl = document.getElementById('kbList');
+          if (listEl) listEl.innerHTML = `<p class="muted">读取知识库失败：${escapeHtml(String(err))}</p>`;
+        }
+      }
 
       const mQ = document.getElementById('mQ');
       const mQClear = document.getElementById('mQClear');
