@@ -343,14 +343,22 @@ class Conversation:
         *,
         max_turns: int = 10,
         char_budget: int = 4000,
+        drop_last_user: bool = False,
     ) -> list[dict[str, str]]:
-        """拼出可直接发给模型的 messages 列表。"""
+        """拼出可直接发给模型的 messages 列表。
+
+        ``drop_last_user``：宿主为了防丢消息，会在 turn 前先把这句 add_user 落盘
+        （``echo_pending``）；这时渲染历史要把它剔掉，再在 agent 里带上本轮完整内容
+        追加一次，否则模型会看到两遍同样的话（2026-12-06「叫两遍」）。
+        """
         if max_turns <= 0:
             history: list[dict[str, str]] = []
         else:
             # 只显示 / 已归档的记录在这里一起剔掉：
             # 前者是桌面任务补的，后者是已经压进摘要的旧轮（记录留着，模型看不见）。
             real = self.live_turns
+            if drop_last_user and real and real[-1].get("role") == "user":
+                real = real[:-1]
             history = real[-max_turns * 2 :]
 
         picked: list[dict[str, str]] = []

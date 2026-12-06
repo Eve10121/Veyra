@@ -137,6 +137,8 @@ class Agent:
             self.persona.system_prompt(self.tools.capabilities()),
             max_turns=settings.max_history_turns,
             char_budget=settings.history_char_budget,
+            # 宿主已经 add_user 过这句（echo_pending），历史里要剔掉，本轮只追加一次
+            drop_last_user=bool(getattr(conversation, "echo_pending", False)),
         )
         messages.append(
             {

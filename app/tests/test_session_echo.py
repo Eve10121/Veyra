@@ -11,7 +11,8 @@
 
 from __future__ import annotations
 
-from agent_core.session import SessionStore
+from agent_core.session import Conversation, SessionStore
+from tests.support_agent import AgentHarness, FakeLLM, make_stimulus
 from tests.test_persistence import scratch
 
 
@@ -69,3 +70,33 @@ def test_assistant_turn_still_follows_user_turn():
     conv.add_user("清体力")
     conv.add_assistant("体力清完了")
     assert [t["role"] for t in conv.turns] == ["user", "assistant"]
+
+
+def test_build_messages_can_drop_the_pending_user():
+    """宿主预落的这句不进历史渲染，由 agent 追加一次完整内容。"""
+    conv = Conversation(key="k")
+    conv.add_user("第一句")
+    conv.add_assistant("回复")
+    conv.add_user("小v")
+
+    messages = conv.build_messages("sys", max_turns=10, char_budget=0, drop_last_user=True)
+    assert [m["role"] for m in messages] == ["system", "user", "assistant"]
+    assert "小v" not in " ".join(str(m.get("content")) for m in messages)
+
+
+async def test_echo_pending_does_not_send_the_user_message_twice(make_settings):
+    """2026-12-06「叫两遍」：预落盘那句不能在模型 prompt 里出现两次。"""
+    settings = make_settings(rate_limit_seconds=0, time_aware=False)
+    llm = FakeLLM("在呢")
+    harness = AgentHarness(settings, llm)
+    conv = harness.conversation()
+
+    conv.add_user("小v")
+    conv.echo_pending = True
+    await harness.agent.turn(
+        make_stimulus("小v", session_key=conv.key), harness.channel, conv
+    )
+
+    users = [m for m in llm.seen[0] if m.get("role") == "user"]
+    assert sum(str(m.get("content") or "").count("小v") for m in users) == 1
+    assert [t.get("content") for t in conv.turns if t.get("role") == "user"] == ["小v"]
