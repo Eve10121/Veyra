@@ -46,9 +46,9 @@
   ],
   "config": {
     "m7a_dir": {
-      "label": "三月七小助手安装目录（里面要有 m7a.exe）",
+      "label": "三月七小助手安装目录（里面要有 m7a.exe；留空会提示去填）",
       "type": "string",
-      "default": "D:\\gamescript\\March7thAssistant_full"
+      "default": ""
     },
     "timeout_min": {
       "label": "单次最长等待（分钟）",

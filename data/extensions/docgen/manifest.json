@@ -42,7 +42,7 @@
   ],
   "config": {
     "output_dir": {
-      "label": "默认保存目录（留空 = D:\\Veyra\\data\\exports）",
+      "label": "默认保存目录（留空 = 安装目录下的 data\\exports）",
       "hint": "生成 Word 时默认存这里；也可以每次都跟她说「存到某个文件夹」覆盖它",
       "type": "string",
       "default": ""

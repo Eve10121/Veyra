@@ -40,7 +40,7 @@ GAME = "starrail"
 CREATE_NO_WINDOW = 0x08000000
 
 DEFAULTS = {
-    "m7a_dir": r"D:\gamescript\March7thAssistant_full",
+    "m7a_dir": "",
     "timeout_min": 60,
     "shot_after_run": True,
 }
@@ -98,13 +98,34 @@ def _cfg(ctx) -> dict:
     return conf
 
 
+def _m7a_dir(conf: dict) -> str:
+    return str(conf.get("m7a_dir") or "").strip()
+
+
+def _missing_exe_message(conf: dict) -> str:
+    """目录没填 / 填错时的统一提示，别再显示一个相对的 m7a.exe。"""
+    folder = _m7a_dir(conf)
+    if not folder:
+        return (
+            "还没填三月七小助手的安装目录：到「扩展 → m7a」把「安装目录」填上"
+            "（目录里要有 m7a.exe），或者先用 m7a.top 的安装器装好。"
+        )
+    return (
+        f"找不到 m7a.exe：{Path(folder) / 'm7a.exe'}\n"
+        "检查「扩展 → m7a」里的安装目录（目录里要有 m7a.exe）。"
+    )
+
+
 def _exe(conf: dict) -> Path:
-    return Path(str(conf.get("m7a_dir") or "")) / "m7a.exe"
+    folder = _m7a_dir(conf)
+    return Path(folder) / "m7a.exe" if folder else Path("m7a.exe")
 
 
 def _call(conf: dict, args: list[str], timeout: float = 40) -> tuple[int, str]:
     """跑一次短命令（--status / --control 这类），返回 (退出码, 输出)。"""
     exe = _exe(conf)
+    if not exe.is_file():
+        return -1, _missing_exe_message(conf)
     try:
         proc = subprocess.run(
             [str(exe), *args],
@@ -748,10 +769,7 @@ def m7a_status(ctx=None) -> str:
     conf = _cfg(ctx)
     exe = _exe(conf)
     if not exe.is_file():
-        return (
-            f"找不到 m7a.exe：{exe}\n"
-            "在「扩展」面板里把「三月七小助手安装目录」改对（目录里要有 m7a.exe）。"
-        )
+        return _missing_exe_message(conf)
     data = _status_json(conf)
     if not data:
         code, out = _call(conf, ["--status"])
@@ -839,10 +857,7 @@ def m7a_daily(tasks: str = "", ctx=None) -> str:
     conf = _cfg(ctx)
     exe = _exe(conf)
     if not exe.is_file():
-        return (
-            f"找不到 m7a.exe：{exe}\n"
-            "在「扩展」面板里把「三月七小助手安装目录」改对。"
-        )
+        return _missing_exe_message(conf)
 
     wanted = [item.strip() for item in str(tasks or "").split(",") if item.strip()] or ["daily"]
     problem = _check_tasks(conf, wanted)
@@ -951,7 +966,7 @@ def m7a_stop(ctx=None) -> str:
     """停掉正在跑的星铁任务。"""
     conf = _cfg(ctx)
     if not _exe(conf).is_file():
-        return f"找不到 m7a.exe：{_exe(conf)}"
+        return _missing_exe_message(conf)
     lock = current()
     holder = str(lock.get("game") or "")
     if holder and holder != GAME:

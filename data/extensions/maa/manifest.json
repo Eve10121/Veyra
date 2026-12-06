@@ -55,9 +55,9 @@
   ],
   "config": {
     "maa_dir": {
-      "label": "MAA 安装目录（路径不对时会自动探测常见位置；没装会在面板里告诉你怎么办）",
+      "label": "MAA 安装目录（留空自动探测常见位置；没装会在面板里告诉你怎么办）",
       "type": "string",
-      "default": "E:\\MAA"
+      "default": ""
     },
     "mode": {
       "label": "连接方式：pc（挂游戏窗口，不用 adb）/ adb（模拟器）",

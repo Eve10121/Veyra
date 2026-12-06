@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+from tests.support import temp_dir
+
 MODULE = Path(__file__).resolve().parents[2] / "data" / "extensions" / "app_control" / "app_control.py"
 
 
@@ -98,10 +100,88 @@ def test_extra_allow_list_is_parsed():
     assert module._extra_allowed(conf) == {"foo.exe", "bar.exe"}
 
 
-def test_defaults_point_at_this_machine_mumu():
+def test_defaults_do_not_hardcode_machine_paths():
     module = _load()
     conf = module._cfg(None)
-    assert "MuMuManager.exe" in conf["mumu_manager"]
+    assert conf["mumu_manager"] == ""
+    raw = (MODULE.parent / "manifest.json").read_text(encoding="utf-8-sig")
+    assert "E:\\\\MuMuPlayer" not in raw, "manifest 里不该再写死本机盘符"
+
+
+def _patch_mumu_helpers(module, *, process=(), common=(), which=None):
+    old = (
+        module._mumu_process_candidates,
+        module._mumu_common_candidates,
+        module.shutil.which,
+    )
+    module._mumu_process_candidates = lambda: list(process)
+    module._mumu_common_candidates = lambda: list(common)
+    module.shutil.which = lambda name: which
+    return old
+
+
+def _restore_mumu_helpers(module, old):
+    (
+        module._mumu_process_candidates,
+        module._mumu_common_candidates,
+        module.shutil.which,
+    ) = old
+
+
+def test_resolve_mumu_manager_prefers_configured_path():
+    module = _load()
+    with temp_dir("mumu_configured") as base:
+        exe = base / "nx_main" / "MuMuManager.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("", encoding="utf-8")
+        assert module._resolve_mumu_manager(str(exe)) == str(exe)
+
+
+def test_resolve_mumu_manager_falls_back_to_running_process():
+    module = _load()
+    with temp_dir("mumu_running") as base:
+        exe = base / "nx_main" / "MuMuManager.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("", encoding="utf-8")
+        old = _patch_mumu_helpers(module, process=[exe])
+        try:
+            # 手动填的路径不存在时，也要继续往进程目录找
+            assert module._resolve_mumu_manager("C:/missing/MuMuManager.exe") == str(exe)
+        finally:
+            _restore_mumu_helpers(module, old)
+
+
+def test_resolve_mumu_manager_uses_common_dir_and_returns_empty():
+    module = _load()
+    with temp_dir("mumu_common") as base:
+        exe = base / "MuMuManager.exe"
+        exe.write_text("", encoding="utf-8")
+        old = _patch_mumu_helpers(module, common=[exe])
+        try:
+            assert module._resolve_mumu_manager("") == str(exe)
+        finally:
+            _restore_mumu_helpers(module, old)
+
+    old = _patch_mumu_helpers(module, process=[], common=[], which=None)
+    try:
+        assert module._resolve_mumu_manager("") == ""
+        assert module._resolve_mumu_manager("C:/missing/MuMuManager.exe") == ""
+    finally:
+        _restore_mumu_helpers(module, old)
+
+
+def test_close_mumu_without_manager_explains_where_to_fill():
+    module = _load()
+    old = _patch_mumu_helpers(module, process=[], common=[], which=None)
+    old_busy = module._game_busy
+    module._game_busy = lambda: ""
+    try:
+        text = module.app_close(target="模拟器", ctx=_Ctx())
+    finally:
+        module._game_busy = old_busy
+        _restore_mumu_helpers(module, old)
+    assert "找不到 MuMuManager" in text, text
+    assert "扩展" in text and "app_control" in text, text
 
 
 # —— 模拟器状态报告（2026-11-21 用户被"全关了"骗过之后加的）——

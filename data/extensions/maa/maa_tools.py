@@ -93,7 +93,7 @@ def event_text(value: str) -> str:
     return f"{label}:{rest}" if rest else label
 
 DEFAULTS = {
-    "maa_dir": r"E:\MAA",
+    "maa_dir": "",
     "mode": "pc",
     "window_title": "明日方舟",
     "exclude_exe": "MAA.exe",

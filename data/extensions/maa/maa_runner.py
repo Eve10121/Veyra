@@ -289,7 +289,7 @@ def maa_gui_task(maa_dir: str, type_name: str, name: str = "") -> dict:
     （基建 `Mode:"Rotation"` → 核心要 `20000`）。以前这里的注释写成"让 Veyra 跑的和 App
     里配的一致"，是**没验证过的结论**，害用户以为已经同步。
 
-    要确认一致，只能比核心日志：`E:\\MAA\\debug\\asst.log` 的 `append_task <Type> {...}`
+    要确认一致，只能比核心日志：`<MAA目录>\\debug\\asst.log` 的 `append_task <Type> {...}`
     对 `build_tasks()` 的输出（步骤见交接文档 §99.3）。
 
     MAA 的 GUI 把任务队列存在 `config\\gui.new.json` 的

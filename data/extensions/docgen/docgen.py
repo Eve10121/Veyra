@@ -110,7 +110,7 @@ def _check_folder(path: Path) -> str:
             resolved.relative_to(root.resolve())
         except (ValueError, OSError):
             continue
-        return f"这个目录不能写：{path}（系统目录）。换个文件夹吧，比如 D:\\文档\\论文。"
+        return f"这个目录不能写：{path}（系统目录）。换个普通文件夹吧（比如用户目录下的「文档」）。"
     return ""
 
 

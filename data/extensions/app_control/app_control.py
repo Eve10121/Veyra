@@ -18,6 +18,8 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -39,7 +41,7 @@ PROCESS_TERMINATE = 0x0001
 CREATE_NO_WINDOW = 0x08000000
 
 DEFAULTS = {
-    "mumu_manager": r"E:\MuMuPlayer\nx_main\MuMuManager.exe",
+    "mumu_manager": "",
     "allow_extra": "",
     "wait_seconds": 4,
 }
@@ -198,6 +200,117 @@ def _terminate(pid: int) -> bool:
 def _running(names: set[str]) -> list[dict]:
     lowered = {name.lower() for name in names}
     return [item for item in processes() if item["exe"].lower() in lowered]
+
+
+# —— MuMuManager 定位（不写死任何人的盘符）——
+
+MUMU_MANAGER = "MuMuManager.exe"
+MUMU_PROCESS_NAMES = {"mumunxmain.exe", "mumuplayer.exe"}
+
+
+def _process_image_path(pid: int) -> str:
+    """进程完整路径（QueryFullProcessImageNameW）；拿不到返回空串。"""
+    if not sys.platform.startswith("win"):
+        return ""
+    kernel32 = ctypes.windll.kernel32
+    # PROCESS_QUERY_LIMITED_INFORMATION（Vista+）；老系统退回 QUERY_INFORMATION
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        handle = kernel32.OpenProcess(0x0400, False, int(pid))
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(32768)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _mumu_process_candidates() -> list[Path]:
+    """从正在跑的 MuMuNxMain.exe / MuMuPlayer.exe 所在目录推 MuMuManager.exe。"""
+    found: list[Path] = []
+    try:
+        running = [p for p in processes() if str(p.get("exe", "")).lower() in MUMU_PROCESS_NAMES]
+    except Exception:  # noqa: BLE001 - 枚举失败就当没有
+        return found
+    for proc in running:
+        image = _process_image_path(int(proc.get("pid") or 0))
+        if not image:
+            continue
+        exe = Path(image)
+        for candidate in (
+            exe.parent / MUMU_MANAGER,
+            exe.parent.parent / "nx_main" / MUMU_MANAGER,
+        ):
+            if candidate.is_file():
+                found.append(candidate)
+    return found
+
+
+def _mumu_common_candidates() -> list[Path]:
+    """常见安装目录 + PATH；不写死具体盘符。"""
+    found: list[Path] = []
+    # 每个盘符顶层的便携目录（MuMu 允许装到任意盘，扫一遍存在的盘符，不做全盘搜索）
+    for letter in "CDEFGHIJ":
+        drive = Path(f"{letter}:/")
+        if not drive.is_dir():
+            continue
+        for relative in (
+            "MuMuPlayer/nx_main/MuMuManager.exe",
+            "MuMuPlayer-12.0/nx_main/MuMuManager.exe",
+            "MuMuPlayer-12.0/shell/MuMuManager.exe",
+            "MuMu Player 12/shell/MuMuManager.exe",
+            "MuMu Player 12/nx_main/MuMuManager.exe",
+        ):
+            candidate = drive / relative
+            if candidate.is_file():
+                found.append(candidate)
+
+    roots: list[Path] = []
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        raw = os.environ.get(key)
+        if raw:
+            roots.append(Path(raw) / "Netease")
+    patterns = (
+        "MuMuPlayer*/nx_main/MuMuManager.exe",
+        "MuMuPlayer*/shell/MuMuManager.exe",
+        "MuMu Player 12/shell/MuMuManager.exe",
+        "MuMu Player 12/nx_main/MuMuManager.exe",
+    )
+    for root in roots:
+        for pattern in patterns:
+            try:
+                found.extend(sorted(root.glob(pattern)))
+            except OSError:
+                continue
+    return found
+
+
+def _resolve_mumu_manager(configured: str) -> str:
+    """按 手动配置 → 运行中进程目录 → PATH/常见目录 找 MuMuManager.exe。
+
+    都找不到返回空串；调用方负责给「去扩展页手动填写」的提示。
+    """
+    text = str(configured or "").strip().strip('"')
+    if text:
+        path = Path(text)
+        if path.is_file():
+            return str(path)
+    for candidate in _mumu_process_candidates():
+        if candidate.is_file():
+            return str(candidate)
+    found = shutil.which("MuMuManager")
+    if found:
+        return str(Path(found))
+    for candidate in _mumu_common_candidates():
+        if candidate.is_file():
+            return str(candidate)
+    return ""
 
 
 # —— 名称匹配 ——
@@ -447,9 +560,16 @@ def _mumu_call(manager: Path, args: list[str], timeout: float = 60) -> dict:
 
 def _mumu_shutdown(conf: dict, force: bool = False) -> str:
     """关 MuMu：先关实例，再关主程序（`MuMuManager main close`），最后**按真实进程状态**回报。"""
-    manager = Path(str(conf.get("mumu_manager") or ""))
-    if not manager.is_file():
-        return f"找不到 MuMuManager：{manager}\n（在「扩展」里把「MuMuManager 路径」改对）"
+    configured = str(conf.get("mumu_manager") or "").strip()
+    manager_path = _resolve_mumu_manager(configured)
+    if not manager_path:
+        extra = f"\n（现在填的是：{configured}，这个文件不存在）" if configured else ""
+        return (
+            "找不到 MuMuManager.exe，没法用 MuMu 自带的 CLI 关模拟器。\n"
+            "请到「扩展 → app_control」把「MuMuManager.exe 路径（留空则自动探测）」填上："
+            "文件通常在 <MuMu 安装目录>\\nx_main\\MuMuManager.exe。" + extra
+        )
+    manager = Path(manager_path)
 
     before = mumu_state(manager)
     steps: list[str] = []
