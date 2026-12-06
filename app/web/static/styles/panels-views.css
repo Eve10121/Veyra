@@ -39,6 +39,9 @@
   background: var(--panel-hover);
   border-color: var(--line-strong);
 }
+.panel button.cache-toggle[hidden] {
+  display: none;
+}
 .cache-body {
   border-top: 1px solid var(--line-subtle);
   padding: 4px 24px 20px;

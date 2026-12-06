@@ -19,13 +19,12 @@ import subprocess
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
 
 import httpx
+from agent_core import proxy as net_proxy
 from paths import LOG_DIR, WORKSPACE
 from version import APP_VERSION
 
@@ -39,8 +38,13 @@ UPDATE_LOG = LOG_DIR / "update.log"
 
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
 _dl_lock = threading.Lock()
+_pause_event = threading.Event()
+_cancel_event = threading.Event()
+_dl_token = 0
+_active_response: Any = None
+_proxy_cfg: dict[str, str] = {"mode": "system", "url": ""}
 _state: dict[str, Any] = {
-    "state": "idle",  # idle | downloading | ready | applying | failed
+    "state": "idle",  # idle | downloading | paused | ready | applying | cancelled | failed
     "version": "",
     "mode": "",
     "asset_name": "",
@@ -50,6 +54,31 @@ _state: dict[str, Any] = {
     "file_path": "",
     "error": "",
 }
+
+
+def set_proxy(mode: str = "system", url: str = "") -> None:
+    """由 HTTP 路由把设置页的「网络代理」传进来，下载和版本检查都走它。"""
+    _proxy_cfg["mode"] = net_proxy.normalize_mode(mode)
+    _proxy_cfg["url"] = str(url or "").strip()
+
+
+def _proxy_kwargs(target_url: str) -> dict:
+    kwargs = net_proxy.httpx_kwargs(
+        target_url,
+        mode=_proxy_cfg["mode"],
+        proxy_url=_proxy_cfg["url"],
+    )
+    # 兜底：很多人的「代理地址」填了 127.0.0.1:7897，但下拉仍停在「跟随系统代理」，
+    # 而系统代理又没被探测到。更新是 GitHub 大文件下载，宁可用手填的地址试一下。
+    if (
+        "proxy" not in kwargs
+        and _proxy_cfg["mode"] == "system"
+        and _proxy_cfg["url"]
+    ):
+        clean, err = net_proxy.validate_proxy_url(_proxy_cfg["url"])
+        if clean and not err:
+            kwargs["proxy"] = clean
+    return kwargs
 
 _INSTALLER_UPDATE_SCRIPT = """
 $ErrorActionPreference = 'Continue'
@@ -240,16 +269,25 @@ def _set_state(**fields: Any) -> None:
         _state.update(fields)
 
 
+def _set_state_for(token: int, **fields: Any) -> None:
+    """只允许当前这一轮下载改状态；取消后旧线程的收尾不能覆盖新状态。"""
+    with _dl_lock:
+        if token != _dl_token:
+            return
+        _state.update(fields)
+
+
 def _fetch() -> dict:
-    request = urllib.request.Request(
-        API,
-        headers={
-            "User-Agent": f"Veyra/{APP_VERSION}",
-            "Accept": "application/vnd.github+json",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        return json.loads(response.read().decode("utf-8"))
+    headers = {
+        "User-Agent": f"Veyra/{APP_VERSION}",
+        "Accept": "application/vnd.github+json",
+    }
+    with httpx.Client(
+        timeout=TIMEOUT, follow_redirects=True, **_proxy_kwargs(API)
+    ) as client:
+        response = client.get(API, headers=headers)
+        response.raise_for_status()
+        return response.json()
 
 
 def check(refresh: bool = False) -> dict:
@@ -279,7 +317,7 @@ def check(refresh: bool = False) -> dict:
     }
     try:
         data = _fetch()
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (httpx.HTTPError, TimeoutError, OSError, ValueError) as exc:
         result["ok"] = False
         result["error"] = str(exc) or "网络不可用"
         return result
@@ -330,33 +368,72 @@ def _validate_package(path: Path, mode: str) -> tuple[bool, str]:
     return False, "当前安装方式不支持覆盖更新"
 
 
-def _download_worker(version: str, mode: str, asset_name: str, asset_url: str, expected_size: int) -> None:
+class _DownloadCancelled(Exception):
+    pass
+
+
+def _download_worker(
+    token: int,
+    version: str,
+    mode: str,
+    asset_name: str,
+    asset_url: str,
+    expected_size: int,
+) -> None:
+    global _active_response
     dl_dir = Path(tempfile.gettempdir()) / "veyra-update"
     dl_dir.mkdir(parents=True, exist_ok=True)
     target = dl_dir / Path(asset_name).name
-    part = target.with_suffix(target.suffix + ".part")
+    # 每轮用自己的 .part，取消/重开时旧线程不会把新线程的文件删掉
+    part = target.with_name(f"{target.name}.{token}.part")
     try:
         headers = {"User-Agent": f"Veyra/{APP_VERSION}"}
-        with httpx.stream("GET", asset_url, headers=headers, follow_redirects=True, timeout=60.0) as resp:
+        with httpx.stream(
+            "GET",
+            asset_url,
+            headers=headers,
+            follow_redirects=True,
+            timeout=60.0,
+            **_proxy_kwargs(asset_url),
+        ) as resp:
+            _active_response = resp
             if resp.status_code >= 400:
                 raise RuntimeError(f"下载返回 HTTP {resp.status_code}")
             total = int(resp.headers.get("Content-Length") or expected_size or 0)
             downloaded = 0
-            _set_state(total=total, downloaded=0, percent=0)
+            _set_state_for(token, total=total, downloaded=0, percent=0)
             with part.open("wb") as fh:
                 for chunk in resp.iter_bytes(chunk_size=128 * 1024):
+                    if _cancel_event.is_set():
+                        raise _DownloadCancelled
+                    was_paused = False
+                    while _pause_event.is_set():
+                        if _cancel_event.is_set() or token != _dl_token:
+                            raise _DownloadCancelled
+                        was_paused = True
+                        _set_state_for(token, state="paused")
+                        time.sleep(0.2)
+                    if was_paused:
+                        _set_state_for(token, state="downloading")
+                    if token != _dl_token:
+                        raise _DownloadCancelled
                     if not chunk:
                         continue
                     fh.write(chunk)
                     downloaded += len(chunk)
                     pct = int(downloaded * 100 / total) if total > 0 else 0
-                    _set_state(downloaded=downloaded, total=total, percent=min(pct, 99))
+                    _set_state_for(
+                        token, downloaded=downloaded, total=total, percent=min(pct, 99)
+                    )
+        if token != _dl_token:
+            raise _DownloadCancelled
         part.replace(target)
         ok, err = _validate_package(target, mode)
         if not ok:
             target.unlink(missing_ok=True)
             raise RuntimeError(err)
-        _set_state(
+        _set_state_for(
+            token,
             state="ready",
             downloaded=target.stat().st_size,
             total=target.stat().st_size,
@@ -364,10 +441,53 @@ def _download_worker(version: str, mode: str, asset_name: str, asset_url: str, e
             file_path=str(target),
             error="",
         )
+    except _DownloadCancelled:
+        part.unlink(missing_ok=True)
+        _set_state_for(token, state="cancelled", downloaded=0, percent=0, error="", file_path="")
     except Exception as exc:  # noqa: BLE001
         part.unlink(missing_ok=True)
-        logger.warning("下载桌面端更新包失败：%s", exc)
-        _set_state(state="failed", error=str(exc) or "下载失败")
+        if _cancel_event.is_set() or token != _dl_token:
+            _set_state_for(token, state="cancelled", downloaded=0, percent=0, error="", file_path="")
+        else:
+            logger.warning("下载桌面端更新包失败：%s", exc)
+            _set_state_for(token, state="failed", error=str(exc) or "下载失败")
+    finally:
+        _active_response = None
+
+
+def pause_download() -> tuple[bool, str, dict[str, Any]]:
+    with _dl_lock:
+        if _state["state"] != "downloading":
+            return False, "当前没有正在进行的下载", dict(_state)
+        _pause_event.set()
+        _state.update(state="paused")
+        return True, "", dict(_state)
+
+
+def resume_download() -> tuple[bool, str, dict[str, Any]]:
+    with _dl_lock:
+        if _state["state"] != "paused":
+            return False, "当前下载没有暂停", dict(_state)
+        _pause_event.clear()
+        _state.update(state="downloading")
+        return True, "", dict(_state)
+
+
+def cancel_download() -> tuple[bool, str, dict[str, Any]]:
+    global _dl_token, _active_response
+    with _dl_lock:
+        if _state["state"] not in ("downloading", "paused"):
+            return False, "当前没有正在进行的下载", dict(_state)
+        _cancel_event.set()
+        _dl_token += 1
+        _state.update(state="cancelled", downloaded=0, percent=0, error="", file_path="")
+        resp = _active_response
+    if resp is not None:
+        try:
+            resp.close()  # 打断阻塞在 socket 上的 iter_bytes
+        except Exception:  # noqa: BLE001
+            pass
+    return True, "", update_state()
 
 
 def start_download() -> tuple[bool, str, dict[str, Any]]:
@@ -386,8 +506,9 @@ def start_download() -> tuple[bool, str, dict[str, Any]]:
     if not asset_url or not asset_name:
         return False, "最新 Release 未找到对应 Windows 安装包", update_state()
 
+    global _dl_token
     with _dl_lock:
-        if _state["state"] == "downloading":
+        if _state["state"] in ("downloading", "paused"):
             return True, "", dict(_state)
         if (
             _state["state"] == "ready"
@@ -396,6 +517,10 @@ def start_download() -> tuple[bool, str, dict[str, Any]]:
             and Path(_state["file_path"]).is_file()
         ):
             return True, "", dict(_state)
+        _pause_event.clear()
+        _cancel_event.clear()
+        _dl_token += 1
+        token = _dl_token
         _state.update(
             state="downloading",
             version=str(info["latest"]),
@@ -409,7 +534,14 @@ def start_download() -> tuple[bool, str, dict[str, Any]]:
         )
     threading.Thread(
         target=_download_worker,
-        args=(str(info["latest"]), mode, asset_name, asset_url, int(info.get("asset_size") or 0)),
+        args=(
+            token,
+            str(info["latest"]),
+            mode,
+            asset_name,
+            asset_url,
+            int(info.get("asset_size") or 0),
+        ),
         name="veyra-app-update-dl",
         daemon=True,
     ).start()

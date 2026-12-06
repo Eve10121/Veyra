@@ -90,8 +90,23 @@ def register(router) -> None:
     router.get("/api/app/update")(update_info)
     router.get("/api/app/update/status")(update_status)
     router.post("/api/app/update/download")(update_download)
+    router.post("/api/app/update/pause")(update_pause)
+    router.post("/api/app/update/resume")(update_resume)
+    router.post("/api/app/update/cancel")(update_cancel)
     router.post("/api/app/update/apply")(update_apply)
     router.post("/api/restart")(restart)
+
+
+def _sync_update_proxy(handler) -> None:
+    """把设置页的「网络代理」交给更新模块：检查版本和下载都走它。"""
+    bridge = getattr(handler, "bridge", None)
+    settings = getattr(bridge, "settings", None)
+    if settings is None:
+        return
+    app_update.set_proxy(
+        getattr(settings, "proxy_mode", "system"),
+        getattr(settings, "proxy_url", ""),
+    )
 
 
 def version(handler) -> None:
@@ -100,6 +115,7 @@ def version(handler) -> None:
 
 def update_info(handler) -> None:
     """设置 → 版本与更新：跟 GitHub Releases 的最新 tag 比一次（?refresh=1 跳过缓存）。"""
+    _sync_update_proxy(handler)
     query = parse_qs(urlparse(handler.path).query)
     refresh = str((query.get("refresh") or [""])[0]).strip().lower() in ("1", "true", "yes")
     json_reply(handler, app_update.check(refresh))
@@ -110,11 +126,27 @@ def update_status(handler) -> None:
 
 
 def update_download(handler) -> None:
+    _sync_update_proxy(handler)
     ok, error, st = app_update.start_download()
     if not ok:
         json_reply(handler, {"ok": False, "error": error, "state": st}, 400)
         return
     json_reply(handler, {"ok": True, "state": st})
+
+
+def update_pause(handler) -> None:
+    ok, error, st = app_update.pause_download()
+    json_reply(handler, {"ok": ok, "error": error, "state": st}, 200 if ok else 400)
+
+
+def update_resume(handler) -> None:
+    ok, error, st = app_update.resume_download()
+    json_reply(handler, {"ok": ok, "error": error, "state": st}, 200 if ok else 400)
+
+
+def update_cancel(handler) -> None:
+    ok, error, st = app_update.cancel_download()
+    json_reply(handler, {"ok": ok, "error": error, "state": st}, 200 if ok else 400)
 
 
 def update_apply(handler) -> None:

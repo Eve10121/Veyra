@@ -143,6 +143,126 @@ def test_validate_package_checks_pe_and_zip():
         assert ok3 and not err3
 
 
+def test_proxy_config_is_used_for_update_downloads():
+    old = dict(app_update._proxy_cfg)
+    old_kwargs = app_update.net_proxy.httpx_kwargs
+    try:
+        app_update.set_proxy("custom", "http://127.0.0.1:7897")
+        kwargs = app_update._proxy_kwargs("https://github.com/Eve10121/Veyra")
+        assert kwargs["proxy"] == "http://127.0.0.1:7897"
+        assert kwargs["trust_env"] is False
+
+        app_update.set_proxy("direct")
+        kwargs = app_update._proxy_kwargs("https://github.com/Eve10121/Veyra")
+        assert "proxy" not in kwargs
+
+        # 系统代理没探测到、但手填了代理地址：更新仍应尝试手填的那个
+        app_update.net_proxy.httpx_kwargs = lambda *a, **k: {"trust_env": False}
+        app_update.set_proxy("system", "http://127.0.0.1:7897")
+        kwargs = app_update._proxy_kwargs("https://github.com/Eve10121/Veyra")
+        assert kwargs["proxy"] == "http://127.0.0.1:7897"
+    finally:
+        app_update.net_proxy.httpx_kwargs = old_kwargs
+        app_update._proxy_cfg.update(old)
+
+
+def test_download_pause_resume_cancel_state():
+    old_state = dict(app_update._state)
+    old_token = app_update._dl_token
+    try:
+        app_update._state.update(
+            state="downloading", downloaded=10, total=100, percent=10, version="0.2.0"
+        )
+        ok, _, st = app_update.pause_download()
+        assert ok and st["state"] == "paused"
+
+        ok, _, st = app_update.resume_download()
+        assert ok and st["state"] == "downloading"
+
+        ok, _, st = app_update.cancel_download()
+        assert ok and st["state"] == "cancelled"
+
+        ok, _, st = app_update.pause_download()
+        assert not ok and st["state"] == "cancelled"
+    finally:
+        app_update._pause_event.clear()
+        app_update._cancel_event.clear()
+        app_update._dl_token = old_token
+        app_update._state.clear()
+        app_update._state.update(old_state)
+
+
+def test_download_worker_pauses_and_resumes():
+    import threading
+    import time
+
+    chunks = [b"x" * 65536 for _ in range(40)]
+    old_stream = app_update.httpx.stream
+    old_validate = app_update._validate_package
+    old_token = app_update._dl_token
+    old_state = dict(app_update._state)
+
+    class _FakeResponse:
+        status_code = 200
+        headers = {"Content-Length": str(sum(len(c) for c in chunks))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def iter_bytes(self, chunk_size=0):
+            for chunk in chunks:
+                time.sleep(0.02)
+                yield chunk
+
+        def close(self):
+            pass
+
+    app_update.httpx.stream = lambda *a, **k: _FakeResponse()
+    app_update._validate_package = lambda path, mode: (True, "")
+    app_update._dl_token = 1
+    app_update._pause_event.clear()
+    app_update._cancel_event.clear()
+    app_update._state.update(
+        state="downloading", downloaded=0, total=0, percent=0, version="0.2.0",
+        mode="portable", asset_name="test-pause.zip", file_path="", error="",
+    )
+    worker = threading.Thread(
+        target=app_update._download_worker,
+        args=(1, "0.2.0", "portable", "test-pause.zip", "https://example.com/x.zip", 0),
+        daemon=True,
+    )
+    worker.start()
+    try:
+        deadline = time.time() + 3
+        while app_update.update_state()["downloaded"] == 0 and time.time() < deadline:
+            time.sleep(0.01)
+        assert app_update.pause_download()[0]
+        deadline = time.time() + 1
+        while app_update.update_state()["state"] != "paused" and time.time() < deadline:
+            time.sleep(0.01)
+        before = app_update.update_state()["downloaded"]
+        time.sleep(0.15)
+        assert app_update.update_state()["downloaded"] == before, "暂停后不应继续写入"
+
+        assert app_update.resume_download()[0]
+        worker.join(timeout=3)
+        st = app_update.update_state()
+        assert st["state"] == "ready", st
+        assert Path(st["file_path"]).is_file()
+        Path(st["file_path"]).unlink(missing_ok=True)
+    finally:
+        app_update.httpx.stream = old_stream
+        app_update._validate_package = old_validate
+        app_update._pause_event.clear()
+        app_update._cancel_event.clear()
+        app_update._dl_token = old_token
+        app_update._state.clear()
+        app_update._state.update(old_state)
+
+
 def test_build_apply_script_contains_safety_flags():
     inst_script = app_update._build_apply_script(
         "installer",

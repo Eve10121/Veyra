@@ -72,6 +72,8 @@
             '</div>' +
             '<div style="display:flex;gap:8px;align-items:center">' +
               '<button type="button" class="primary" id="updateInstall" hidden>立即更新</button>' +
+              '<button type="button" class="cache-toggle" id="updatePause" hidden>暂停下载</button>' +
+              '<button type="button" class="cache-toggle" id="updateCancel" hidden>取消下载</button>' +
               '<button type="button" class="cache-toggle" id="updateCheck">检查更新</button>' +
             '</div>' +
           '</div>' +
@@ -327,8 +329,26 @@
       const updateStatus = document.getElementById('updateStatus');
       const updateCheck = document.getElementById('updateCheck');
       const updateInstall = document.getElementById('updateInstall');
+      const updatePause = document.getElementById('updatePause');
+      const updateCancel = document.getElementById('updateCancel');
       let latestUpdateInfo = null;
       let updatePollTimer = null;
+      let updatePhase = 'idle';
+
+      function setUpdateControls(phase) {
+        updatePhase = phase || 'idle';
+        const active = updatePhase === 'downloading' || updatePhase === 'paused';
+        if (updatePause) {
+          updatePause.hidden = !active;
+          updatePause.textContent = updatePhase === 'paused' ? '继续下载' : '暂停下载';
+        }
+        if (updateCancel) updateCancel.hidden = !active;
+        if (updateInstall) {
+          if (active || updatePhase === 'ready') updateInstall.hidden = true;
+          else updateInstall.hidden = !(latestUpdateInfo && latestUpdateInfo.can_apply);
+        }
+        if (updateCheck) updateCheck.hidden = active || updatePhase === 'ready';
+      }
 
       function waitServerBack() {
         const deadline = Date.now() + 90000;
@@ -367,6 +387,7 @@
           updateStatus.textContent = '正在覆盖安装并重启，窗口将自动恢复…';
           waitServerBack();
         } catch (err) {
+          setUpdateControls('idle');
           updateStatus.className = 'status bad';
           updateStatus.textContent = '覆盖更新失败：' + String(err.message || err);
           if (updateInstall) updateInstall.disabled = false;
@@ -377,21 +398,31 @@
       async function pollUpdateDownload() {
         try {
           const st = await (await fetch('/api/app/update/status', { cache: 'no-store' })).json();
-          if (st.state === 'downloading') {
+          if (st.state === 'downloading' || st.state === 'paused') {
             const pct = Number(st.percent || 0);
             const dl = fmtBytes(st.downloaded || 0);
             const tot = st.total ? fmtBytes(st.total) : '';
+            const prefix = st.state === 'paused' ? '已暂停' : '正在下载';
             updateStatus.className = 'status';
             updateStatus.textContent = tot
-              ? `正在下载 v${st.version || ''}（${pct}% · ${dl} / ${tot}）…`
-              : `正在下载 v${st.version || ''}（${dl}）…`;
+              ? `${prefix} v${st.version || ''}（${pct}% · ${dl} / ${tot}）…`
+              : `${prefix} v${st.version || ''}（${dl}）…`;
+            setUpdateControls(st.state);
             return;
           }
           clearInterval(updatePollTimer);
           updatePollTimer = null;
           if (st.state === 'ready') {
+            setUpdateControls('ready');
             await triggerApplyUpdate();
+          } else if (st.state === 'cancelled') {
+            setUpdateControls('idle');
+            updateStatus.className = 'status';
+            updateStatus.textContent = '已取消下载';
+            if (updateInstall) updateInstall.disabled = false;
+            updateCheck.disabled = false;
           } else if (st.state === 'failed') {
+            setUpdateControls('idle');
             updateStatus.className = 'status bad';
             updateStatus.textContent = '下载失败：' + String(st.error || '请检查网络后重试');
             if (updateInstall) updateInstall.disabled = false;
@@ -427,9 +458,16 @@
               : '';
             updateNote.textContent = `最新发布：${String(data.published_at).slice(0, 10)}${modeHint}`;
           }
-          if (data.state && data.state.state === 'downloading' && !updatePollTimer) {
-            if (updateInstall) updateInstall.disabled = true;
-            updatePollTimer = setInterval(pollUpdateDownload, 800);
+          if (data.state && (data.state.state === 'downloading' || data.state.state === 'paused')) {
+            if (!updatePollTimer) {
+              if (updateInstall) updateInstall.disabled = true;
+              updatePollTimer = setInterval(pollUpdateDownload, 800);
+            }
+            setUpdateControls(data.state.state);
+          } else if (data.state && data.state.state === 'ready') {
+            setUpdateControls('ready');
+          } else {
+            setUpdateControls('idle');
           }
         } else if (data.latest) {
           updateStatus.className = 'status good';
@@ -448,6 +486,7 @@
           if (!ok) return;
           updateInstall.disabled = true;
           updateCheck.disabled = true;
+          setUpdateControls('downloading');
           updateStatus.className = 'status';
           updateStatus.textContent = `正在启动 v${info.latest || ''} 下载…`;
           try {
@@ -461,12 +500,14 @@
               throw new Error(data.error || `启动下载失败（${resp.status}）`);
             }
             if (data.state && data.state.state === 'ready') {
+              setUpdateControls('ready');
               await triggerApplyUpdate();
               return;
             }
             if (!updatePollTimer) updatePollTimer = setInterval(pollUpdateDownload, 800);
             pollUpdateDownload();
           } catch (err) {
+            setUpdateControls('idle');
             updateStatus.className = 'status bad';
             updateStatus.textContent = '更新失败：' + String(err.message || err);
             updateInstall.disabled = false;
@@ -497,6 +538,45 @@
       }
 
       updateCheck.onclick = checkUpdate;
+
+      if (updatePause) {
+        updatePause.onclick = async () => {
+          const target = updatePhase === 'paused'
+            ? '/api/app/update/resume'
+            : '/api/app/update/pause';
+          try {
+            const resp = await fetch(target, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+            pollUpdateDownload();
+          } catch (err) {
+            updateStatus.className = 'status bad';
+            updateStatus.textContent = String(err.message || err);
+          }
+        };
+      }
+      if (updateCancel) {
+        updateCancel.onclick = async () => {
+          try {
+            await fetch('/api/app/update/cancel', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+          } catch (_) { /* 页面断开时取消请求失败也无妨 */ }
+          clearInterval(updatePollTimer);
+          updatePollTimer = null;
+          setUpdateControls('idle');
+          updateStatus.className = 'status';
+          updateStatus.textContent = '已取消下载';
+          if (updateInstall) updateInstall.disabled = false;
+          updateCheck.disabled = false;
+        };
+      }
       // 打开设置时静默看一次（后端缓存 10 分钟，不会一直打 GitHub）
       fetch('/api/app/update', { cache: 'no-store' })
         .then((resp) => (resp.ok ? resp.json() : null))
