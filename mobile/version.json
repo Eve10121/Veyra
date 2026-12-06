@@ -1,5 +1,5 @@
 {
-    "versionCode": 38,
-    "versionName": "0.1.21",
-    "notes": "「习惯 → 电脑操作」新增「执行高危工具前先问我」开关：默认免确认，打开后恢复允许/拒绝确认卡；同步更新安全说明。"
+    "versionCode": 39,
+    "versionName": "0.1.22",
+    "notes": "通用 MCP 接入：扩展页可导入/测试外部 MCP 服务（stdio + Streamable HTTP），工具自动接入确认闸门、对话模式隔离与任务过程可视化。"
 }
