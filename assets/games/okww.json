@@ -1,0 +1,29 @@
+{
+  "id": "okww",
+  "name": "鸣潮（OK-WW）",
+  "aliases": ["鸣潮", "okww", "ok-ww", "wuthering waves"],
+  "icon": "",
+  "homepage": "https://github.com/ok-oldking/ok-wuthering-waves",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "ok-oldking/ok-wuthering-waves",
+      "asset_pattern": "ok-ww-win32-China-*.7z|*.zip",
+      "strip_top_dir": true
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "okww",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "ok-ww.exe",
+  "cli_exe": "ok-ww.cmd",
+  "cli_args": [],
+  "game_processes": ["Client-Win64-Shipping.exe"],
+  "requires_admin": true,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 45,
+  "platforms": ["win32"]
+}

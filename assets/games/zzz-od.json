@@ -1,0 +1,29 @@
+{
+  "id": "zzz-od",
+  "name": "绝区零（一条龙）",
+  "aliases": ["绝区零", "zzz", "zzz-od", "一条龙", "zenless"],
+  "icon": "",
+  "homepage": "https://github.com/DoctorReid/ZenlessZoneZero-OneDragon",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "DoctorReid/ZenlessZoneZero-OneDragon",
+      "asset_pattern": "*OneDragon*.zip|*OneDragon*.7z",
+      "strip_top_dir": true
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "ZZZ-OneDragon",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "OneDragon-Launcher.exe",
+  "cli_exe": "OneDragon-Launcher.exe",
+  "cli_args": ["-o"],
+  "game_processes": ["ZenlessZoneZero.exe"],
+  "requires_admin": true,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

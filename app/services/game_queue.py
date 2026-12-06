@@ -1,0 +1,1078 @@
+r"""多游戏日常管家：声明式目录、用户状态、通用执行器、扩展适配器桥接与日常队列。
+
+核心原则：
+1. 现有 maa / m7a 扩展作为高阶适配器保留，不丢精细参数与角色面板能力；
+2. 其余脚本通过 assets/games/*.json 声明清单接入，零代码扩展；
+3. 共用 services.game_lock，确保任意时刻只跑一个游戏脚本；
+4. 用户本地绑定目录（linked）移除时只删配置记录，绝不删磁盘文件。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from paths import ASSETS_DIR, CONFIG_DIR, DATA_DIR
+from services import extensions as ext_assets
+from services import game_lock
+from services import game_reports
+
+logger = logging.getLogger("game_queue")
+
+CATALOG_DIR: Path = ASSETS_DIR / "games"
+STATE_FILE: Path = CONFIG_DIR / "games_state.json"
+MANAGED_DIR: Path = DATA_DIR / "games" / "installed"
+DEFAULT_RESET_HOUR = 5
+
+_state_lock = threading.RLock()
+
+_FAIL_HINTS = (
+    "失败",
+    "未安装",
+    "没装",
+    "找不到",
+    "不存在",
+    "拒绝执行",
+    "超时",
+    "错误",
+    "异常",
+    "无法",
+    "请先",
+    "正在跑",
+    "已停止",
+    "终止",
+)
+
+
+def business_date(now: datetime | None = None, reset_hour: int | None = None) -> str:
+    """按每日刷新线（默认 05:00）计算业务日期 YYYY-MM-DD。"""
+    hour = DEFAULT_RESET_HOUR if reset_hour is None else max(0, min(23, int(reset_hour)))
+    ref = now or datetime.now()
+    shifted = ref - timedelta(hours=hour)
+    return shifted.strftime("%Y-%m-%d")
+
+
+def load_catalog(catalog_dir: Path | None = None) -> list[dict[str, Any]]:
+    """读取 assets/games/*.json 清单目录。"""
+    root = Path(catalog_dir) if catalog_dir is not None else CATALOG_DIR
+    if not root.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for path in sorted(root.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            logger.warning("游戏清单解析失败：%s", path, exc_info=True)
+            continue
+        if not isinstance(data, dict):
+            continue
+        gid = str(data.get("id") or path.stem).strip()
+        name = str(data.get("name") or gid).strip()
+        if not gid:
+            continue
+        item = dict(data)
+        item["id"] = gid
+        item["name"] = name
+        item["aliases"] = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
+        item["sources"] = list(data.get("sources") or [])
+        item["cli_args"] = [str(a) for a in (data.get("cli_args") or [])]
+        item["game_processes"] = [str(p) for p in (data.get("game_processes") or [])]
+        item["requires_admin"] = bool(data.get("requires_admin", False))
+        item["extension_adapter"] = str(data.get("extension_adapter") or "").strip()
+        item["daily_tool"] = str(data.get("daily_tool") or "").strip()
+        item["lock_game"] = str(data.get("lock_game") or gid).strip()
+        item["encoding"] = str(data.get("encoding") or "utf-8").strip() or "utf-8"
+        item["timeout_min"] = max(1, int(data.get("timeout_min") or 45))
+        item["platforms"] = [str(p) for p in (data.get("platforms") or ["win32"])]
+        items.append(item)
+
+    def _sort_key(it: dict[str, Any]) -> tuple[int, str]:
+        gid = it["id"]
+        if gid == "maa":
+            return (0, gid)
+        if gid == "m7a":
+            return (1, gid)
+        return (2, gid)
+
+    items.sort(key=_sort_key)
+    return items
+
+
+def catalog_map(catalog_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+    return {item["id"]: item for item in load_catalog(catalog_dir)}
+
+
+def resolve_game_id(query: str, catalog: list[dict[str, Any]] | None = None) -> str:
+    """把用户输入的游戏 ID / 名称 / 别名解析为标准 game_id。"""
+    raw = str(query or "").strip().lower()
+    if not raw:
+        return ""
+    items = catalog if catalog is not None else load_catalog()
+    for item in items:
+        if item["id"].lower() == raw:
+            return item["id"]
+    for item in items:
+        candidates = [item["name"].lower(), *(a.lower() for a in item.get("aliases") or [])]
+        if raw in candidates:
+            return item["id"]
+    for item in items:
+        candidates = [item["id"].lower(), item["name"].lower(), *(a.lower() for a in item.get("aliases") or [])]
+        if any(raw in cand or cand in raw for cand in candidates if cand):
+            return item["id"]
+    return ""
+
+
+def _read_raw_state(state_file: Path | None = None) -> dict[str, Any]:
+    path = Path(state_file) if state_file is not None else STATE_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    reset_hour = data.get("reset_hour", DEFAULT_RESET_HOUR)
+    try:
+        reset_hour = max(0, min(23, int(reset_hour)))
+    except (TypeError, ValueError):
+        reset_hour = DEFAULT_RESET_HOUR
+    games_map = data.get("games")
+    if not isinstance(games_map, dict):
+        games_map = {}
+    return {"reset_hour": reset_hour, "games": games_map}
+
+
+def _write_raw_state(state: dict[str, Any], state_file: Path | None = None) -> None:
+    path = Path(state_file) if state_file is not None else STATE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _sync_extension_entries(state: dict[str, Any], catalog: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """把已存在的 maa / m7a 扩展自动纳入状态（不覆盖用户已保存的顺序与勾选）。"""
+    games_map: dict[str, Any] = dict(state.get("games") or {})
+    try:
+        exts = {ext.name: ext for ext in ext_assets.discover() if ext.game}
+    except Exception:  # noqa: BLE001
+        exts = {}
+    next_order = max((int(v.get("order", 0)) for v in games_map.values()), default=-1) + 1
+    for gid, manifest in catalog.items():
+        adapter = manifest.get("extension_adapter") or ""
+        if not adapter or adapter not in exts:
+            continue
+        if gid in games_map:
+            continue
+        ext = exts[adapter]
+        games_map[gid] = {
+            "id": gid,
+            "mode": "extension",
+            "path": "",
+            "version": str(ext.version or ""),
+            "in_queue": bool(ext.enabled and ext_assets.install_ok(ext)),
+            "order": next_order,
+            "last_done_date": "",
+        }
+        next_order += 1
+    return {"reset_hour": state["reset_hour"], "games": games_map}
+
+
+def load_state(*, state_file: Path | None = None, catalog_dir: Path | None = None) -> dict[str, Any]:
+    with _state_lock:
+        raw = _read_raw_state(state_file)
+        cat = catalog_map(catalog_dir)
+        return _sync_extension_entries(raw, cat)
+
+
+def add_game(
+    game_id: str,
+    *,
+    mode: str = "link",
+    path: str = "",
+    in_queue: bool = True,
+    version: str = "",
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """添加游戏到管家（支持 link 绑定本地目录，或 managed 托管目录）。"""
+    cat = catalog_map(catalog_dir)
+    gid = resolve_game_id(game_id, list(cat.values()))
+    if not gid or gid not in cat:
+        return False, f"清单里没有这个游戏：{game_id}", None
+    manifest = cat[gid]
+    norm_mode = str(mode or "link").strip().lower()
+    if norm_mode not in ("link", "managed", "extension"):
+        return False, f"不支持的安装模式：{mode}", None
+
+    resolved_path = ""
+    if norm_mode == "link":
+        raw_path = str(path or "").strip()
+        if not raw_path:
+            return False, "请填写本地脚本目录路径。", None
+        target = Path(raw_path).expanduser()
+        if not target.is_dir():
+            return False, f"目录不存在：{target}", None
+        resolved_path = str(target.resolve())
+    elif norm_mode == "managed":
+        target = MANAGED_DIR / gid
+        resolved_path = str(target)
+
+    with _state_lock:
+        state = _sync_extension_entries(_read_raw_state(state_file), cat)
+        games_map = state["games"]
+        existing = games_map.get(gid)
+        order = (
+            int(existing.get("order", 0))
+            if isinstance(existing, dict)
+            else max((int(v.get("order", 0)) for v in games_map.values()), default=-1) + 1
+        )
+        entry = {
+            "id": gid,
+            "mode": norm_mode,
+            "path": resolved_path,
+            "version": str(version or (existing or {}).get("version") or ""),
+            "in_queue": bool(in_queue),
+            "order": order,
+            "last_done_date": str((existing or {}).get("last_done_date") or ""),
+        }
+        games_map[gid] = entry
+        _write_raw_state(state, state_file)
+    return True, f"已添加 {manifest['name']}。", entry
+
+
+def remove_game(
+    game_id: str,
+    *,
+    delete_files: bool = False,
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """移除游戏记录；仅托管模式且显式勾选 delete_files 时清理托管目录，本地绑定永不删文件。"""
+    cat = catalog_map(catalog_dir)
+    gid = resolve_game_id(game_id, list(cat.values())) or str(game_id or "").strip()
+    with _state_lock:
+        state = _read_raw_state(state_file)
+        games_map = state["games"]
+        entry = games_map.get(gid)
+        if not entry:
+            return False, f"未在管家中找到游戏：{game_id}"
+        mode = str(entry.get("mode") or "link")
+        if mode == "extension":
+            return False, "该游戏由内置扩展托管，请在「扩展」页停用，不能直接删除记录。"
+        stored_path = str(entry.get("path") or "")
+        games_map.pop(gid, None)
+        _write_raw_state(state, state_file)
+
+    deleted_dir = False
+    if delete_files and mode == "managed" and stored_path:
+        root = (Path(managed_dir) if managed_dir is not None else MANAGED_DIR).resolve()
+        target = Path(stored_path).resolve()
+        if root in target.parents and target.is_dir():
+            try:
+                shutil.rmtree(target)
+                deleted_dir = True
+            except OSError:
+                logger.warning("删除托管游戏目录失败：%s", target, exc_info=True)
+
+    if deleted_dir:
+        return True, f"已移除 {gid} 并清理托管目录。"
+    return True, f"已移除 {gid}（未删除本地文件）。"
+
+
+def save_queue_order(
+    items: list[dict[str, Any]],
+    *,
+    reset_hour: int | None = None,
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """保存拖拽后的队列顺序、勾选状态与每日刷新时间。"""
+    cat = catalog_map(catalog_dir)
+    with _state_lock:
+        state = _sync_extension_entries(_read_raw_state(state_file), cat)
+        if reset_hour is not None:
+            try:
+                state["reset_hour"] = max(0, min(23, int(reset_hour)))
+            except (TypeError, ValueError):
+                return False, "每日刷新小时必须是 0 到 23 的整数。"
+        games_map = state["games"]
+        for idx, raw in enumerate(items or []):
+            if not isinstance(raw, dict):
+                continue
+            gid = str(raw.get("id") or "").strip()
+            if gid not in games_map:
+                continue
+            games_map[gid]["order"] = idx
+            if "in_queue" in raw:
+                games_map[gid]["in_queue"] = bool(raw.get("in_queue"))
+        _write_raw_state(state, state_file)
+    return True, "队列顺序已保存。"
+
+
+def mark_done_today(
+    game_id: str,
+    *,
+    now: datetime | None = None,
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+) -> str:
+    """记录某款游戏在当前业务日期已完成。"""
+    cat = catalog_map(catalog_dir)
+    with _state_lock:
+        state = _sync_extension_entries(_read_raw_state(state_file), cat)
+        day = business_date(now=now, reset_hour=state["reset_hour"])
+        entry = state["games"].get(game_id)
+        if entry is not None:
+            entry["last_done_date"] = day
+            _write_raw_state(state, state_file)
+        return day
+
+
+def _is_entry_installed(manifest: dict[str, Any], entry: dict[str, Any], ext_map: dict[str, Any]) -> bool:
+    adapter = manifest.get("extension_adapter") or ""
+    if adapter and entry.get("mode") == "extension":
+        ext = ext_map.get(adapter)
+        return bool(ext and ext_assets.install_ok(ext))
+    raw_path = str(entry.get("path") or "").strip()
+    if not raw_path:
+        return False
+    folder = Path(raw_path)
+    if not folder.is_dir():
+        return False
+    cli_exe = str(manifest.get("cli_exe") or "").strip()
+    gui_exe = str(manifest.get("gui_exe") or "").strip()
+    if cli_exe and (folder / cli_exe).is_file():
+        return True
+    if gui_exe and (folder / gui_exe).is_file():
+        return True
+    return False
+
+
+def launch_gui(
+    game_id: str,
+    *,
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """启动游戏脚本的图形界面（用于首次配置）。"""
+    cat = catalog_map(catalog_dir)
+    gid = resolve_game_id(game_id, list(cat.values()))
+    if not gid or gid not in cat:
+        return False, f"未找到游戏：{game_id}"
+    manifest = cat[gid]
+    state = load_state(state_file=state_file, catalog_dir=catalog_dir)
+    entry = state["games"].get(gid) or {}
+    gui_exe = str(manifest.get("gui_exe") or "").strip()
+    if not gui_exe:
+        return False, f"{manifest['name']} 未声明图形界面程序。"
+
+    folder_str = str(entry.get("path") or "").strip()
+    if not folder_str and manifest.get("extension_adapter"):
+        ext = next((e for e in ext_assets.discover() if e.name == manifest["extension_adapter"]), None)
+        if ext:
+            for key in ("maa_dir", "m7a_dir"):
+                val = str(ext.config.get(key) or "").strip()
+                if val:
+                    folder_str = val
+                    break
+    if not folder_str:
+        return False, f"尚未配置 {manifest['name']} 的本地目录。"
+    exe_path = Path(folder_str) / gui_exe
+    if not exe_path.is_file():
+        return False, f"找不到程序：{exe_path}"
+
+    try:
+        if os.name == "nt" and manifest.get("requires_admin"):
+            import ctypes
+
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", str(exe_path), "", str(exe_path.parent), 1
+            )
+            if rc <= 32:
+                return False, f"启动失败或已取消提权（返回码 {rc}）。"
+        else:
+            subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
+    except OSError as exc:
+        return False, f"启动失败：{exc}"
+    return True, f"已启动 {manifest['name']} 图形界面。"
+
+
+@dataclass
+class RunResult:
+    ok: bool
+    exit_code: int | None
+    summary: str
+    tail_logs: list[str]
+    error: str = ""
+
+
+def _infer_adapter_ok(text: str) -> bool:
+    clean = str(text or "").strip()
+    if not clean:
+        return False
+    return not any(hint in clean for hint in _FAIL_HINTS)
+
+
+def _run_extension_adapter(manifest: dict[str, Any]) -> RunResult:
+    """委托现有 maa / m7a 扩展工具执行，内部自行管理 game_lock。"""
+    adapter = str(manifest.get("extension_adapter") or "").strip()
+    tool_name = str(manifest.get("daily_tool") or f"{adapter}_daily").strip()
+    runtimes = ext_assets.load_runtimes()
+    target_tool = None
+    for rt in runtimes:
+        if rt.name != adapter:
+            continue
+        for tool in rt.tools:
+            if tool.name == tool_name:
+                target_tool = tool
+                break
+    if target_tool is None:
+        return RunResult(
+            ok=False,
+            exit_code=-1,
+            summary=f"扩展 {adapter} 未启用或缺少工具 {tool_name}",
+            tail_logs=[],
+            error=f"extension_unavailable:{adapter}",
+        )
+
+    try:
+        raw = asyncio.run(target_tool.call({}))
+    except Exception as exc:  # noqa: BLE001
+        return RunResult(
+            ok=False,
+            exit_code=-1,
+            summary=f"调用 {tool_name} 异常：{exc}",
+            tail_logs=[],
+            error=str(exc),
+        )
+
+    text = str(raw[0] if isinstance(raw, tuple) and raw else raw or "").strip()
+    ok = _infer_adapter_ok(text)
+    lines = text.splitlines()[-game_reports.MAX_TAIL_LINES :]
+    return RunResult(
+        ok=ok,
+        exit_code=0 if ok else 1,
+        summary=text[:240] if text else ("执行完成" if ok else "执行失败"),
+        tail_logs=lines,
+        error="" if ok else (text[:240] or "扩展返回失败"),
+    )
+
+
+class GenericGameRunner:
+    """通用 CLI 执行器：抢占 game_lock、实时抓日志、支持超时与强停。"""
+
+    def run(
+        self,
+        manifest: dict[str, Any],
+        install_dir: Path,
+        *,
+        cancel_event: threading.Event,
+        on_log: Callable[[str], None] | None = None,
+        timeout_s: float | None = None,
+    ) -> RunResult:
+        gid = manifest["id"]
+        lock_name = str(manifest.get("lock_game") or gid)
+        cli_exe = str(manifest.get("cli_exe") or "").strip()
+        if not cli_exe:
+            return RunResult(
+                ok=False,
+                exit_code=-1,
+                summary="清单未配置命令行入口 cli_exe",
+                tail_logs=[],
+                error="missing_cli_exe",
+            )
+        exe_path = install_dir / cli_exe
+        if not exe_path.is_file():
+            return RunResult(
+                ok=False,
+                exit_code=-1,
+                summary=f"找不到可执行文件：{exe_path}",
+                tail_logs=[],
+                error="cli_exe_not_found",
+            )
+
+        ok_lock, reason = game_lock.claim(lock_name, f"game_queue:{gid}")
+        if not ok_lock:
+            return RunResult(
+                ok=False,
+                exit_code=-1,
+                summary=reason or "另一个游戏脚本正在运行",
+                tail_logs=[],
+                error="lock_busy",
+            )
+
+        args = [str(a) for a in (manifest.get("cli_args") or [])]
+        if os.name == "nt" and exe_path.suffix.lower() in (".cmd", ".bat"):
+            cmd = ["cmd.exe", "/c", str(exe_path), *args]
+        else:
+            cmd = [str(exe_path), *args]
+
+        encoding = str(manifest.get("encoding") or "utf-8")
+        limit_s = float(timeout_s if timeout_s is not None else int(manifest.get("timeout_min") or 45) * 60)
+        logs: deque[str] = deque(maxlen=game_reports.MAX_TAIL_LINES)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        proc: subprocess.Popen | None = None
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(install_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+            )
+            game_lock.set_pid(lock_name, proc.pid)
+
+            def _reader() -> None:
+                assert proc is not None and proc.stdout is not None
+                for raw_line in iter(proc.stdout.readline, b""):
+                    line = raw_line.decode(encoding, errors="replace").rstrip("\r\n")
+                    logs.append(line)
+                    if on_log is not None:
+                        try:
+                            on_log(line)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+            reader = threading.Thread(target=_reader, daemon=True)
+            reader.start()
+
+            deadline = time.monotonic() + limit_s
+            timed_out = False
+            cancelled = False
+            while proc.poll() is None:
+                if cancel_event.is_set():
+                    cancelled = True
+                    game_lock.kill(proc.pid)
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    game_lock.kill(proc.pid)
+                    break
+                time.sleep(0.2)
+
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            reader.join(timeout=2)
+
+            tail = list(logs)
+            if cancelled:
+                return RunResult(
+                    ok=False,
+                    exit_code=proc.returncode,
+                    summary="已手动停止或跳过当前游戏",
+                    tail_logs=tail,
+                    error="cancelled",
+                )
+            if timed_out:
+                return RunResult(
+                    ok=False,
+                    exit_code=proc.returncode,
+                    summary=f"执行超时（超过 {int(limit_s)} 秒），已强行终止",
+                    tail_logs=tail,
+                    error="timeout",
+                )
+            code = int(proc.returncode or 0)
+            if code == 0:
+                last_line = tail[-1] if tail else "运行完成"
+                return RunResult(
+                    ok=True,
+                    exit_code=0,
+                    summary=f"执行成功（退出码 0）：{last_line[:120]}",
+                    tail_logs=tail,
+                )
+            last_line = tail[-1] if tail else ""
+            return RunResult(
+                ok=False,
+                exit_code=code,
+                summary=f"执行失败（退出码 {code}）{('：' + last_line[:120]) if last_line else ''}",
+                tail_logs=tail,
+                error=f"exit_code_{code}",
+            )
+        except OSError as exc:
+            winerr = getattr(exc, "winerror", None)
+            if winerr == 740:
+                msg = "该脚本需要管理员权限，当前普通权限无法直接拉起。请先为其配置免 UAC 计划任务或手动以管理员启动。"
+                return RunResult(ok=False, exit_code=-1, summary=msg, tail_logs=list(logs), error="requires_admin")
+            return RunResult(ok=False, exit_code=-1, summary=f"启动进程失败：{exc}", tail_logs=list(logs), error=str(exc))
+        finally:
+            if proc is not None and proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            game_lock.release(lock_name)
+
+
+class GameQueueManager:
+    """多游戏顺序执行队列，带每日刷新线跳过、容错隔离与战报推送。"""
+
+    def __init__(
+        self,
+        *,
+        catalog_dir: Path | None = None,
+        state_file: Path | None = None,
+        reports_dir: Path | None = None,
+        runner: GenericGameRunner | None = None,
+        adapter_runner: Callable[[dict[str, Any]], RunResult] | None = None,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._catalog_dir = catalog_dir
+        self._state_file = state_file
+        self._reports_dir = reports_dir
+        self._runner = runner or GenericGameRunner()
+        self._adapter_runner = adapter_runner or _run_extension_adapter
+        self._now = now_fn or datetime.now
+
+        self._lock = threading.RLock()
+        self._worker: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._skip_event = threading.Event()
+        self._running = False
+        self._current_id = ""
+        self._current_name = ""
+        self._pending_ids: list[str] = []
+        self._completed_ids: list[str] = []
+        self._failed_ids: list[str] = []
+        self._skipped_ids: list[str] = []
+        self._started_at = ""
+        self._live_logs: deque[str] = deque(maxlen=game_reports.MAX_TAIL_LINES)
+        self._last_summary = ""
+
+    def _ordered_entries(self, state: dict[str, Any], cat: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+        rows: list[tuple[int, str, dict[str, Any], dict[str, Any]]] = []
+        for gid, entry in (state.get("games") or {}).items():
+            manifest = cat.get(gid)
+            if not manifest:
+                continue
+            rows.append((int(entry.get("order", 999)), gid, entry, manifest))
+        rows.sort(key=lambda item: (item[0], item[1]))
+        return [(gid, entry, manifest) for _, gid, entry, manifest in rows]
+
+    def start(
+        self,
+        games: list[str] | None = None,
+        *,
+        force: bool = False,
+        proactive: Any = None,
+        sync: bool = False,
+    ) -> tuple[bool, str]:
+        cat = catalog_map(self._catalog_dir)
+        state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
+        now = self._now()
+        today = business_date(now=now, reset_hour=state["reset_hour"])
+
+        with self._lock:
+            if self._running:
+                return False, f"日常队列正在运行（当前：{self._current_name or self._current_id}）。"
+
+            # 检查是否有外部进程已占用游戏锁
+            lock_info = game_lock.current()
+            lock_pid = int(lock_info.get("pid") or 0)
+            if lock_pid and game_lock.alive(lock_pid):
+                holder = str(lock_info.get("game") or "未知游戏")
+                return False, f"当前已有游戏脚本在运行（{holder}，pid={lock_pid}），请等它结束或先停止。"
+
+            targets: list[str] = []
+            already_done: list[str] = []
+            if games:
+                for raw in games:
+                    gid = resolve_game_id(raw, list(cat.values()))
+                    if not gid or gid not in state["games"]:
+                        return False, f"未在管家中添加游戏：{raw}"
+                    if gid in targets:
+                        continue
+                    entry = state["games"][gid]
+                    if not force and str(entry.get("last_done_date") or "") == today:
+                        already_done.append(gid)
+                    else:
+                        targets.append(gid)
+            else:
+                for gid, entry, _ in self._ordered_entries(state, cat):
+                    if not entry.get("in_queue"):
+                        continue
+                    if not force and str(entry.get("last_done_date") or "") == today:
+                        already_done.append(gid)
+                    else:
+                        targets.append(gid)
+
+            if not targets:
+                if already_done:
+                    return False, f"今日（{today}）队列里的游戏已全部完成，无需重复运行。"
+                return False, "队列里没有勾选待执行的游戏。"
+
+            self._stop_event.clear()
+            self._skip_event.clear()
+            self._running = True
+            self._current_id = ""
+            self._current_name = ""
+            self._pending_ids = list(targets)
+            self._completed_ids = []
+            self._failed_ids = []
+            self._skipped_ids = list(already_done)
+            self._started_at = now.strftime("%Y-%m-%d %H:%M:%S")
+            self._live_logs.clear()
+            self._last_summary = ""
+
+        if sync:
+            self._run_loop(targets, proactive=proactive)
+            return True, self._last_summary or "队列执行完成。"
+
+        worker = threading.Thread(
+            target=self._run_loop,
+            args=(targets,),
+            kwargs={"proactive": proactive},
+            name="game-queue-worker",
+            daemon=True,
+        )
+        with self._lock:
+            self._worker = worker
+        worker.start()
+        names = "、".join(cat[g]["name"] for g in targets if g in cat)
+        return True, f"已开始日常队列（共 {len(targets)} 款：{names}）。"
+
+    def run_single(self, game_id: str, *, force: bool = True, proactive: Any = None, sync: bool = False) -> tuple[bool, str]:
+        return self.start([game_id], force=force, proactive=proactive, sync=sync)
+
+    def skip_current(self) -> tuple[bool, str]:
+        with self._lock:
+            if not self._running:
+                return False, "当前没有运行中的队列。"
+            cur = self._current_name or self._current_id or "当前游戏"
+            self._skip_event.set()
+        self._kill_active_lock_process()
+        return True, f"已请求跳过 {cur}，将自动继续下一款。"
+
+    def stop(self) -> tuple[bool, str]:
+        with self._lock:
+            was_running = self._running
+            self._stop_event.set()
+            self._skip_event.set()
+        killed_msg = self._kill_active_lock_process()
+        if was_running:
+            return True, f"已发出停止队列信号。{killed_msg}".strip()
+        if killed_msg:
+            return True, killed_msg
+        return False, "当前没有运行中的队列或游戏脚本。"
+
+    def _kill_active_lock_process(self) -> str:
+        info = game_lock.current()
+        pid = int(info.get("pid") or 0)
+        holder = str(info.get("game") or "")
+        if pid and game_lock.alive(pid):
+            game_lock.kill(pid)
+            if not game_lock.alive(pid):
+                game_lock.release(holder)
+                return f"已终止 {holder or '运行中脚本'}（pid={pid}）。"
+            return f"已向 pid={pid} 发送终止信号。"
+        if holder:
+            game_lock.release(holder)
+        return ""
+
+    def _run_loop(self, targets: list[str], *, proactive: Any = None) -> None:
+        cat = catalog_map(self._catalog_dir)
+        run_summaries: list[str] = []
+        try:
+            for idx, gid in enumerate(targets):
+                if self._stop_event.is_set():
+                    break
+                manifest = cat.get(gid)
+                if not manifest:
+                    continue
+                state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
+                entry = state["games"].get(gid) or {}
+                bdate = business_date(now=self._now(), reset_hour=state["reset_hour"])
+
+                with self._lock:
+                    self._skip_event.clear()
+                    self._current_id = gid
+                    self._current_name = manifest["name"]
+                    self._pending_ids = list(targets[idx + 1 :])
+                    self._live_logs.clear()
+
+                start_dt = self._now()
+                t0 = time.monotonic()
+                result = self._execute_one(manifest, entry)
+                elapsed = round(time.monotonic() - t0, 1)
+                end_dt = self._now()
+
+                game_reports.save_report(
+                    {
+                        "game_id": gid,
+                        "name": manifest["name"],
+                        "business_date": bdate,
+                        "started_at": start_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                        "finished_at": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                        "duration_s": elapsed,
+                        "ok": result.ok,
+                        "exit_code": result.exit_code,
+                        "summary": result.summary,
+                        "tail_logs": result.tail_logs,
+                        "error": result.error,
+                    },
+                    now=end_dt,
+                    base_dir=self._reports_dir,
+                )
+
+                with self._lock:
+                    if result.ok:
+                        self._completed_ids.append(gid)
+                        run_summaries.append(f"{manifest['name']}完成")
+                    else:
+                        self._failed_ids.append(gid)
+                        run_summaries.append(f"{manifest['name']}失败（{result.summary[:40]}）")
+
+                if result.ok:
+                    mark_done_today(
+                        gid,
+                        now=end_dt,
+                        state_file=self._state_file,
+                        catalog_dir=self._catalog_dir,
+                    )
+        finally:
+            with self._lock:
+                done_cnt = len(self._completed_ids)
+                fail_cnt = len(self._failed_ids)
+                stopped = self._stop_event.is_set()
+                self._running = False
+                self._current_id = ""
+                self._current_name = ""
+                self._pending_ids = []
+                prefix = "日常队列已手动停止" if stopped else "日常队列已跑完"
+                detail = "；".join(run_summaries) if run_summaries else "无执行项"
+                self._last_summary = f"{prefix}（成功 {done_cnt}，失败 {fail_cnt}）：{detail}"
+                summary_text = self._last_summary
+
+        self._notify_proactive(proactive, summary_text)
+
+    def _execute_one(self, manifest: dict[str, Any], entry: dict[str, Any]) -> RunResult:
+        adapter = manifest.get("extension_adapter") or ""
+        if adapter and entry.get("mode") == "extension":
+            return self._adapter_runner(manifest)
+
+        raw_path = str(entry.get("path") or "").strip()
+        if not raw_path or not Path(raw_path).is_dir():
+            return RunResult(
+                ok=False,
+                exit_code=-1,
+                summary="尚未绑定有效的本地安装目录",
+                tail_logs=[],
+                error="missing_install_dir",
+            )
+
+        def _on_log(line: str) -> None:
+            with self._lock:
+                self._live_logs.append(line)
+
+        return self._runner.run(
+            manifest,
+            Path(raw_path),
+            cancel_event=self._skip_event,
+            on_log=_on_log,
+        )
+
+    @staticmethod
+    def _notify_proactive(proactive: Any, summary_text: str) -> None:
+        if proactive is None or not summary_text:
+            return
+        prompt = (
+            "游戏日常队列刚跑完，请用自然简短的口吻向主人汇报这次结果，"
+            "详情已保存在游戏战报里，不要照抄日志原文：\n" + summary_text
+        )
+        try:
+            sent = proactive.trigger(prompt, source="游戏日常")
+            if not sent:
+                proactive.set_tray_notice(summary_text, source="游戏日常")
+        except Exception:  # noqa: BLE001
+            logger.debug("推送游戏日常战报失败", exc_info=True)
+
+    def status(self) -> dict[str, Any]:
+        cat = catalog_map(self._catalog_dir)
+        state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
+        today = business_date(now=self._now(), reset_hour=state["reset_hour"])
+
+        total_in_queue = 0
+        done_today = 0
+        for gid, entry, _ in self._ordered_entries(state, cat):
+            if entry.get("in_queue"):
+                total_in_queue += 1
+                if str(entry.get("last_done_date") or "") == today:
+                    done_today += 1
+
+        with self._lock:
+            return {
+                "running": self._running,
+                "current_id": self._current_id,
+                "current_name": self._current_name,
+                "pending_ids": list(self._pending_ids),
+                "completed_ids": list(self._completed_ids),
+                "failed_ids": list(self._failed_ids),
+                "skipped_ids": list(self._skipped_ids),
+                "started_at": self._started_at,
+                "business_date": today,
+                "reset_hour": state["reset_hour"],
+                "done_today": done_today,
+                "total_in_queue": total_in_queue,
+                "live_logs": list(self._live_logs),
+                "last_summary": self._last_summary,
+            }
+
+    def catalog_view(self) -> list[dict[str, Any]]:
+        cat = load_catalog(self._catalog_dir)
+        state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
+        games_map = state.get("games") or {}
+        try:
+            ext_map = {ext.name: ext for ext in ext_assets.discover() if ext.game}
+        except Exception:  # noqa: BLE001
+            ext_map = {}
+
+        result: list[dict[str, Any]] = []
+        for manifest in cat:
+            gid = manifest["id"]
+            entry = games_map.get(gid)
+            added = entry is not None
+            installed = _is_entry_installed(manifest, entry, ext_map) if entry else False
+            result.append(
+                {
+                    "id": gid,
+                    "name": manifest["name"],
+                    "aliases": manifest["aliases"],
+                    "homepage": manifest.get("homepage") or "",
+                    "requires_admin": manifest["requires_admin"],
+                    "extension_adapter": manifest["extension_adapter"],
+                    "gui_exe": manifest.get("gui_exe") or "",
+                    "cli_exe": manifest.get("cli_exe") or "",
+                    "added": added,
+                    "installed": installed,
+                    "mode": str(entry.get("mode") or "") if entry else "",
+                    "path": str(entry.get("path") or "") if entry else "",
+                    "version": str(entry.get("version") or "") if entry else "",
+                }
+            )
+        return result
+
+    def manager_items(self) -> list[dict[str, Any]]:
+        """给「游戏」面板用的卡片列表：合并声明式游戏与现有 maa / m7a 扩展详情。"""
+        cat = catalog_map(self._catalog_dir)
+        state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
+        today = business_date(now=self._now(), reset_hour=state["reset_hour"])
+        latest_reports = game_reports.latest_by_game(base_dir=self._reports_dir)
+
+        try:
+            ext_map = {ext.name: ext for ext in ext_assets.discover() if ext.game}
+        except Exception:  # noqa: BLE001
+            ext_map = {}
+
+        lock_info = game_lock.current()
+        lock_pid = int(lock_info.get("pid") or 0)
+        lock_alive = bool(lock_pid and game_lock.alive(lock_pid))
+        lock_holder = str(lock_info.get("game") or "") if lock_alive else ""
+
+        with self._lock:
+            q_running = self._running
+            q_current = self._current_id
+
+        items: list[dict[str, Any]] = []
+        for gid, entry, manifest in self._ordered_entries(state, cat):
+            adapter = manifest.get("extension_adapter") or ""
+            ext = ext_map.get(adapter) if adapter else None
+            installed = _is_entry_installed(manifest, entry, ext_map)
+            is_running = (q_running and q_current == gid) or (
+                lock_alive and lock_holder == str(manifest.get("lock_game") or gid)
+            )
+            last_report = latest_reports.get(gid)
+            done_today = str(entry.get("last_done_date") or "") == today
+
+            if is_running:
+                status_badge = "running"
+            elif not installed:
+                status_badge = "not_installed"
+            elif done_today:
+                status_badge = "done"
+            elif last_report and not last_report.get("ok"):
+                status_badge = "failed"
+            else:
+                status_badge = "pending"
+
+            features = []
+            config_fields = []
+            tools = []
+            description = ""
+            enabled = True
+            error = ""
+            if ext is not None:
+                enabled = bool(ext.enabled)
+                error = str(ext.error or "")
+                description = str(ext.description or "")
+                tools = [t.get("name", "") for t in ext.tools]
+                features = [
+                    {
+                        "key": key,
+                        "label": str(spec.get("label") or key),
+                        "hint": str(spec.get("hint") or ""),
+                        "value": bool(ext.config.get(key, spec.get("default"))),
+                    }
+                    for key, spec in ext.config_spec.items()
+                    if spec.get("feature")
+                ]
+                config_fields = [
+                    {
+                        "key": key,
+                        "label": str(spec.get("label") or key),
+                        "type": str(spec.get("type") or "string"),
+                        "hint": str(spec.get("hint") or ""),
+                        "value": ext.config.get(key, spec.get("default")),
+                    }
+                    for key, spec in ext.config_spec.items()
+                    if spec.get("game_panel") and not spec.get("hidden")
+                ]
+
+            items.append(
+                {
+                    "id": gid,
+                    "name": manifest["name"],
+                    "ext_name": ext.name if ext is not None else "",
+                    "game": manifest["lock_game"],
+                    "description": description or f"通用脚本（{manifest.get('cli_exe') or '未配置入口'}）",
+                    "homepage": manifest.get("homepage") or "",
+                    "mode": str(entry.get("mode") or "link"),
+                    "path": str(entry.get("path") or ""),
+                    "version": str(entry.get("version") or ""),
+                    "in_queue": bool(entry.get("in_queue")),
+                    "order": int(entry.get("order", 0)),
+                    "last_done_date": str(entry.get("last_done_date") or ""),
+                    "done_today": done_today,
+                    "status": status_badge,
+                    "requires_admin": manifest["requires_admin"],
+                    "extension_adapter": adapter,
+                    "has_gui": bool(manifest.get("gui_exe")),
+                    "installed": installed,
+                    "enabled": enabled,
+                    "error": error,
+                    "tools": tools,
+                    "features": features,
+                    "config": config_fields,
+                    "running": is_running,
+                    "pid": lock_pid if is_running and lock_alive else 0,
+                    "started": str(lock_info.get("started") or "") if is_running and lock_alive else "",
+                    "last_report": last_report,
+                }
+            )
+        return items
+
+
+QUEUE = GameQueueManager()

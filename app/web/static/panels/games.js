@@ -4,37 +4,295 @@
   window.VeyraPanels.games = function (ctx) {
     const { panelEl, escapeHtml } = ctx;
 
-    // —— 游戏：游戏脚本扩展 + 一键停（共用 game-auto.lock，同一时间只跑一个）——
     let gamesTimer = null;
+    let isDragging = false;
+    let addDrawerOpen = false;
+    let reportsDrawerOpen = false;
+    let reportsFilterGame = '';
+    let lastData = null;
 
     function stopGamesPoll() {
-      if (gamesTimer) { clearInterval(gamesTimer); gamesTimer = null; }
+      if (gamesTimer) {
+        clearInterval(gamesTimer);
+        gamesTimer = null;
+      }
     }
 
-    async function gamesRequest(url, body) {
-      const opts = body === undefined ? {} : {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      };
+    async function gamesRequest(url, body, method) {
+      const opts = {};
+      if (method) opts.method = method;
+      if (body !== undefined) {
+        opts.method = method || 'POST';
+        opts.headers = { 'Content-Type': 'application/json' };
+        opts.body = JSON.stringify(body);
+      }
       const resp = await fetch(url, opts);
       return await resp.json().catch(() => ({}));
     }
 
+    const STATUS_LABELS = {
+      running: { text: '运行中', cls: 'good' },
+      done: { text: '今日已完成', cls: 'good' },
+      pending: { text: '待执行', cls: 'idle' },
+      failed: { text: '上次失败', cls: 'bad' },
+      not_installed: { text: '未安装', cls: 'warn' },
+    };
+
+    const MODE_LABELS = {
+      extension: '深度扩展',
+      link: '本地目录',
+      managed: '托管安装',
+    };
+
     async function renderGames() {
+      addDrawerOpen = false;
+      reportsDrawerOpen = false;
+      reportsFilterGame = '';
+
       panelEl.innerHTML =
         '<div class="game-head">' +
-          '<h2>游戏</h2>' +
+          '<div>' +
+            '<h2>游戏管家</h2>' +
+            '<div class="game-progress-row" id="gameProgressRow"></div>' +
+          '</div>' +
           '<div class="game-head-right">' +
             '<span class="game-status-pill" id="gameMeta">读取中…</span>' +
-            '<span id="gameStopAllSlot"></span>' +
+            '<span class="game-head-actions" id="gameHeadActions"></span>' +
           '</div>' +
         '</div>' +
+        '<div id="gameInstallBox" class="form-card game-install-box" hidden></div>' +
+        '<div id="gameAddDrawer" class="form-card game-drawer" hidden></div>' +
+        '<div id="gameReportsDrawer" class="form-card game-drawer" hidden></div>' +
+        '<div id="gameLiveBox" class="form-card game-live-box" hidden></div>' +
         '<div id="gameList"><p class="muted">读取中…</p></div>';
 
       const list = document.getElementById('gameList');
       const meta = document.getElementById('gameMeta');
-      const stopAllSlot = document.getElementById('gameStopAllSlot');
+      const progressRow = document.getElementById('gameProgressRow');
+      const headActions = document.getElementById('gameHeadActions');
+      const installBox = document.getElementById('gameInstallBox');
+      const addDrawer = document.getElementById('gameAddDrawer');
+      const reportsDrawer = document.getElementById('gameReportsDrawer');
+      const liveBox = document.getElementById('gameLiveBox');
+
+      function setMeta(msg) {
+        if (meta && msg) meta.textContent = msg;
+      }
+
+      async function openAddDrawer() {
+        reportsDrawerOpen = false;
+        if (reportsDrawer) reportsDrawer.hidden = true;
+        addDrawerOpen = !addDrawerOpen;
+        if (!addDrawerOpen) {
+          addDrawer.hidden = true;
+          return;
+        }
+        addDrawer.hidden = false;
+        addDrawer.innerHTML = '<p class="muted">正在加载游戏清单…</p>';
+        let catalog = [];
+        let mcInfo = { configured: false, masked: '' };
+        try {
+          const [catRes, mcRes] = await Promise.all([
+            gamesRequest('/api/games/catalog'),
+            gamesRequest('/api/games/mirrorchyan').catch(() => ({})),
+          ]);
+          catalog = catRes.items || [];
+          mcInfo = { configured: Boolean(mcRes.configured), masked: mcRes.masked || '' };
+        } catch (err) {
+          addDrawer.innerHTML = '<p class="muted">加载清单失败：' + escapeHtml(String(err)) + '</p>';
+          return;
+        }
+
+        const optionsHtml = catalog.map((c) => {
+          const suffix = c.added ? '（已添加）' : '';
+          return '<option value="' + escapeHtml(c.id) + '">' + escapeHtml(c.name + suffix) + '</option>';
+        }).join('');
+
+        addDrawer.innerHTML =
+          '<div class="game-drawer-head">' +
+            '<strong>添加游戏（在线安装或绑定本地目录）</strong>' +
+            '<button type="button" id="gameAddClose">关闭</button>' +
+          '</div>' +
+          '<div class="game-add-form">' +
+            '<label>选择游戏' +
+              '<select id="gameAddSelect">' + optionsHtml + '</select>' +
+            '</label>' +
+            '<label>添加方式' +
+              '<select id="gameAddMode">' +
+                '<option value="install">在线自动安装（托管到 data/games/installed）</option>' +
+                '<option value="link">绑定本地已有脚本目录（永不删文件）</option>' +
+              '</select>' +
+            '</label>' +
+            '<label id="gameAddPathWrap" hidden>本地脚本目录路径' +
+              '<input type="text" id="gameAddPath" placeholder="例如 D:\\Games\\ok-ww" />' +
+            '</label>' +
+            '<label class="game-switch">' +
+              '<input type="checkbox" id="gameAddInQueue" checked />' +
+              '加入每日自动队列' +
+            '</label>' +
+            '<div class="game-drawer-hint" id="gameAddHint"></div>' +
+            '<div class="game-drawer-btns">' +
+              '<button type="button" class="primary" id="gameAddSubmit">开始在线安装</button>' +
+            '</div>' +
+            '<details class="game-mc-box">' +
+              '<summary>可选：Mirror酱高速源 CDK（' + (mcInfo.configured ? '已配置 ' + escapeHtml(mcInfo.masked) : '未配置，默认走 GitHub Releases') + '）</summary>' +
+              '<div class="game-mc-row">' +
+                '<input type="password" id="gameMcCdk" placeholder="填入 Mirror酱 CDK，留空保存可清除" />' +
+                '<button type="button" id="gameMcSave">保存 CDK</button>' +
+              '</div>' +
+              '<div class="game-drawer-hint" id="gameMcHint">CDK 单独存放在本机 secret.json，不会进入备份。</div>' +
+            '</details>' +
+          '</div>';
+
+        const sel = document.getElementById('gameAddSelect');
+        const modeSel = document.getElementById('gameAddMode');
+        const pathWrap = document.getElementById('gameAddPathWrap');
+        const pathInput = document.getElementById('gameAddPath');
+        const queueChk = document.getElementById('gameAddInQueue');
+        const hint = document.getElementById('gameAddHint');
+        const closeBtn = document.getElementById('gameAddClose');
+        const submitBtn = document.getElementById('gameAddSubmit');
+        const mcInput = document.getElementById('gameMcCdk');
+        const mcSave = document.getElementById('gameMcSave');
+        const mcHint = document.getElementById('gameMcHint');
+
+        function updateModeUi() {
+          const isLink = modeSel.value === 'link';
+          pathWrap.hidden = !isLink;
+          submitBtn.textContent = isLink ? '确认绑定' : '开始在线安装';
+        }
+        modeSel.onchange = updateModeUi;
+        updateModeUi();
+
+        function updateHint() {
+          const cur = catalog.find((c) => c.id === sel.value);
+          if (!cur) return;
+          const parts = [];
+          if (cur.cli_exe) parts.push('命令行入口：' + cur.cli_exe);
+          if (cur.requires_admin) parts.push('需管理员权限');
+          if (cur.homepage) parts.push('主页：' + cur.homepage);
+          hint.textContent = parts.join(' · ');
+        }
+        sel.onchange = updateHint;
+        updateHint();
+
+        mcSave.onclick = async () => {
+          mcSave.disabled = true;
+          try {
+            const res = await gamesRequest('/api/games/mirrorchyan', { cdk: mcInput.value.trim() });
+            mcHint.textContent = (res && res.message) || '已保存';
+            mcInput.value = '';
+          } catch (err) {
+            mcHint.textContent = '保存失败：' + String(err);
+          } finally {
+            mcSave.disabled = false;
+          }
+        };
+
+        closeBtn.onclick = () => {
+          addDrawerOpen = false;
+          addDrawer.hidden = true;
+        };
+
+        submitBtn.onclick = async () => {
+          submitBtn.disabled = true;
+          const mode = modeSel.value;
+          try {
+            const res = await gamesRequest('/api/games/add', {
+              id: sel.value,
+              mode: mode,
+              path: mode === 'link' ? pathInput.value.trim() : '',
+              in_queue: queueChk.checked,
+            });
+            if (!res || !res.ok) {
+              hint.textContent = '操作失败：' + (res && (res.error || res.message) ? (res.error || res.message) : '请检查参数');
+              submitBtn.disabled = false;
+              return;
+            }
+            setMeta(res.message || '操作已开始');
+            addDrawerOpen = false;
+            addDrawer.hidden = true;
+            await paint();
+          } catch (err) {
+            hint.textContent = '请求出错：' + String(err);
+            submitBtn.disabled = false;
+          }
+        };
+      }
+
+      async function openReportsDrawer(gameId) {
+        addDrawerOpen = false;
+        if (addDrawer) addDrawer.hidden = true;
+        if (reportsDrawerOpen && reportsFilterGame === (gameId || '')) {
+          reportsDrawerOpen = false;
+          reportsDrawer.hidden = true;
+          return;
+        }
+        reportsDrawerOpen = true;
+        reportsFilterGame = gameId || '';
+        reportsDrawer.hidden = false;
+        reportsDrawer.innerHTML = '<p class="muted">正在加载最近 7 天战报…</p>';
+
+        let items = [];
+        try {
+          const q = reportsFilterGame ? '?game_id=' + encodeURIComponent(reportsFilterGame) : '';
+          const res = await gamesRequest('/api/games/reports' + q);
+          items = res.items || [];
+        } catch (err) {
+          reportsDrawer.innerHTML = '<p class="muted">加载战报失败：' + escapeHtml(String(err)) + '</p>';
+          return;
+        }
+
+        const title = reportsFilterGame ? ('运行战报：' + reportsFilterGame) : '最近 7 天运行战报';
+        reportsDrawer.innerHTML =
+          '<div class="game-drawer-head">' +
+            '<strong>' + escapeHtml(title) + '</strong>' +
+            '<button type="button" id="gameReportsClose">关闭</button>' +
+          '</div>' +
+          '<div id="gameReportsBody"></div>';
+
+        document.getElementById('gameReportsClose').onclick = () => {
+          reportsDrawerOpen = false;
+          reportsDrawer.hidden = true;
+        };
+
+        const body = document.getElementById('gameReportsBody');
+        if (!items.length) {
+          body.innerHTML = '<p class="muted">最近 7 天暂无运行战报。</p>';
+          return;
+        }
+        items.forEach((rep) => {
+          const row = document.createElement('div');
+          row.className = 'game-report-item';
+          const badge = rep.ok
+            ? '<span class="status good">成功</span>'
+            : '<span class="status bad">失败</span>';
+          const logs = (rep.tail_logs || []).join('\n');
+          row.innerHTML =
+            '<div class="game-report-top">' +
+              '<span><strong>' + escapeHtml(rep.name || rep.game_id) + '</strong> ' + badge + '</span>' +
+              '<span class="muted">' + escapeHtml(rep.started_at || '') + ' · ' + escapeHtml(String(rep.duration_s || 0)) + 's</span>' +
+            '</div>' +
+            '<div class="game-report-summary">' + escapeHtml(rep.summary || rep.error || '无摘要') + '</div>' +
+            (logs
+              ? '<details class="game-report-logs"><summary>查看尾部日志（' + (rep.tail_logs || []).length + ' 行）</summary><pre>' + escapeHtml(logs) + '</pre></details>'
+              : '');
+          body.append(row);
+        });
+      }
+
+      async function saveCurrentOrder() {
+        const cards = Array.from(list.querySelectorAll('.game-card[data-id]'));
+        const payload = cards.map((card) => {
+          const chk = card.querySelector('.game-queue-chk');
+          return {
+            id: card.dataset.id,
+            in_queue: chk ? chk.checked : true,
+          };
+        });
+        const res = await gamesRequest('/api/games/queue/order', { items: payload });
+        if (res && res.ok) setMeta('队列顺序已保存');
+      }
 
       async function paint() {
         let data;
@@ -44,85 +302,304 @@
           list.innerHTML = '<p class="muted">读不到游戏列表：' + escapeHtml(String(err)) + '</p>';
           return;
         }
-        const items = data.items || [];
+        lastData = data;
+        const queue = data.queue || {};
+        const managerItems = Array.isArray(data.manager)
+          ? data.manager
+          : (data.items || []).map((it) => ({
+              id: it.name || it.game || '',
+              name: it.name || it.game || '',
+              ext_name: it.name || '',
+              game: it.game || '',
+              description: it.description || '',
+              homepage: it.homepage || '',
+              mode: 'extension',
+              path: '',
+              version: '',
+              in_queue: true,
+              order: 0,
+              last_done_date: '',
+              done_today: false,
+              status: it.running ? 'running' : (it.installed === false ? 'not_installed' : 'pending'),
+              requires_admin: false,
+              extension_adapter: it.name || '',
+              has_gui: false,
+              installed: it.installed !== false,
+              enabled: it.enabled !== false,
+              error: it.error || '',
+              tools: it.tools || [],
+              features: it.features || [],
+              config: it.config || [],
+              running: Boolean(it.running),
+              pid: it.pid || 0,
+              started: it.started || '',
+            }));
+        const doneToday = Number(queue.done_today || 0);
+        const totalQueue = Number(queue.total_in_queue || 0);
+        const pct = totalQueue > 0 ? Math.round((doneToday * 100) / totalQueue) : 0;
+
+        progressRow.innerHTML =
+          '<span class="muted">今日日常 ' + doneToday + '/' + totalQueue +
+          ' · 业务日 ' + escapeHtml(queue.business_date || '') +
+          '（' + String(queue.reset_hour ?? 5).padStart(2, '0') + ':00 刷新）</span>' +
+          '<div class="game-progress-bar"><div class="game-progress-fill" style="width:' + pct + '%"></div></div>';
+
         meta.classList.toggle('is-running', Boolean(data.running));
-        meta.textContent = data.running
-          ? '正在跑：' + (data.holder || '未知') +
+        if (queue.running) {
+          meta.textContent = '队列运行中：' + (queue.current_name || queue.current_id || '准备中');
+        } else if (data.running) {
+          meta.textContent = '正在跑：' + (data.holder || '未知') +
             (data.pid ? ' · pid ' + data.pid : '') +
-            (data.started ? ' · ' + data.started : '')
-          : '当前空闲，无运行中脚本';
-        if (stopAllSlot) {
-          stopAllSlot.innerHTML = '';
+            (data.started ? ' · ' + data.started : '');
+        } else {
+          meta.textContent = queue.last_summary || '当前空闲，无运行中脚本';
+        }
+
+        headActions.innerHTML = '';
+        if (queue.running) {
+          const skipBtn = document.createElement('button');
+          skipBtn.type = 'button';
+          skipBtn.textContent = '跳过当前';
+          skipBtn.onclick = async () => {
+            skipBtn.disabled = true;
+            const res = await gamesRequest('/api/games/queue/skip', {});
+            if (res && res.message) setMeta(res.message);
+            await paint();
+          };
+          const stopBtn = document.createElement('button');
+          stopBtn.type = 'button';
+          stopBtn.className = 'danger';
+          stopBtn.textContent = '停止队列';
+          stopBtn.onclick = async () => {
+            stopBtn.disabled = true;
+            const res = await gamesRequest('/api/games/queue/stop', {});
+            if (res && res.message) setMeta(res.message);
+            await paint();
+          };
+          headActions.append(skipBtn, stopBtn);
+        } else {
+          const startBtn = document.createElement('button');
+          startBtn.type = 'button';
+          startBtn.className = 'primary';
+          startBtn.textContent = '开始队列';
+          startBtn.onclick = async () => {
+            startBtn.disabled = true;
+            const res = await gamesRequest('/api/games/queue/start', {});
+            if (res && res.message) setMeta(res.message);
+            await paint();
+          };
+          headActions.append(startBtn);
           if (data.running) {
-            const all = document.createElement('button');
-            all.type = 'button';
-            all.id = 'gameStopAll';
-            all.className = 'danger';
-            all.textContent = '全部停止';
-            all.onclick = async () => {
-              all.disabled = true;
+            const stopAll = document.createElement('button');
+            stopAll.type = 'button';
+            stopAll.id = 'gameStopAll';
+            stopAll.className = 'danger';
+            stopAll.textContent = '全部停止';
+            stopAll.onclick = async () => {
+              stopAll.disabled = true;
               const res = await gamesRequest('/api/games/stop', {});
-              if (res && res.message) meta.textContent = res.message;
+              if (res && res.message) setMeta(res.message);
               await paint();
             };
-            stopAllSlot.append(all);
+            headActions.append(stopAll);
           }
         }
-        if (!items.length) {
-          list.innerHTML = '<p class="muted">还没有游戏脚本。装一个 manifest 里写了 ' +
-            '<code>game</code> 的扩展，这里就会出现。</p>';
+
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.textContent = '+ 添加游戏';
+        addBtn.onclick = openAddDrawer;
+
+        const checkUpdBtn = document.createElement('button');
+        checkUpdBtn.type = 'button';
+        checkUpdBtn.textContent = '检查全部更新';
+        checkUpdBtn.onclick = async () => {
+          checkUpdBtn.disabled = true;
+          checkUpdBtn.textContent = '检查中…';
+          try {
+            const res = await gamesRequest('/api/games/check-updates', {});
+            if (res && res.message) setMeta(res.message);
+            await paint();
+          } finally {
+            checkUpdBtn.disabled = false;
+            checkUpdBtn.textContent = '检查全部更新';
+          }
+        };
+
+        const repBtn = document.createElement('button');
+        repBtn.type = 'button';
+        repBtn.textContent = '战报';
+        repBtn.onclick = () => openReportsDrawer('');
+
+        headActions.append(addBtn, checkUpdBtn, repBtn);
+
+        const inst = data.install || {};
+        if (installBox) {
+          const activeInst = ['checking', 'downloading', 'extracting'].includes(inst.state);
+          if (activeInst || inst.state === 'failed' || inst.state === 'done') {
+            installBox.hidden = false;
+            const pctVal = Math.max(0, Math.min(100, Number(inst.percent || 0)));
+            installBox.innerHTML =
+              '<div class="game-drawer-head">' +
+                '<strong>' + escapeHtml((inst.game_name || inst.game_id || '游戏') + ' · ' + (inst.message || inst.state)) + '</strong>' +
+                (activeInst ? '<button type="button" class="danger" id="gameInstallCancel">取消下载</button>' : '') +
+              '</div>' +
+              (activeInst
+                ? '<div class="game-progress-bar game-install-bar"><div class="game-progress-fill" style="width:' + pctVal + '%"></div></div>'
+                : '');
+            const cancelBtn = document.getElementById('gameInstallCancel');
+            if (cancelBtn) {
+              cancelBtn.onclick = async () => {
+                cancelBtn.disabled = true;
+                const res = await gamesRequest('/api/games/install-cancel', {});
+                if (res && res.message) setMeta(res.message);
+                await paint();
+              };
+            }
+          } else {
+            installBox.hidden = true;
+          }
+        }
+
+        const liveLogs = queue.live_logs || [];
+        if (queue.running && liveLogs.length) {
+          liveBox.hidden = false;
+          liveBox.innerHTML =
+            '<div class="game-drawer-head"><strong>实时日志（' + escapeHtml(queue.current_name || queue.current_id || '') + '）</strong></div>' +
+            '<pre class="game-live-pre">' + escapeHtml(liveLogs.slice(-25).join('\n')) + '</pre>';
+        } else {
+          liveBox.hidden = true;
+        }
+
+        if (!managerItems.length) {
+          list.innerHTML = '<p class="muted">还没有添加游戏。点右上角「+ 添加游戏」绑定本地脚本目录，或启用 MAA / M7A 扩展。</p>';
           return;
         }
-        list.innerHTML = '';
-        // 重绘会把 <details> 的展开状态和没保存的输入一起冲掉，
-        // 而这里每 2 秒重绘一次（刷新"正在跑"状态）——先记下哪些卡片的参数区是开着的
+
         const openConfig = new Set(
           Array.from(list.querySelectorAll('.game-card'))
             .filter((card) => card.querySelector('.game-config[open]'))
-            .map((card) => card.dataset.name || ''),
+            .map((card) => card.dataset.id || ''),
         );
-        items.forEach((item) => {
+
+        list.innerHTML = '';
+        let draggedCard = null;
+
+        managerItems.forEach((item) => {
           const card = document.createElement('div');
           card.className = 'form-card game-card';
-          card.dataset.name = item.name;
-          const badge = item.error
-            ? '<span class="status bad">' + escapeHtml(item.error) + '</span>'
-            : item.running
-              ? '<span class="status good">正在跑' + (item.pid ? ' · pid ' + item.pid : '') + '</span>'
-              : '';
+          card.dataset.id = item.id;
+          card.dataset.name = item.ext_name || item.id;
+          card.draggable = true;
 
-          // 上半：说明（可换行） + 运行态停止按钮或状态胶囊
+          card.addEventListener('dragstart', (ev) => {
+            isDragging = true;
+            draggedCard = card;
+            card.classList.add('is-dragging');
+            if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+          });
+          card.addEventListener('dragover', (ev) => {
+            ev.preventDefault();
+            if (!draggedCard || draggedCard === card) return;
+            const rect = card.getBoundingClientRect();
+            const after = (ev.clientY - rect.top) > rect.height / 2;
+            list.insertBefore(draggedCard, after ? card.nextSibling : card);
+          });
+          card.addEventListener('dragend', async () => {
+            card.classList.remove('is-dragging');
+            draggedCard = null;
+            isDragging = false;
+            await saveCurrentOrder();
+          });
+
+          const stMeta = STATUS_LABELS[item.status] || { text: item.status || '未知', cls: 'idle' };
+          const modeLabel = MODE_LABELS[item.mode] || item.mode;
+          const badgeHtml = item.error
+            ? '<span class="status bad">' + escapeHtml(item.error) + '</span>'
+            : '<span class="status ' + stMeta.cls + '">' + escapeHtml(stMeta.text) +
+              (item.running && item.pid ? ' · pid ' + item.pid : '') + '</span>';
+
           const top = document.createElement('div');
           top.className = 'game-top';
+
           const text = document.createElement('div');
           text.className = 'game-text';
-          text.innerHTML =
-            '<div class="ext-title-row">' +
-              '<span class="ext-name">' + escapeHtml(item.name) + '</span>' +
-              '<span class="mem-tag">' + escapeHtml(item.game) + '</span>' +
-            '</div>' +
-            '<div class="game-desc">' + escapeHtml(item.description || '') + '</div>' +
-            '<div class="game-line">' +
-              (badge ? badge + ' · ' : '') +
-              '工具：' + escapeHtml((item.tools || []).join('、') || '—') +
-            '</div>';
 
-          // 没检测到本机安装：给官网链接，别让用户对着一排开关猜
-          if (item.installed === false && item.homepage) {
+          const titleRow = document.createElement('div');
+          titleRow.className = 'ext-title-row';
+
+          const dragHandle = document.createElement('span');
+          dragHandle.className = 'game-drag-handle';
+          dragHandle.title = '拖拽调整队列顺序';
+          dragHandle.textContent = '⋮⋮';
+
+          const qLabel = document.createElement('label');
+          qLabel.className = 'game-queue-toggle';
+          qLabel.title = '勾选后纳入「开始队列」自动执行';
+          const qChk = document.createElement('input');
+          qChk.type = 'checkbox';
+          qChk.className = 'game-queue-chk';
+          qChk.checked = !!item.in_queue;
+          qChk.onchange = async () => {
+            await saveCurrentOrder();
+            await paint();
+          };
+          qLabel.append(qChk);
+
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'ext-name';
+          nameSpan.textContent = item.name;
+
+          const modeTag = document.createElement('span');
+          modeTag.className = 'mem-tag';
+          modeTag.textContent = modeLabel;
+
+          titleRow.append(dragHandle, qLabel, nameSpan, modeTag);
+          if (item.version) {
+            const verTag = document.createElement('span');
+            verTag.className = 'mem-tag';
+            verTag.textContent = item.version.startsWith('v') ? item.version : ('v' + item.version);
+            titleRow.append(verTag);
+          }
+          if (item.has_update) {
+            const updTag = document.createElement('span');
+            updTag.className = 'status warn game-update-dot';
+            updTag.textContent = '有新版 ' + (item.latest_version || '');
+            titleRow.append(updTag);
+          }
+          text.append(titleRow);
+
+          const desc = document.createElement('div');
+          desc.className = 'game-desc';
+          desc.textContent = item.description || '';
+          text.append(desc);
+
+          const line = document.createElement('div');
+          line.className = 'game-line';
+          line.innerHTML = badgeHtml +
+            (item.last_done_date ? ' · 最近完成：' + escapeHtml(item.last_done_date) : '') +
+            (item.path ? ' · 目录：' + escapeHtml(item.path) : '');
+          text.append(line);
+
+          if (!item.installed && item.homepage) {
             const hint = document.createElement('div');
             hint.className = 'game-install-hint';
-            hint.append(document.createTextNode('未检测到安装：去 '));
+            hint.append(document.createTextNode('未检测到可执行文件：可前往 '));
             const link = document.createElement('a');
             link.href = item.homepage;
             link.target = '_blank';
             link.rel = 'noopener';
-            link.textContent = item.name + ' 官网';
+            link.textContent = item.name + ' 主页';
             hint.append(link);
-            hint.append(document.createTextNode(' 下载安装，装好后到「扩展」页填写安装目录。'));
+            hint.append(document.createTextNode(' 下载，或检查绑定目录。'));
             text.append(hint);
           }
 
           top.append(text);
+
+          const actions = document.createElement('div');
+          actions.className = 'game-card-actions';
+
           if (item.running) {
             const stopBtn = document.createElement('button');
             stopBtn.type = 'button';
@@ -130,22 +607,85 @@
             stopBtn.textContent = '停止运行';
             stopBtn.onclick = async () => {
               stopBtn.disabled = true;
-              stopBtn.textContent = '停止中…';
-              const res = await gamesRequest('/api/games/stop', { name: item.name });
-              if (res && res.message) meta.textContent = res.message;
+              const res = item.ext_name
+                ? await gamesRequest('/api/games/stop', { name: item.ext_name })
+                : await gamesRequest('/api/games/queue/stop', {});
+              if (res && res.message) setMeta(res.message);
               await paint();
             };
-            top.append(stopBtn);
+            actions.append(stopBtn);
           } else {
-            const pill = document.createElement('span');
-            pill.className = 'mm-pill';
-            pill.textContent = item.enabled ? '空闲中' : '未启用';
-            top.append(pill);
+            const runBtn = document.createElement('button');
+            runBtn.type = 'button';
+            runBtn.className = 'primary';
+            runBtn.textContent = '单跑日常';
+            runBtn.onclick = async () => {
+              runBtn.disabled = true;
+              const res = await gamesRequest('/api/games/' + encodeURIComponent(item.id) + '/run', { force: true });
+              if (res && res.message) setMeta(res.message);
+              await paint();
+            };
+            actions.append(runBtn);
           }
+
+          if (item.has_gui) {
+            const guiBtn = document.createElement('button');
+            guiBtn.type = 'button';
+            guiBtn.textContent = '启动 GUI';
+            guiBtn.onclick = async () => {
+              guiBtn.disabled = true;
+              const res = await gamesRequest('/api/games/' + encodeURIComponent(item.id) + '/gui', {});
+              if (res && res.message) setMeta(res.message);
+              guiBtn.disabled = false;
+            };
+            actions.append(guiBtn);
+          }
+
+          if (item.mode === 'managed') {
+            const updBtn = document.createElement('button');
+            updBtn.type = 'button';
+            updBtn.textContent = item.has_update ? '更新到新版' : '更新';
+            updBtn.onclick = async () => {
+              updBtn.disabled = true;
+              const res = await gamesRequest('/api/games/' + encodeURIComponent(item.id) + '/update', {});
+              if (res && res.message) setMeta(res.message);
+              await paint();
+            };
+            actions.append(updBtn);
+          }
+
+          const cardRepBtn = document.createElement('button');
+          cardRepBtn.type = 'button';
+          cardRepBtn.textContent = '战报';
+          cardRepBtn.onclick = () => openReportsDrawer(item.id);
+          actions.append(cardRepBtn);
+
+          if (item.mode !== 'extension') {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.textContent = '移除';
+            delBtn.title = item.mode === 'managed'
+              ? '移除记录，可选清理托管安装目录'
+              : '仅移除记录，不删除本地磁盘文件';
+            delBtn.onclick = async () => {
+              delBtn.disabled = true;
+              let deleteFiles = false;
+              if (item.mode === 'managed' && typeof window.confirm === 'function') {
+                deleteFiles = window.confirm('是否同时删除托管安装目录？点「取消」则仅移除记录保留文件。');
+              }
+              const q = deleteFiles ? '?delete_files=1' : '';
+              const res = await gamesRequest('/api/games/' + encodeURIComponent(item.id) + q, {}, 'DELETE');
+              if (res && res.message) setMeta(res.message);
+              await paint();
+            };
+            actions.append(delBtn);
+          }
+
+          top.append(actions);
           card.append(top);
 
-          // 下半：功能开关（manifest 的 features），改完立刻重建 agent
-          if (!item.error && (item.features || []).length) {
+          // 保留原有 maa / m7a 功能开关
+          if (!item.error && item.ext_name && (item.features || []).length) {
             const box = document.createElement('div');
             box.className = 'game-features';
             item.features.forEach((feat) => {
@@ -162,17 +702,17 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                      name: item.name,
+                      name: item.ext_name,
                       values: { [feat.key]: input.checked },
                     }),
                   });
-                  const data = await resp.json().catch(() => ({}));
-                  if (!resp.ok || data.error) {
-                    throw new Error(data.error || ('保存失败（' + resp.status + '）'));
+                  const rdata = await resp.json().catch(() => ({}));
+                  if (!resp.ok || rdata.error) {
+                    throw new Error(rdata.error || ('保存失败（' + resp.status + '）'));
                   }
                 } catch (err) {
                   input.checked = !input.checked;
-                  meta.textContent = '没存上：' + String(err);
+                  setMeta('没存上：' + String(err));
                 } finally {
                   input.disabled = false;
                   await paint();
@@ -185,13 +725,13 @@
             card.append(box);
           }
 
-          // 下半之二：任务参数（manifest 里标了 game_panel 的配置项）。
-          if (!item.error && (item.config || []).length) {
+          // 保留原有 maa / m7a 精细参数区
+          if (!item.error && item.ext_name && (item.config || []).length) {
             const box = document.createElement('details');
             box.className = 'game-config';
-            if (openConfig.has(item.name)) box.open = true;
+            if (openConfig.has(item.id)) box.open = true;
             const summary = document.createElement('summary');
-            summary.textContent = item.name === 'maa'
+            summary.textContent = item.ext_name === 'maa'
               ? '任务参数（留空跟随 MAA 设置）'
               : '任务参数（留空使用默认设置）';
             box.append(summary);
@@ -231,16 +771,16 @@
                 const resp = await fetch('/api/extensions/config', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ name: item.name, values }),
+                  body: JSON.stringify({ name: item.ext_name, values }),
                 });
-                const data = await resp.json().catch(() => ({}));
-                if (!resp.ok || data.error) {
-                  throw new Error(data.error || ('保存失败（' + resp.status + '）'));
+                const rdata = await resp.json().catch(() => ({}));
+                if (!resp.ok || rdata.error) {
+                  throw new Error(rdata.error || ('保存失败（' + resp.status + '）'));
                 }
-                meta.textContent = '参数已保存';
+                setMeta('参数已保存');
                 await paint();
               } catch (err) {
-                meta.textContent = '没存上：' + String(err);
+                setMeta('没存上：' + String(err));
                 save.disabled = false;
               }
             };
@@ -255,48 +795,11 @@
 
       await paint();
       stopGamesPoll();
-      // 参数区开着的时候不要自动重绘：会把没保存的输入冲掉，折叠也会被收回去
       gamesTimer = setInterval(() => {
-        if (!list.querySelector('.game-config[open]')) paint();
+        if (isDragging || addDrawerOpen || reportsDrawerOpen) return;
+        if (list.querySelector('.game-config[open]')) return;
+        paint();
       }, 2000);
-    }
-
-    // 一键安装：轮询 /api/extensions/install，把进度写在按钮旁边
-    async function pollInstall(note, btn, name) {
-      for (let i = 0; i < 3600; i += 1) {
-        await new Promise((r) => setTimeout(r, 1000));
-        let st = {};
-        try {
-          const data = await (await fetch('/api/extensions/install')).json();
-          st = data.status || {};
-        } catch (_) {
-          continue;
-        }
-        if (st.name && st.name !== name) {
-          note.textContent = '另一个安装任务在跑…';
-          continue;
-        }
-        if (st.state === 'running') {
-          note.textContent = st.message || '安装中…';
-          continue;
-        }
-        if (st.state === 'done') {
-          note.textContent = st.message || '装好了';
-          btn.hidden = true;
-          setTimeout(() => renderExtensions(), 1200);
-          return;
-        }
-        if (st.state === 'error') {
-          note.textContent = '安装失败：' + (st.message || '原因不明');
-          btn.disabled = false;
-          return;
-        }
-        note.textContent = '任务好像已经结束了，刷新面板看看';
-        btn.disabled = false;
-        return;
-      }
-      note.textContent = '等太久了，刷新面板看看进度';
-      btn.disabled = false;
     }
 
     return { render: renderGames, stopPoll: stopGamesPoll };

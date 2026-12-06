@@ -1,0 +1,31 @@
+{
+  "id": "maa",
+  "name": "明日方舟（MAA）",
+  "aliases": ["明日方舟", "方舟", "maa", "arknights"],
+  "icon": "",
+  "homepage": "https://maa.plus/",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "MaaAssistantArknights/MaaAssistantArknights",
+      "asset_pattern": "MAA-*-win-x86_64.zip",
+      "strip_top_dir": false
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "MAA",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "MAA.exe",
+  "cli_exe": "MAA.exe",
+  "cli_args": [],
+  "game_processes": ["Arknights.exe"],
+  "requires_admin": false,
+  "extension_adapter": "maa",
+  "daily_tool": "maa_daily",
+  "lock_game": "arknights",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

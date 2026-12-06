@@ -1,0 +1,31 @@
+{
+  "id": "m7a",
+  "name": "崩坏：星穹铁道（M7A）",
+  "aliases": ["星铁", "崩铁", "星穹铁道", "三月七", "m7a", "starrail"],
+  "icon": "",
+  "homepage": "https://m7a.top/",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "moesnow/March7thAssistant",
+      "asset_pattern": "March7thAssistant*.zip|March7thAssistant*.7z",
+      "strip_top_dir": true
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "M7A",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "March7th Launcher.exe",
+  "cli_exe": "m7a.exe",
+  "cli_args": ["main"],
+  "game_processes": ["StarRail.exe"],
+  "requires_admin": true,
+  "extension_adapter": "m7a",
+  "daily_tool": "m7a_daily",
+  "lock_game": "starrail",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

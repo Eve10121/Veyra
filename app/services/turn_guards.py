@@ -509,6 +509,8 @@ def looks_like_game_daily(text: str) -> bool:
     value = (text or "").strip()
     if not value or len(value) > 24:
         return False
+    if any(word in value for word in ("队列", "全部", "所有")):
+        return False
     return any(word in value.lower() for word in _DAILY_WORDS)
 
 

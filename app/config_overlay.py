@@ -81,6 +81,7 @@ SECRET_KEYS = (
     "summary_api_key",
     "search_api_key",
     "embedding_api_key",
+    "mirrorchyan_cdk",
 )
 
 THINKING_CHOICES = ("disabled", "enabled", "auto")
@@ -572,7 +573,7 @@ def apply(settings, overrides: dict[str, Any], secret: dict[str, str] | None = N
         if key in EDITABLE and getattr(settings, key, None) != value:
             changes[key] = value
     for key, value in (secret or {}).items():
-        if key in SECRET_KEYS and getattr(settings, key, None) != value:
+        if key in SECRET_KEYS and hasattr(settings, key) and getattr(settings, key, None) != value:
             changes[key] = value
     return replace(settings, **changes) if changes else settings
 

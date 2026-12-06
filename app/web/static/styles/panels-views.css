@@ -1640,3 +1640,139 @@
   .start-links { align-items: flex-start; flex-direction: column; gap: 6px; }
 }
 
+
+/* —— 多游戏管家新增样式 —— */
+.game-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.game-progress-bar {
+  width: 140px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.game-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.game-head-actions,
+.game-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.game-drag-handle {
+  cursor: grab;
+  color: var(--muted);
+  user-select: none;
+  font-size: 14px;
+  padding-right: 2px;
+}
+.game-card.is-dragging {
+  opacity: 0.55;
+  outline: 1px dashed var(--accent);
+}
+.game-queue-toggle {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.game-drawer {
+  margin-bottom: 12px;
+}
+.game-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.game-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.game-add-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.game-add-form label.game-switch {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.game-drawer-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+.game-drawer-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.game-report-item {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.game-report-item:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+.game-report-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.game-report-summary {
+  margin-top: 4px;
+  font-size: 13px;
+}
+.game-report-logs pre,
+.game-live-pre {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.game-install-box {
+  margin-bottom: 12px;
+}
+.game-install-bar {
+  width: 100%;
+  height: 8px;
+}
+.game-mc-box {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.game-mc-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.game-mc-row input {
+  flex: 1;
+}
+.game-update-dot {
+  font-size: 11px;
+}

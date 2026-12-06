@@ -1,0 +1,29 @@
+{
+  "id": "bettergi",
+  "name": "原神（BetterGI）",
+  "aliases": ["原神", "bettergi", "bgi", "genshin"],
+  "icon": "",
+  "homepage": "https://bgi.huiyadan.com/",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "babalae/better-genshin-impact",
+      "asset_pattern": "BetterGI_*.7z|BetterGI_*.zip",
+      "strip_top_dir": true
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "BetterGI",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "BetterGI.exe",
+  "cli_exe": "BetterGI.exe",
+  "cli_args": ["startOneDragon"],
+  "game_processes": ["YuanShen.exe", "GenshinImpact.exe"],
+  "requires_admin": true,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 60,
+  "platforms": ["win32"]
+}

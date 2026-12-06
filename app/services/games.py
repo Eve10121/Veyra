@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 from services import extensions as ext_assets
+from services import game_installer
 from services import game_lock
+from services import game_queue
 
 
 def _running() -> tuple[dict, int]:
@@ -67,21 +69,35 @@ def view() -> dict:
             }
         )
     items.sort(key=lambda item: item["name"])
+    queue_status = game_queue.QUEUE.status()
+    updates = game_installer.cached_updates()
+    manager_items = game_queue.QUEUE.manager_items()
+    for it in manager_items:
+        upd = updates.get(it["id"]) or {}
+        it["latest_version"] = str(upd.get("latest_version") or "")
+        it["has_update"] = bool(upd.get("has_update", False))
+        it["update_error"] = str(upd.get("error") or "")
     return {
         "items": items,
-        "running": bool(pid),
-        "holder": holder if pid else "",
+        "manager": manager_items,
+        "queue": queue_status,
+        "install": game_installer.status(),
+        "mirrorchyan": game_installer.mirrorchyan_status(),
+        "running": bool(pid) or bool(queue_status.get("running")),
+        "holder": holder if pid else str(queue_status.get("current_id") or ""),
         "pid": pid,
-        "started": str(lock.get("started") or "") if pid else "",
-        "stray": bool(pid) and not any(item["running"] for item in items),
+        "started": str(lock.get("started") or "") if pid else str(queue_status.get("started_at") or ""),
+        "stray": bool(pid) and not any(item["running"] for item in items) and not bool(queue_status.get("running")),
     }
 
 
 def stop(name: str = "") -> tuple[bool, str]:
     """停掉正在跑的那一轮。
 
-    `name` 给了就只停这个扩展（且游戏名要对得上）；空 = 停当前持锁的那个。
+    `name` 给了就只停这个扩展（且游戏名要对得上）；空 = 停整个队列与当前持锁的脚本。
     """
+    if not name and game_queue.QUEUE.status().get("running"):
+        return game_queue.QUEUE.stop()
     lock, pid = _running()
     if not pid:
         game_lock.release(str(lock.get("game") or ""))

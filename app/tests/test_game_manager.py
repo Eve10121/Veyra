@@ -1,0 +1,416 @@
+"""多游戏管家单元测试：声明式目录、05:00 刷新线、已完成跳过、失败隔离、互斥锁、7 天战报清理与路由。"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
+from unittest import mock
+
+APP_DIR = Path(__file__).resolve().parents[1]
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from server import routes_games
+from server.http import Router
+from services import game_lock, game_queue, game_reports, game_tools, turn_guards
+
+
+def _write_manifest(folder: Path, gid: str, name: str, cli_exe: str = "run.cmd") -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "id": gid,
+        "name": name,
+        "aliases": [gid, name],
+        "gui_exe": "gui.exe",
+        "cli_exe": cli_exe,
+        "cli_args": [],
+        "requires_admin": False,
+        "extension_adapter": "",
+    }
+    (folder / f"{gid}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def test_catalog_loads_builtin_eight_manifests():
+    items = game_queue.load_catalog()
+    ids = {item["id"] for item in items}
+    expected = {"maa", "m7a", "okww", "bettergi", "zzz-od", "m9a", "alas", "ok-gf2"}
+    assert expected.issubset(ids)
+    assert game_queue.resolve_game_id("鸣潮", items) == "okww"
+    assert game_queue.resolve_game_id("星铁", items) == "m7a"
+    assert game_queue.resolve_game_id("1999", items) == "m9a"
+    assert game_queue.resolve_game_id("bettergi", items) == "bettergi"
+
+
+def test_business_date_reset_boundary():
+    before_reset = datetime(2026, 12, 6, 4, 59, 59)
+    at_reset = datetime(2026, 12, 6, 5, 0, 0)
+    assert game_queue.business_date(before_reset, reset_hour=5) == "2026-12-05"
+    assert game_queue.business_date(at_reset, reset_hour=5) == "2026-12-06"
+    assert game_queue.business_date(datetime(2026, 12, 6, 3, 30, 0), reset_hour=4) == "2026-12-05"
+
+
+def test_add_and_remove_linked_game_never_deletes_user_files():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        cat_dir = tmp_path / "catalog"
+        state_file = tmp_path / "games_state.json"
+        user_dir = tmp_path / "my_okww"
+        user_dir.mkdir()
+        marker = user_dir / "user_config.yaml"
+        marker.write_text("keep: true\n", encoding="utf-8")
+        _write_manifest(cat_dir, "okww", "鸣潮")
+
+        ok, _, entry = game_queue.add_game(
+            "okww", mode="link", path=str(user_dir), state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok and entry is not None
+        assert entry["mode"] == "link"
+
+        ok_rm, msg = game_queue.remove_game(
+            "okww", delete_files=True, state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok_rm
+        assert "未删除本地文件" in msg
+        assert marker.is_file()
+
+
+def test_queue_skips_done_today_and_isolates_failure():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        with mock.patch.object(game_lock, "LOCK_FILE", tmp_path / "game-auto.lock"):
+            cat_dir = tmp_path / "catalog"
+            state_file = tmp_path / "games_state.json"
+            reports_dir = tmp_path / "reports"
+            _write_manifest(cat_dir, "g_done", "已完成游戏")
+            _write_manifest(cat_dir, "g_fail", "失败游戏")
+            _write_manifest(cat_dir, "g_ok", "成功游戏")
+
+            for gid in ("g_done", "g_fail", "g_ok"):
+                d = tmp_path / gid
+                d.mkdir()
+                (d / "run.cmd").write_text("@echo off\n", encoding="utf-8")
+                ok, _, _ = game_queue.add_game(
+                    gid,
+                    mode="link",
+                    path=str(d),
+                    in_queue=True,
+                    state_file=state_file,
+                    catalog_dir=cat_dir,
+                )
+                assert ok
+
+            fixed_now = datetime(2026, 12, 6, 10, 0, 0)
+            game_queue.mark_done_today(
+                "g_done", now=fixed_now, state_file=state_file, catalog_dir=cat_dir
+            )
+
+            executed: list[str] = []
+
+            class FakeRunner(game_queue.GenericGameRunner):
+                def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                    gid = manifest["id"]
+                    executed.append(gid)
+                    if gid == "g_fail":
+                        return game_queue.RunResult(
+                            ok=False,
+                            exit_code=1,
+                            summary="脚本报错",
+                            tail_logs=["err line"],
+                            error="exit_code_1",
+                        )
+                    return game_queue.RunResult(
+                        ok=True, exit_code=0, summary="全部完成", tail_logs=["ok line"]
+                    )
+
+            notices: list[tuple[str, str]] = []
+
+            class FakeProactive:
+                def trigger(self, text: str, source: str = "") -> bool:
+                    notices.append((source, text))
+                    return True
+
+                def set_tray_notice(self, text: str, source: str = "") -> None:
+                    notices.append(("tray", text))
+
+            mgr = game_queue.GameQueueManager(
+                catalog_dir=cat_dir,
+                state_file=state_file,
+                reports_dir=reports_dir,
+                runner=FakeRunner(),
+                now_fn=lambda: fixed_now,
+            )
+            ok, summary = mgr.start(proactive=FakeProactive(), sync=True)
+            assert ok
+            assert executed == ["g_fail", "g_ok"]
+            assert "成功 1，失败 1" in summary
+
+            state = game_queue.load_state(state_file=state_file, catalog_dir=cat_dir)
+            assert state["games"]["g_ok"]["last_done_date"] == "2026-12-06"
+            assert state["games"]["g_fail"]["last_done_date"] == ""
+
+            reps = game_reports.list_reports(now=fixed_now, base_dir=reports_dir)
+            assert len(reps) == 2
+            assert {r["game_id"] for r in reps} == {"g_fail", "g_ok"}
+            assert notices and notices[0][0] == "游戏日常"
+
+            executed.clear()
+            ok2, _ = mgr.start(sync=True)
+            assert ok2
+            assert executed == ["g_fail"]
+
+
+def test_queue_respects_game_lock_exclusion():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        lock_file = tmp_path / "game-auto.lock"
+        with mock.patch.object(game_lock, "LOCK_FILE", lock_file):
+            cat_dir = tmp_path / "catalog"
+            state_file = tmp_path / "games_state.json"
+            _write_manifest(cat_dir, "okww", "鸣潮")
+            d = tmp_path / "okww"
+            d.mkdir()
+            game_queue.add_game(
+                "okww", mode="link", path=str(d), state_file=state_file, catalog_dir=cat_dir
+            )
+
+            claimed, _ = game_lock.claim("arknights", "maa_daily")
+            assert claimed
+            game_lock.set_pid("arknights", os.getpid())
+            try:
+                mgr = game_queue.GameQueueManager(catalog_dir=cat_dir, state_file=state_file)
+                ok, msg = mgr.start(sync=True)
+                assert not ok
+                assert "arknights" in msg
+            finally:
+                game_lock.release("arknights")
+
+
+def test_reports_prune_older_than_7_days():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "reports"
+        old_dir = base / "2026-11-20"
+        keep_dir = base / "2026-12-02"
+        old_dir.mkdir(parents=True)
+        keep_dir.mkdir(parents=True)
+        (old_dir / "okww-010000-000.json").write_text("{}", encoding="utf-8")
+        (keep_dir / "okww-010000-000.json").write_text("{}", encoding="utf-8")
+
+        now = datetime(2026, 12, 6, 12, 0, 0)
+        long_logs = [f"line {i}" for i in range(120)]
+        saved = game_reports.save_report(
+            {
+                "game_id": "okww",
+                "name": "鸣潮",
+                "ok": True,
+                "summary": "完成",
+                "tail_logs": long_logs,
+            },
+            now=now,
+            base_dir=base,
+        )
+        assert saved.is_file()
+        assert not old_dir.exists()
+        assert keep_dir.exists()
+
+        data = json.loads(saved.read_text(encoding="utf-8"))
+        assert len(data["tail_logs"]) == game_reports.MAX_TAIL_LINES
+        assert data["tail_logs"][-1] == "line 119"
+
+
+def test_game_tools_split_and_turn_guard():
+    runtimes = game_tools.active_runtimes()
+    by_name = {rt.name: rt for rt in runtimes}
+    assert by_name["game_queue_read"].chat_safe is True
+    assert [t.name for t in by_name["game_queue_read"].tools] == ["game_queue_status"]
+    assert by_name["game_queue_work"].chat_safe is False
+    assert {t.name for t in by_name["game_queue_work"].tools} == {
+        "game_queue_run",
+        "game_queue_stop",
+    }
+
+    assert turn_guards.looks_like_game_daily("跑一下日常队列") is False
+    assert turn_guards.looks_like_game_daily("帮我把全部日常清一下") is False
+    assert turn_guards.looks_like_game_daily("帮我挂一下方舟日常") is True
+
+
+def test_routes_games_http_endpoints():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        cat_dir = tmp_path / "catalog"
+        state_file = tmp_path / "games_state.json"
+        reports_dir = tmp_path / "reports"
+        _write_manifest(cat_dir, "okww", "鸣潮")
+        user_dir = tmp_path / "okww_dir"
+        user_dir.mkdir()
+
+        fake_queue = game_queue.GameQueueManager(
+            catalog_dir=cat_dir, state_file=state_file, reports_dir=reports_dir
+        )
+        with (
+            mock.patch.object(game_queue, "CATALOG_DIR", cat_dir),
+            mock.patch.object(game_queue, "STATE_FILE", state_file),
+            mock.patch.object(game_reports, "REPORTS_DIR", reports_dir),
+            mock.patch.object(game_queue, "QUEUE", fake_queue),
+        ):
+            router = Router()
+            routes_games.register(router)
+
+            class FakeHandler:
+                def __init__(self, method: str, path: str, body: dict | None = None):
+                    self.command = method
+                    self.path = path
+                    raw = json.dumps(body or {}).encode("utf-8") if body is not None else b""
+                    self.headers = {"Content-Length": str(len(raw))}
+                    self.rfile = BytesIO(raw)
+                    self.wfile = BytesIO()
+                    self.status = 0
+
+                def send_response(self, status: int) -> None:
+                    self.status = status
+
+                def send_header(self, _k: str, _v: str) -> None:
+                    pass
+
+                def end_headers(self) -> None:
+                    pass
+
+                def send_error(self, code: int, _msg: str = "") -> None:
+                    self.status = code
+
+                def json(self) -> dict:
+                    return json.loads(self.wfile.getvalue().decode("utf-8"))
+
+            h_cat = FakeHandler("GET", "/api/games/catalog")
+            router.dispatch(h_cat, "GET")
+            assert h_cat.status == 200
+            assert h_cat.json()["items"][0]["id"] == "okww"
+
+            h_add = FakeHandler(
+                "POST", "/api/games/add", {"id": "okww", "mode": "link", "path": str(user_dir)}
+            )
+            router.dispatch(h_add, "POST")
+            assert h_add.status == 200
+            assert h_add.json()["ok"] is True
+
+            h_del = FakeHandler("DELETE", "/api/games/okww")
+            router.dispatch(h_del, "DELETE")
+            assert h_del.status == 200
+            assert h_del.json()["ok"] is True
+            assert user_dir.is_dir()
+
+
+def test_installer_zip_slip_blocked():
+    import zipfile
+    from services import game_installer
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        bad_zip = tmp_path / "evil.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            zf.writestr("../escape.txt", "pwned")
+
+        dest = tmp_path / "target"
+        raised = False
+        try:
+            game_installer.safe_extract_zip(bad_zip, dest)
+        except RuntimeError as exc:
+            raised = "Zip-Slip" in str(exc)
+        assert raised
+        assert not (tmp_path / "escape.txt").exists()
+
+
+def test_installer_extract_strip_top_dir_and_preserve_config():
+    import zipfile
+    from services import game_installer
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        target = tmp_path / "installed" / "okww"
+        (target / "config").mkdir(parents=True)
+        (target / "config" / "user.yaml").write_text("my_custom: 1\n", encoding="utf-8")
+        (target / "ok-ww.exe").write_text("old-binary", encoding="utf-8")
+
+        pkg = tmp_path / "okww-v2.zip"
+        with zipfile.ZipFile(pkg, "w") as zf:
+            zf.writestr("okww-v2/ok-ww.exe", "new-binary")
+            zf.writestr("okww-v2/config/user.yaml", "default: 0\n")
+
+        game_installer.extract_archive_to_target(pkg, target, strip_top_dir=True)
+        assert (target / "ok-ww.exe").read_text(encoding="utf-8") == "new-binary"
+        assert (target / "config" / "user.yaml").read_text(encoding="utf-8") == "my_custom: 1\n"
+
+
+def test_installer_github_asset_pattern_and_version_compare():
+    from services import game_installer
+
+    assets = [
+        {"name": "ok-ww-linux.tar.gz", "browser_download_url": "https://example/linux", "size": 10},
+        {"name": "ok-ww-win32-China-v2.1.0.7z", "browser_download_url": "https://example/7z", "size": 20},
+    ]
+    picked = game_installer.match_github_asset(assets, "ok-ww-win32-China-*.7z|*.zip")
+    assert picked is not None and picked["name"] == "ok-ww-win32-China-v2.1.0.7z"
+
+    assert game_installer.is_newer_version("v1.2.3", "v1.2.10") is True
+    assert game_installer.is_newer_version("1.2.3", "v1.2.3") is False
+    assert game_installer.is_newer_version("v2.0.0", "v1.9.9") is False
+
+
+def test_installer_mirrorchyan_cdk_secret_and_check_updates():
+    import config_overlay
+    from services import game_installer
+    from tests.support import default_settings
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        data_dir = tmp_path / "data"
+        info = game_installer.set_mirrorchyan_cdk("MC-SECRET-12345678", data_dir=data_dir)
+        assert info["configured"] is True
+        assert "1234" not in info["masked"] or "****" in info["masked"]
+        assert (data_dir / "config" / "secret.json").is_file()
+
+        # 确保 secret.json 带 mirrorchyan_cdk 时，config_overlay.apply 不会对 Settings 抛 TypeError
+        applied = config_overlay.apply(default_settings(), {}, config_overlay.load_secret(data_dir))
+        assert applied is not None
+
+        cat_dir = tmp_path / "catalog"
+        state_file = tmp_path / "games_state.json"
+        cat_dir.mkdir(parents=True)
+        (cat_dir / "okww.json").write_text(
+            json.dumps(
+                {
+                    "id": "okww",
+                    "name": "鸣潮",
+                    "sources": [{"type": "github_release", "repo": "ok/ww", "asset_pattern": "*.zip"}],
+                    "cli_exe": "ok-ww.cmd",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        ok, _, _ = game_queue.add_game(
+            "okww", mode="managed", version="v1.0.0", state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok
+
+        with mock.patch.object(
+            game_installer,
+            "resolve_download",
+            return_value={
+                "source": "github_release",
+                "version": "v1.1.0",
+                "name": "okww.zip",
+                "url": "https://example/okww.zip",
+                "size": 100,
+                "strip_top_dir": True,
+            },
+        ):
+            res = game_installer.check_updates(
+                state_file=state_file, catalog_dir=cat_dir, data_dir=data_dir
+            )
+            assert res["okww"]["has_update"] is True
+            assert res["okww"]["latest_version"] == "v1.1.0"

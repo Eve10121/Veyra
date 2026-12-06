@@ -316,7 +316,7 @@ def test_routes_schedules_crud_and_run():
         routes_schedules.list_schedules(h_list)
         assert h_list.status == 200
         d_list = json.loads(h_list.wfile.getvalue().decode("utf-8"))
-        assert len(d_list["tasks"]) == 1 and len(d_list["presets"]) == 3
+        assert len(d_list["tasks"]) == 1 and len(d_list["presets"]) == len(scheduler.PRESETS)
 
         h_tog = _Handler("/api/schedules/r1/toggle", method="POST", body={"enabled": False}, bridge=bridge)
         routes_schedules.schedule_action(h_tog)

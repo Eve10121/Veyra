@@ -1,0 +1,29 @@
+{
+  "id": "ok-gf2",
+  "name": "少女前线2：追放（OK-GF2）",
+  "aliases": ["少前2", "少女前线2", "追放", "ok-gf2", "okgf2", "gf2"],
+  "icon": "",
+  "homepage": "https://github.com/ok-oldking/ok-gf2",
+  "sources": [
+    {
+      "type": "github_release",
+      "repo": "ok-oldking/ok-gf2",
+      "asset_pattern": "ok-gf2-win32-*.7z|*.zip",
+      "strip_top_dir": true
+    },
+    {
+      "type": "mirrorchyan",
+      "resource_id": "ok-gf2",
+      "channel": "stable"
+    }
+  ],
+  "gui_exe": "ok-gf2.exe",
+  "cli_exe": "ok-gf2.cmd",
+  "cli_args": [],
+  "game_processes": ["GF2_Exilium.exe"],
+  "requires_admin": true,
+  "extension_adapter": "",
+  "encoding": "utf-8",
+  "timeout_min": 45,
+  "platforms": ["win32"]
+}

@@ -91,6 +91,20 @@ PRESETS: list[dict[str, Any]] = [
         "respect_quiet": True,
         "misfire": "run_once_within_2h",
     },
+    {
+        "id": "daily-game-queue",
+        "name": "每日自动清游戏日常队列",
+        "schedule": {"kind": "daily", "at": "05:30", "days": [], "interval_minutes": 0, "run_at": ""},
+        "action": {
+            "type": "agent_prompt",
+            "sources": [],
+            "web_queries": [],
+            "prompt": "调用 game_queue_run 启动今天尚未完成的游戏日常队列，并简短告诉我已开始执行哪些游戏。",
+        },
+        "allow_work_tools": True,
+        "respect_quiet": False,
+        "misfire": "skip",
+    },
 ]
 
 
