@@ -351,8 +351,14 @@ class ProactiveRunner:
             self.set_tray_notice(f"「{title or key}」{text}", source=source)
         return text
 
-    def trigger(self, text: str, source: str = "扩展") -> bool:
-        """扩展说「该提醒了」：以她的人设起一轮对话，页面收到 event + reply。"""
+    def trigger(
+        self,
+        text: str,
+        source: str = "扩展",
+        *,
+        post_images: list[bytes] | None = None,
+    ) -> bool:
+        """扩展说「该提醒了」：以她的人设起一轮对话，页面收到 event + reply（可附带结果图）。"""
         if self._quiet_left() > 0:
             logger.info("安静中，跳过主动开口（%s）：%s", source, str(text)[:40])
             return False
@@ -360,15 +366,27 @@ class ProactiveRunner:
             return False
         self._busy.acquire()
         try:
-            future = asyncio.run_coroutine_threadsafe(
-                self._run_extension_turn(text, source), self._loop
-            )
+            if post_images:
+                coro = self._run_extension_turn(text, source, post_images=list(post_images))
+            else:
+                coro = self._run_extension_turn(text, source)
+            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         except Exception:  # noqa: BLE001 - 排不进循环就别把锁留在手里
             self._busy.release()
             logger.exception("主动对话排队失败")
             return False
         future.add_done_callback(lambda _f: self._busy.release())
         return True
+
+    def emit_event(self, text: str, source: str = "扩展") -> None:
+        """往聊天流插一条轻提示事件条（不触发模型回复，如「开始跑 XX」）。"""
+        line = " ".join(str(text or "").split())
+        if not line:
+            return
+        try:
+            self._emit({"type": "event", "source": source, "text": line[:200]})
+        except Exception:  # noqa: BLE001
+            logger.debug("推送事件条失败", exc_info=True)
 
     def unread_for(self, key: str) -> int:
         with self._tray_lock:

@@ -18,8 +18,9 @@
     }
   ],
   "gui_exe": "ok-ww.exe",
-  "cli_exe": "ok-ww.cmd",
-  "cli_args": [],
+  "cli_exe": "data/apps/ok-ww/python/python.exe",
+  "cli_cwd": "data/apps/ok-ww/working",
+  "cli_args": ["main.py", "-t", "1", "-e"],
   "detect_folders": ["ok-ww*", "ok-wuthering-waves*", "*/ok-ww*", "*/ok-wuthering-waves*"],
   "detect_paths": ["%LOCALAPPDATA%\\ok-ww", "%LOCALAPPDATA%\\ok-wuthering-waves"],
   "game_processes": ["Client-Win64-Shipping.exe"],

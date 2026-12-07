@@ -332,8 +332,10 @@ class CuaEngine:
             gdi32.SelectObject(hdc, old_brush)
             gdi32.DeleteObject(pen)
 
-    def screenshot(self, max_width: int = 1024, max_height: int = 640) -> dict:
-        """整屏截图（≤ 上限尺寸，等比），光标处画红圈。返回 png + 坐标换算信息。"""
+    def screenshot(
+        self, max_width: int = 1024, max_height: int = 640, *, show_cursor: bool = True
+    ) -> dict:
+        """整屏截图（≤ 上限尺寸，等比），默认光标处画红圈。返回 png + 坐标换算信息。"""
         started = time.monotonic()
         logical_w, logical_h = self.screen_size()
         phys_w, phys_h = self.physical_screen_size()
@@ -348,7 +350,9 @@ class CuaEngine:
             "physical": (phys_w, phys_h),
         }
         bits = self._capture(
-            (0, 0, phys_w, phys_h), (shot_w, shot_h), draw=self._draw_crosshair
+            (0, 0, phys_w, phys_h),
+            (shot_w, shot_h),
+            draw=self._draw_crosshair if show_cursor else None,
         )
         sample = bits[::4093][:4000]
         dark = bool(sample) and max(sample) <= 3

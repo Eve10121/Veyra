@@ -717,28 +717,49 @@ def m7a_set(key: str = "", value: str = "", ctx=None) -> str:
     )
 
 
+def _capture_live_shot() -> bytes:
+    """m7a 自己没留截图时，兜底截一张当前屏幕画面（不带 CUA 红圈）。"""
+    if os.name != "nt":
+        return b""
+    try:
+        from services import cua_win32
+
+        shot = cua_win32.Win32Desktop().screenshot(
+            max_width=1280, max_height=720, show_cursor=False
+        )
+        if shot.get("dark"):
+            return b""
+        png = shot.get("png")
+        return bytes(png) if isinstance(png, (bytes, bytearray)) and png else b""
+    except Exception:  # noqa: BLE001 - 截图失败绝不影响主流程
+        logger.debug("星铁兜底桌面截图失败", exc_info=True)
+        return b""
+
+
 def _share_shot(ctx, conf: dict, record: dict) -> str:
-    """把失败/成功时的游戏截图发到聊天里（它自己存好的，不用我们截）。"""
+    """把失败/成功时的游戏截图发到聊天里：优先用它自己存的，没有就兜底截当前屏幕。"""
     if ctx is None or not conf.get("shot_after_run", True):
         return ""
     bridge = getattr(ctx, "bridge", None)
     if bridge is None:
         return ""
+    data = b""
     shot = str(record.get("screenshot") or "").strip()
-    if not shot:
-        return ""
-    path = Path(shot)
-    if not path.is_absolute():
-        path = _exe(conf).parent / path
-    try:
-        data = path.read_bytes()
-    except OSError:
-        logger.debug("截图读不到：%s", path, exc_info=True)
-        return ""
+    if shot:
+        path = Path(shot)
+        if not path.is_absolute():
+            path = _exe(conf).parent / path
+        try:
+            data = path.read_bytes()
+        except OSError:
+            logger.debug("截图读不到：%s", path, exc_info=True)
+    if not data:
+        data = _capture_live_shot()
     if not data:
         return ""
+    mime = "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png"
     try:
-        ref = chat_media.save(data, "image/png")
+        ref = chat_media.save(data, mime)
         url = chat_media.url(ref)
     except Exception:  # noqa: BLE001
         logger.debug("截图存不进去", exc_info=True)

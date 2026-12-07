@@ -52,6 +52,7 @@ from services import asr as asr_service  # noqa: E402
 from services import auth  # noqa: E402
 from services import backup as backup_service  # noqa: E402  - 数据备份（记忆/人设/配置/扩展状态）
 from services import context_watcher  # noqa: E402  - Windows 桌宠轻量情境感知
+from services import game_queue  # noqa: E402  - 多游戏日常队列（接入主动战报与截图推送）
 from services import kb_index  # noqa: E402  - 本地知识库启动静默增量同步
 from services import proactive_web  # noqa: E402  - 网页版主动开口：自己挑时机说一句
 from services import scheduler as scheduler_service  # noqa: E402  - 核心定时任务与每日简报
@@ -262,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     sessions = bootstrap.build_session_store(settings)
     bridge = Bridge(settings, agent, sessions, base_settings=base_settings)
+    game_queue.QUEUE.set_default_proactive(bridge._proactive)
     Handler.bridge = bridge
     # 归档完推一条 session 事件：页面会重画历史，把「以上 N 条已归档」那条分隔线补上。
     # 否则压完摘要要等下次重开窗口才看得到分界（2026-11-19）。

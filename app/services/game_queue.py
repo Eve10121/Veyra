@@ -122,6 +122,7 @@ def load_catalog(catalog_dir: Path | None = None) -> list[dict[str, Any]]:
         item["aliases"] = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
         item["sources"] = list(data.get("sources") or [])
         item["cli_args"] = [str(a) for a in (data.get("cli_args") or [])]
+        item["cli_cwd"] = str(data.get("cli_cwd") or "").strip()
         item["game_processes"] = [str(p) for p in (data.get("game_processes") or [])]
         raw_emu = data.get("emulator")
         if isinstance(raw_emu, bool):
@@ -324,6 +325,7 @@ def _manifest_for_entry(
         "sources": [],
         "gui_exe": str(entry.get("gui_exe") or "").strip(),
         "cli_exe": str(entry.get("cli_exe") or "").strip(),
+        "cli_cwd": str(entry.get("cli_cwd") or "").strip(),
         "cli_args": cli_args,
         "game_processes": [],
         "emulator": str(entry.get("emulator") or "").strip().lower(),
@@ -725,6 +727,125 @@ def launch_gui(
     return True, f"已启动 {manifest['name']} 图形界面。"
 
 
+_SHOT_EXTS = {".png", ".jpg", ".jpeg"}
+_MAX_SHOT_BYTES = 8 * 1024 * 1024
+
+
+def _latest_run_screenshot(
+    install_dir: Path, cli_cwd: str, started_epoch: float
+) -> bytes | None:
+    """优先取本轮运行期间脚本写入 screenshots/debug 目录的最新截图。"""
+    dirs: list[Path] = []
+    if cli_cwd:
+        dirs.append(install_dir / cli_cwd / "screenshots")
+    dirs.append(install_dir / "screenshots")
+    dirs.append(install_dir / "debug")
+
+    best_path: Path | None = None
+    best_mtime = started_epoch - 2.0
+    seen: set[str] = set()
+    for folder in dirs:
+        key = str(folder).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not folder.is_dir():
+                continue
+            for cand in folder.iterdir():
+                if not cand.is_file() or cand.suffix.lower() not in _SHOT_EXTS:
+                    continue
+                st = cand.stat()
+                if st.st_size <= 0 or st.st_size > _MAX_SHOT_BYTES:
+                    continue
+                if st.st_mtime >= best_mtime:
+                    best_mtime = st.st_mtime
+                    best_path = cand
+        except OSError:
+            continue
+    if best_path is None:
+        return None
+    try:
+        return best_path.read_bytes()
+    except OSError:
+        return None
+
+
+def _capture_live_screenshot() -> bytes | None:
+    """回退截取当前桌面画面（不带 CUA 红圈），失败时返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        from services import cua_win32
+
+        shot = cua_win32.Win32Desktop().screenshot(
+            max_width=1280, max_height=720, show_cursor=False
+        )
+        if shot.get("dark"):
+            return None
+        png = shot.get("png")
+        return png if isinstance(png, (bytes, bytearray)) and png else None
+    except Exception:  # noqa: BLE001 - 截图失败绝不影响战报
+        logger.debug("捕获游戏完成桌面截图失败", exc_info=True)
+        return None
+
+
+def _collect_game_screenshot(
+    manifest: dict[str, Any], entry: dict[str, Any], started_epoch: float
+) -> bytes | None:
+    """收集游戏跑完时的截图：先找本轮脚本留下的最新截图，没有再截当前桌面。"""
+    raw_path = str(entry.get("path") or "").strip()
+    if raw_path:
+        folder = Path(raw_path)
+        if folder.is_dir():
+            data = _latest_run_screenshot(
+                folder, str(manifest.get("cli_cwd") or "").strip(), started_epoch
+            )
+            if data:
+                return data
+    return _capture_live_screenshot()
+
+
+def _pick_meaningful_line(tail: list[str], *, ok: bool) -> str:
+    """从子进程尾部日志里提炼最有信息量的一行，避开空行和分隔线。"""
+    cleaned = [
+        " ".join(str(line or "").split())
+        for line in (tail or [])
+        if str(line or "").strip() and not re.fullmatch(r"[-=*_~.#\s]{3,}", str(line or "").strip())
+    ]
+    if not cleaned:
+        return "运行完成" if ok else ""
+    if not ok:
+        err_tokens = (
+            "error",
+            "exception",
+            "failed",
+            "not found",
+            "denied",
+            "timeout",
+            "失败",
+            "错误",
+            "异常",
+            "超时",
+            "找不到",
+            "无法",
+            "拒绝",
+        )
+        for line in reversed(cleaned):
+            low = line.lower()
+            if any(tok in low for tok in err_tokens):
+                return line[:160]
+        return " / ".join(cleaned[-2:])[:160]
+    return cleaned[-1][:120]
+
+
+def _format_duration(seconds: float) -> str:
+    sec = max(0.0, float(seconds or 0.0))
+    if sec >= 60.0:
+        return f"{sec / 60.0:.1f} 分钟"
+    return f"{sec:.1f} 秒"
+
+
 @dataclass
 class RunResult:
     ok: bool
@@ -804,7 +925,8 @@ class GenericGameRunner:
         gid = manifest["id"]
         lock_name = str(manifest.get("lock_game") or gid)
         cli_exe = str(manifest.get("cli_exe") or "").strip()
-        if not cli_exe:
+        gui_exe = str(manifest.get("gui_exe") or "").strip()
+        if not cli_exe and not gui_exe:
             return RunResult(
                 ok=False,
                 exit_code=-1,
@@ -812,7 +934,14 @@ class GenericGameRunner:
                 tail_logs=[],
                 error="missing_cli_exe",
             )
-        exe_path = install_dir / cli_exe
+        exe_path = install_dir / (cli_exe or gui_exe)
+        used_fallback_gui = False
+        if not exe_path.is_file() and gui_exe and gui_exe != cli_exe:
+            fallback_path = install_dir / gui_exe
+            if fallback_path.is_file():
+                logger.info("游戏 %s 的 cli_exe 不存在（%s），回退使用 gui_exe：%s", gid, exe_path, fallback_path)
+                exe_path = fallback_path
+                used_fallback_gui = True
         if not exe_path.is_file():
             return RunResult(
                 ok=False,
@@ -833,10 +962,28 @@ class GenericGameRunner:
             )
 
         args = [str(a) for a in (manifest.get("cli_args") or [])]
+        if used_fallback_gui and args and args[0].lower().endswith(".py"):
+            args = args[1:]
         if os.name == "nt" and exe_path.suffix.lower() in (".cmd", ".bat"):
             cmd = ["cmd.exe", "/c", str(exe_path), *args]
         else:
             cmd = [str(exe_path), *args]
+
+        run_cwd = install_dir
+        cli_cwd = str(manifest.get("cli_cwd") or "").strip()
+        if cli_cwd and not used_fallback_gui:
+            cand_cwd = install_dir / cli_cwd
+            if cand_cwd.is_dir():
+                run_cwd = cand_cwd
+
+        proc_env: dict[str, str] | None = None
+        if exe_path.name.lower() in ("python.exe", "pythonw.exe"):
+            proc_env = os.environ.copy()
+            for var in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "PYTHONUSERBASE", "PYTHONSTARTUP"):
+                proc_env.pop(var, None)
+            proc_env["PYTHONNOUSERSITE"] = "1"
+            proc_env["PYTHONIOENCODING"] = "utf-8"
+            proc_env["PYTHONUNBUFFERED"] = "1"
 
         encoding = str(manifest.get("encoding") or "utf-8")
         limit_s = float(timeout_s if timeout_s is not None else int(manifest.get("timeout_min") or 45) * 60)
@@ -871,7 +1018,8 @@ class GenericGameRunner:
 
             proc = subprocess.Popen(
                 cmd,
-                cwd=str(install_dir),
+                cwd=str(run_cwd),
+                env=proc_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=creationflags,
@@ -931,18 +1079,18 @@ class GenericGameRunner:
                 )
             code = int(proc.returncode or 0)
             if code == 0:
-                last_line = tail[-1] if tail else "运行完成"
+                last_line = _pick_meaningful_line(tail, ok=True)
                 return RunResult(
                     ok=True,
                     exit_code=0,
-                    summary=f"执行成功（退出码 0）：{last_line[:120]}",
+                    summary=f"执行成功（退出码 0）：{last_line}",
                     tail_logs=tail,
                 )
-            last_line = tail[-1] if tail else ""
+            err_line = _pick_meaningful_line(tail, ok=False)
             return RunResult(
                 ok=False,
                 exit_code=code,
-                summary=f"执行失败（退出码 {code}）{('：' + last_line[:120]) if last_line else ''}",
+                summary=f"执行失败（退出码 {code}）{('：' + err_line) if err_line else ''}",
                 tail_logs=tail,
                 error=f"exit_code_{code}",
             )
@@ -989,6 +1137,7 @@ class GameQueueManager:
         self._current_id = ""
         self._current_name = ""
         self._pending_ids: list[str] = []
+        self._default_proactive: Any = None
         self._completed_ids: list[str] = []
         self._failed_ids: list[str] = []
         self._skipped_ids: list[str] = []
@@ -1073,14 +1222,15 @@ class GameQueueManager:
             self._live_logs.clear()
             self._last_summary = ""
 
+        effective_proactive = proactive if proactive is not None else self._default_proactive
         if sync:
-            self._run_loop(targets, proactive=proactive)
+            self._run_loop(targets, proactive=effective_proactive)
             return True, self._last_summary or "队列执行完成。"
 
         worker = threading.Thread(
             target=self._run_loop,
             args=(targets,),
-            kwargs={"proactive": proactive},
+            kwargs={"proactive": effective_proactive},
             name="game-queue-worker",
             daemon=True,
         )
@@ -1089,6 +1239,11 @@ class GameQueueManager:
         worker.start()
         names = "、".join(mf_by_id[g]["name"] for g in targets if g in mf_by_id)
         return True, f"已开始日常队列（共 {len(targets)} 款：{names}）。"
+
+    def set_default_proactive(self, proactive: Any) -> None:
+        """注册默认的主动回报通道，使对话工具触发的队列跑完也能发战报和截图。"""
+        with self._lock:
+            self._default_proactive = proactive
 
     def run_single(self, game_id: str, *, force: bool = True, proactive: Any = None, sync: bool = False) -> tuple[bool, str]:
         return self.start([game_id], force=force, proactive=proactive, sync=sync)
@@ -1131,6 +1286,7 @@ class GameQueueManager:
     def _run_loop(self, targets: list[str], *, proactive: Any = None) -> None:
         cat = catalog_map(self._catalog_dir)
         run_summaries: list[str] = []
+        run_screenshots: list[bytes] = []
         try:
             for idx, gid in enumerate(targets):
                 if self._stop_event.is_set():
@@ -1150,10 +1306,24 @@ class GameQueueManager:
                     self._live_logs.clear()
 
                 start_dt = self._now()
+                started_epoch = time.time()
                 t0 = time.monotonic()
+                if proactive is not None and not (
+                    manifest.get("extension_adapter") and entry.get("mode") == "extension"
+                ):
+                    self._emit_event(
+                        proactive,
+                        f"开始跑 {manifest['name']}，跑完我把结果和截图发给你",
+                        source=gid,
+                    )
                 result = self._execute_one(manifest, entry)
                 elapsed = round(time.monotonic() - t0, 1)
                 end_dt = self._now()
+
+                if proactive is not None and len(run_screenshots) < 4:
+                    shot = _collect_game_screenshot(manifest, entry, started_epoch)
+                    if shot:
+                        run_screenshots.append(shot)
 
                 game_reports.save_report(
                     {
@@ -1174,12 +1344,13 @@ class GameQueueManager:
                 )
 
                 with self._lock:
+                    dur = _format_duration(elapsed)
                     if result.ok:
                         self._completed_ids.append(gid)
-                        run_summaries.append(f"{manifest['name']}完成")
+                        run_summaries.append(f"{manifest['name']}完成（用时 {dur}）")
                     else:
                         self._failed_ids.append(gid)
-                        run_summaries.append(f"{manifest['name']}失败（{result.summary[:40]}）")
+                        run_summaries.append(f"{manifest['name']}失败（用时 {dur}，{result.summary[:80]}）")
 
                 if result.ok:
                     mark_done_today(
@@ -1202,7 +1373,7 @@ class GameQueueManager:
                 self._last_summary = f"{prefix}（成功 {done_cnt}，失败 {fail_cnt}）：{detail}"
                 summary_text = self._last_summary
 
-        self._notify_proactive(proactive, summary_text)
+        self._notify_proactive(proactive, summary_text, images=run_screenshots)
 
     def _execute_one(self, manifest: dict[str, Any], entry: dict[str, Any]) -> RunResult:
         adapter = manifest.get("extension_adapter") or ""
@@ -1231,12 +1402,32 @@ class GameQueueManager:
         )
 
     @staticmethod
-    def _notify_proactive(proactive: Any, summary_text: str) -> None:
+    def _emit_event(proactive: Any, text: str, *, source: str = "游戏日常") -> None:
+        if proactive is None or not text:
+            return
+        fn = getattr(proactive, "emit_event", None)
+        if callable(fn):
+            try:
+                fn(text, source=source)
+            except Exception:  # noqa: BLE001
+                logger.debug("推送游戏事件条失败", exc_info=True)
+
+    @staticmethod
+    def _notify_proactive(
+        proactive: Any, summary_text: str, *, images: list[bytes] | None = None
+    ) -> None:
         if proactive is None or not summary_text:
             return
         try:
-            sent = proactive.trigger(summary_text, source="游戏日常")
+            if images:
+                try:
+                    sent = proactive.trigger(summary_text, source="游戏日常", post_images=images)
+                except TypeError:
+                    sent = proactive.trigger(summary_text, source="游戏日常")
+            else:
+                sent = proactive.trigger(summary_text, source="游戏日常")
             if not sent:
+                GameQueueManager._emit_event(proactive, summary_text, source="游戏日常")
                 proactive.set_tray_notice(summary_text, source="游戏日常")
         except Exception:  # noqa: BLE001
             logger.debug("推送游戏日常战报失败", exc_info=True)

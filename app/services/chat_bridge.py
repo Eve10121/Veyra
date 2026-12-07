@@ -138,9 +138,10 @@ class WebChannel:
         self.bridge = bridge
 
     async def send_image(self, png: bytes, *, max_width: int = 800) -> bool:
-        data = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
+        data = f"data:{mime};base64," + base64.b64encode(png).decode("ascii")
         try:
-            ref = chat_media.save(png, "image/png")
+            ref = chat_media.save(png, mime)
             self.bridge._turn_media.append(ref)
             url = chat_media.url(ref)
         except OSError:
@@ -207,7 +208,9 @@ class Bridge:
             emit=self.emit,
             publish_pet_bubble=self.publish_pet_bubble,
             quiet_left=self.pet_quiet_left,
-            run_extension_turn=lambda text, source: self._turn(text, source=source),
+            run_extension_turn=lambda text, source, post_images=None: self._turn(
+                text, source=source, post_images=post_images
+            ),
             desktop_key=DESKTOP_KEY,
         )
         self._session_svc = SessionService(
@@ -420,6 +423,7 @@ class Bridge:
         images: list[dict] | None = None,
         image_refs: list[dict] | None = None,
         display: str | None = None,
+        post_images: list[bytes] | None = None,
     ) -> None:
         conversation = self.sessions.get(self.active_key)
         stream_buf: list[str] = []
@@ -601,10 +605,17 @@ class Bridge:
                 # 收到就先把主人这句落盘，避免长任务中途断掉丢用户消息。
                 conversation.add_user(text)
                 conversation.echo_pending = True
+                channel = WebChannel(self)
                 try:
-                    reply = await self.agent.turn(stim, WebChannel(self), conversation)
+                    reply = await self.agent.turn(stim, channel, conversation)
                 finally:
                     conversation.echo_pending = False
+                for raw_img in post_images or ():
+                    if raw_img:
+                        try:
+                            await channel.send_image(raw_img)
+                        except Exception:  # noqa: BLE001 - 附图失败不能影响本轮回复
+                            logger.debug("推送事件附图失败", exc_info=True)
                 if step_records and conversation.turns:
                     # 把过程挂到这一轮的 assistant 上，刷新/换设备后历史里也能翻到
                     for item in reversed(conversation.turns):

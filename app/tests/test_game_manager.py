@@ -652,48 +652,182 @@ def test_generic_runner_calls_emulator_boot_and_skips_for_pc_games():
         script.write_text("@echo off\necho done\n", encoding="utf-8")
 
         runner = game_queue.GenericGameRunner()
+        lock_file = tmp_path / "game-auto.lock"
 
-        # 1) 带 emulator=mumu 的游戏：先调 emulator_boot.ensure，放行后正常执行子进程
-        boot_calls: list[tuple] = []
+        with mock.patch.object(game_lock, "LOCK_FILE", lock_file):
+            # 1) 带 emulator=mumu 的游戏：先调 emulator_boot.ensure，放行后正常执行子进程
+            boot_calls: list[tuple] = []
 
-        def fake_ensure_ok(ext_name, *args, **kwargs):
-            boot_calls.append((ext_name, kwargs.get("emulator")))
-            return ""
+            def fake_ensure_ok(ext_name, *args, **kwargs):
+                boot_calls.append((ext_name, kwargs.get("emulator")))
+                return ""
 
-        mumu_manifest = {
-            "id": "m9a",
-            "name": "M9A",
-            "cli_exe": "run.cmd",
-            "cli_args": [],
-            "emulator": "mumu",
-            "lock_game": "test-m9a-ok",
-        }
-        with mock.patch.object(game_queue.emulator_boot, "ensure", side_effect=fake_ensure_ok):
-            res_ok = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
-        assert boot_calls == [("m9a", "mumu")]
-        assert res_ok.ok is True
+            mumu_manifest = {
+                "id": "m9a",
+                "name": "M9A",
+                "cli_exe": "run.cmd",
+                "cli_args": [],
+                "emulator": "mumu",
+                "lock_game": "test-m9a-ok",
+            }
+            with mock.patch.object(game_queue.emulator_boot, "ensure", side_effect=fake_ensure_ok):
+                res_ok = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
+            assert boot_calls == [("m9a", "mumu")]
+            assert res_ok.ok is True
 
-        # 2) emulator_boot 返回错误时直接失败，不启动子进程
-        with (
-            mock.patch.object(game_queue.emulator_boot, "ensure", return_value="模拟器没起来：测试失败"),
-            mock.patch.object(game_queue.subprocess, "Popen") as mock_popen,
-        ):
-            res_fail = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
-        assert res_fail.ok is False
-        assert res_fail.error == "emulator_boot_failed"
-        assert "模拟器没起来" in res_fail.summary
-        mock_popen.assert_not_called()
+            # 2) emulator_boot 返回错误时直接失败，不启动子进程
+            with (
+                mock.patch.object(game_queue.emulator_boot, "ensure", return_value="模拟器没起来：测试失败"),
+                mock.patch.object(game_queue.subprocess, "Popen") as mock_popen,
+            ):
+                res_fail = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
+            assert res_fail.ok is False
+            assert res_fail.error == "emulator_boot_failed"
+            assert "模拟器没起来" in res_fail.summary
+            mock_popen.assert_not_called()
 
-        # 3) PC 端游（无 emulator 字段）：绝不调用 emulator_boot.ensure
-        pc_manifest = {
-            "id": "bettergi",
-            "name": "BetterGI",
-            "cli_exe": "run.cmd",
-            "cli_args": [],
-            "emulator": "",
-            "lock_game": "test-bgi-pc",
-        }
-        with mock.patch.object(game_queue.emulator_boot, "ensure") as mock_ensure:
-            res_pc = runner.run(pc_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
-        mock_ensure.assert_not_called()
-        assert res_pc.ok is True
+            # 3) PC 端游（无 emulator 字段）：绝不调用 emulator_boot.ensure
+            pc_manifest = {
+                "id": "bettergi",
+                "name": "BetterGI",
+                "cli_exe": "run.cmd",
+                "cli_args": [],
+                "emulator": "",
+                "lock_game": "test-bgi-pc",
+            }
+            with mock.patch.object(game_queue.emulator_boot, "ensure") as mock_ensure:
+                res_pc = runner.run(pc_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
+            mock_ensure.assert_not_called()
+            assert res_pc.ok is True
+
+
+def test_okww_okgf2_cli_and_gui_exe_fallback():
+    import threading
+
+    cat = game_queue.catalog_map()
+    assert cat["okww"]["cli_exe"] == "data/apps/ok-ww/python/python.exe"
+    assert cat["okww"]["cli_cwd"] == "data/apps/ok-ww/working"
+    assert cat["okww"]["cli_args"] == ["main.py", "-t", "1", "-e"]
+    assert cat["ok-gf2"]["cli_exe"] == "data/apps/ok-gf2/python/python.exe"
+    assert cat["ok-gf2"]["cli_cwd"] == "data/apps/ok-gf2/working"
+    assert cat["ok-gf2"]["cli_args"] == ["main.py", "-t", "1", "-e"]
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        lock_file = tmp_path / "game-auto.lock"
+        with mock.patch.object(game_lock, "LOCK_FILE", lock_file):
+            # 1) cli_cwd 生效测试
+            sub = tmp_path / "work"
+            sub.mkdir()
+            (sub / "marker.txt").write_text("ok", encoding="utf-8")
+            cli_cmd = tmp_path / "run_cwd.cmd"
+            cli_cmd.write_text("@echo off\nif exist marker.txt echo cwd_ok\n", encoding="utf-8")
+            res_cwd = game_queue.GenericGameRunner().run(
+                {
+                    "id": "demo-cwd",
+                    "name": "DemoCwd",
+                    "cli_exe": "run_cwd.cmd",
+                    "cli_cwd": "work",
+                    "cli_args": [],
+                    "emulator": "",
+                    "lock_game": "test-demo-cwd",
+                },
+                tmp_path,
+                cancel_event=threading.Event(),
+                timeout_s=10,
+            )
+            assert res_cwd.ok is True
+            assert any("cwd_ok" in line for line in res_cwd.tail_logs)
+
+            # 2) cli_exe 缺失时回退 gui_exe
+            gui = tmp_path / "fallback.cmd"
+            gui.write_text("@echo off\necho fallback ok\n", encoding="utf-8")
+            manifest = {
+                "id": "demo-fb",
+                "name": "Demo",
+                "cli_exe": "missing.cmd",
+                "gui_exe": "fallback.cmd",
+                "cli_args": ["main.py", "-t", "1"],
+                "emulator": "",
+                "lock_game": "test-demo-fb",
+            }
+            res = game_queue.GenericGameRunner().run(
+                manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10
+            )
+            assert res.ok is True
+            assert any("fallback ok" in line for line in res.tail_logs)
+
+
+def test_queue_completion_attaches_game_screenshot_via_default_proactive():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        cat_dir = tmp_path / "catalog"
+        state_file = tmp_path / "games_state.json"
+        reports_dir = tmp_path / "reports"
+        game_dir = tmp_path / "okww"
+        shots_dir = game_dir / "work" / "screenshots"
+        shots_dir.mkdir(parents=True)
+        _write_manifest(cat_dir, "okww", "鸣潮")
+        # 写入带 cli_cwd 的清单
+        mf = json.loads((cat_dir / "okww.json").read_text(encoding="utf-8"))
+        mf["cli_cwd"] = "work"
+        (cat_dir / "okww.json").write_text(json.dumps(mf, ensure_ascii=False), encoding="utf-8")
+
+        game_queue.add_game("okww", mode="link", path=str(game_dir), state_file=state_file, catalog_dir=cat_dir)
+
+        fake_png = b"\x89PNG\r\n\x1a\nfake-game-shot"
+
+        class ShotRunner(game_queue.GenericGameRunner):
+            def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                (shots_dir / "daily_done.png").write_bytes(fake_png)
+                return game_queue.RunResult(ok=True, exit_code=0, summary="执行成功", tail_logs=["ok"])
+
+        received: list[tuple[str, str, list[bytes] | None]] = []
+        events: list[tuple[str, str]] = []
+
+        class FakeProactive:
+            def emit_event(self, text, source="扩展"):
+                events.append((source, text))
+
+            def trigger(self, text, source="扩展", *, post_images=None):
+                received.append((text, source, post_images))
+                return True
+
+            def set_tray_notice(self, text, source=""):
+                pass
+
+        mgr = game_queue.GameQueueManager(
+            catalog_dir=cat_dir,
+            state_file=state_file,
+            reports_dir=reports_dir,
+            runner=ShotRunner(),
+        )
+        mgr.set_default_proactive(FakeProactive())
+        ok, _ = mgr.start(["okww"], force=True, sync=True)
+        assert ok is True
+        assert len(events) == 1
+        assert events[0][0] == "okww"
+        assert "开始跑" in events[0][1]
+        assert len(received) == 1
+        assert received[0][1] == "游戏日常"
+        assert "用时" in received[0][0]
+        assert received[0][2] == [fake_png]
+
+
+def test_pick_meaningful_line_extracts_error_and_skips_separators():
+    err = game_queue._pick_meaningful_line(
+        [
+            "starting task",
+            "RuntimeError: ADB connection refused",
+            "========================",
+            "   ",
+        ],
+        ok=False,
+    )
+    assert "ADB connection refused" in err
+
+    ok_line = game_queue._pick_meaningful_line(
+        ["step 1", "All daily tasks done", "--------"],
+        ok=True,
+    )
+    assert ok_line == "All daily tasks done"
