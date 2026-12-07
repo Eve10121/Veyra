@@ -10,6 +10,7 @@
     let reportsDrawerOpen = false;
     let reportsFilterGame = '';
     let lastData = null;
+    let autoScanTriggered = false;
 
     function stopGamesPoll() {
       if (gamesTimer) {
@@ -459,6 +460,23 @@
         addBtn.textContent = '+ 添加游戏';
         addBtn.onclick = openAddDrawer;
 
+        const scanBtn = document.createElement('button');
+        scanBtn.type = 'button';
+        scanBtn.textContent = '扫描本机';
+        scanBtn.title = '自动扫描本机已安装的 15 款内置游戏脚本并绑定进队列';
+        scanBtn.onclick = async () => {
+          scanBtn.disabled = true;
+          scanBtn.textContent = '扫描中…';
+          try {
+            const res = await gamesRequest('/api/games/scan', {});
+            if (res && res.message) setMeta(res.message);
+            await paint();
+          } finally {
+            scanBtn.disabled = false;
+            scanBtn.textContent = '扫描本机';
+          }
+        };
+
         const checkUpdBtn = document.createElement('button');
         checkUpdBtn.type = 'button';
         checkUpdBtn.textContent = '检查全部更新';
@@ -480,7 +498,19 @@
         repBtn.textContent = '战报';
         repBtn.onclick = () => openReportsDrawer('');
 
-        headActions.append(addBtn, checkUpdBtn, repBtn);
+        headActions.append(addBtn, scanBtn, checkUpdBtn, repBtn);
+
+        if (data.queue && data.queue.auto_scanned === false && !autoScanTriggered) {
+          autoScanTriggered = true;
+          gamesRequest('/api/games/scan', {})
+            .then((res) => {
+              if (res && res.added && res.added.length) {
+                if (res.message) setMeta(res.message);
+                paint();
+              }
+            })
+            .catch(() => {});
+        }
 
         const inst = data.install || {};
         if (installBox) {

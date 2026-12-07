@@ -20,6 +20,8 @@
   "gui_exe": "ok-ww.exe",
   "cli_exe": "ok-ww.cmd",
   "cli_args": [],
+  "detect_folders": ["ok-ww*", "ok-wuthering-waves*", "*/ok-ww*", "*/ok-wuthering-waves*"],
+  "detect_paths": ["%LOCALAPPDATA%\\ok-ww", "%LOCALAPPDATA%\\ok-wuthering-waves"],
   "game_processes": ["Client-Win64-Shipping.exe"],
   "requires_admin": true,
   "extension_adapter": "",

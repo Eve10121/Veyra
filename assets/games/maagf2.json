@@ -15,6 +15,8 @@
   "gui_exe": "MFAAvalonia.exe",
   "cli_exe": "MaaPiCli.exe",
   "cli_args": ["-d"],
+  "detect_folders": ["MaaGF2*", "*/MaaGF2*"],
+  "detect_paths": ["%LOCALAPPDATA%\\MaaGF2Exilium"],
   "game_processes": ["GF2_Exilium.exe"],
   "requires_admin": false,
   "extension_adapter": "",

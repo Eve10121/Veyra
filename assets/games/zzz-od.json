@@ -20,6 +20,8 @@
   "gui_exe": "OneDragon-Launcher.exe",
   "cli_exe": "OneDragon-Launcher.exe",
   "cli_args": ["-o"],
+  "detect_folders": ["*OneDragon*", "ZZZ*", "*/ZenlessZoneZero-OneDragon*", "*/*OneDragon*"],
+  "detect_paths": ["%LOCALAPPDATA%\\ZenlessZoneZero-OneDragon"],
   "game_processes": ["ZenlessZoneZero.exe"],
   "requires_admin": true,
   "extension_adapter": "",

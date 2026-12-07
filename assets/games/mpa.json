@@ -20,6 +20,8 @@
   "gui_exe": "MFAAvalonia.exe",
   "cli_exe": "MaaPiCli.exe",
   "cli_args": ["-d"],
+  "detect_folders": ["MPA*", "MAA_Punish*", "*/MPA*", "*/MAA_Punish*"],
+  "detect_paths": ["%LOCALAPPDATA%\\MPA"],
   "game_processes": [],
   "requires_admin": false,
   "extension_adapter": "",

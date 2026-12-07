@@ -20,6 +20,8 @@
   "gui_exe": "MFAAvalonia.exe",
   "cli_exe": "MaaPiCli.exe",
   "cli_args": ["-d"],
+  "detect_folders": ["M9A*", "*/M9A*"],
+  "detect_paths": ["%LOCALAPPDATA%\\M9A"],
   "game_processes": ["reverse1999.exe"],
   "requires_admin": false,
   "extension_adapter": "",

@@ -20,6 +20,8 @@
   "gui_exe": "BetterGI.exe",
   "cli_exe": "BetterGI.exe",
   "cli_args": ["startOneDragon"],
+  "detect_folders": ["BetterGI*", "better-genshin-impact*", "*/BetterGI*", "*/better-genshin-impact*"],
+  "detect_paths": ["%LOCALAPPDATA%\\BetterGI", "%ProgramFiles%\\BetterGI"],
   "game_processes": ["YuanShen.exe", "GenshinImpact.exe"],
   "requires_admin": true,
   "extension_adapter": "",

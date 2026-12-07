@@ -15,6 +15,8 @@
   "gui_exe": "nkas.exe",
   "cli_exe": "nkas.exe",
   "cli_args": [],
+  "detect_folders": ["NKAS*", "NIKKEAutoScript*", "*/NKAS*", "*/NIKKEAutoScript*"],
+  "detect_paths": ["%LOCALAPPDATA%\\NKAS"],
   "game_processes": ["nikke.exe"],
   "requires_admin": false,
   "extension_adapter": "",

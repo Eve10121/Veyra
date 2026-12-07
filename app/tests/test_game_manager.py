@@ -584,3 +584,51 @@ def test_infer_adapter_ok_rejects_errors_and_accepts_real_success():
                 assert ok_start
                 st = game_queue.load_state(state_file=state_file, catalog_dir=cat_dir)
                 assert st["games"]["m7a"]["last_done_date"] == "", f"不应标记已完成：{sample}"
+
+
+def test_scan_local_games_detects_and_binds_without_false_positives():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        state_file = tmp_path / "games_state.json"
+        managed_dir = tmp_path / "managed"
+
+        # 模拟用户本机已装好的 ok-ww 与 M9A，以及一个空的 BetterGI 干扰目录
+        okww_dir = tmp_path / "Games" / "ok-ww-win32"
+        okww_dir.mkdir(parents=True)
+        (okww_dir / "ok-ww.exe").write_text("exe", encoding="utf-8")
+
+        m9a_dir = tmp_path / "M9A-v4.15"
+        m9a_dir.mkdir(parents=True)
+        (m9a_dir / "MFAAvalonia.exe").write_text("exe", encoding="utf-8")
+
+        empty_bgi = tmp_path / "BetterGI"
+        empty_bgi.mkdir(parents=True)
+
+        res = game_queue.scan_local_games(
+            auto_bind=True,
+            search_roots=[tmp_path],
+            state_file=state_file,
+            managed_dir=managed_dir,
+        )
+        added_ids = {item["id"] for item in res["added"]}
+        assert "okww" in added_ids
+        assert "m9a" in added_ids
+        # M9A 目录不应被误认成其它共用 MFAAvalonia.exe 的游戏，空目录也不应入队
+        assert "mpa" not in added_ids
+        assert "maaend" not in added_ids
+        assert "bettergi" not in added_ids
+
+        state = game_queue.load_state(state_file=state_file)
+        assert state["auto_scanned"] is True
+        assert state["games"]["okww"]["mode"] == "link"
+        assert state["games"]["okww"]["in_queue"] is True
+        assert Path(state["games"]["okww"]["path"]) == okww_dir.resolve()
+
+        # 二次扫描不应重复添加已绑定的游戏
+        res2 = game_queue.scan_local_games(
+            auto_bind=True,
+            search_roots=[tmp_path],
+            state_file=state_file,
+            managed_dir=managed_dir,
+        )
+        assert res2["added"] == []

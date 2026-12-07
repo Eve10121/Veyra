@@ -13,6 +13,7 @@ def register(router) -> None:
     router.get("/api/games")(list_games)
     router.post("/api/games/stop")(stop_game)
     router.get("/api/games/catalog")(get_catalog)
+    router.post("/api/games/scan")(scan_games)
     router.post("/api/games/add")(add_game)
     router.post("/api/games/check-updates")(check_updates)
     router.get("/api/games/install-status")(install_status)
@@ -54,6 +55,26 @@ def stop_game(handler) -> None:
 
 def get_catalog(handler) -> None:
     json_reply(handler, {"ok": True, "items": game_queue.QUEUE.catalog_view()})
+
+
+def scan_games(handler) -> None:
+    res = game_queue.scan_local_games(auto_bind=True)
+    added = res.get("added") or []
+    if added:
+        names = "、".join(item["name"] for item in added)
+        msg = f"扫描完成：自动发现并绑定 {len(added)} 款已安装脚本（{names}）。"
+    else:
+        msg = "扫描完成：未发现新的本地已安装游戏脚本。"
+    json_reply(
+        handler,
+        {
+            "ok": True,
+            "message": msg,
+            "found": res.get("found") or [],
+            "added": added,
+            "games": games.view(),
+        },
+    )
 
 
 def add_game(handler) -> None:

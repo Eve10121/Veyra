@@ -20,6 +20,8 @@
   "gui_exe": "ok-gf2.exe",
   "cli_exe": "ok-gf2.cmd",
   "cli_args": [],
+  "detect_folders": ["ok-gf2*", "*/ok-gf2*"],
+  "detect_paths": ["%LOCALAPPDATA%\\ok-gf2"],
   "game_processes": ["GF2_Exilium.exe"],
   "requires_admin": true,
   "extension_adapter": "",

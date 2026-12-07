@@ -129,6 +129,12 @@ def load_catalog(catalog_dir: Path | None = None) -> list[dict[str, Any]]:
         item["encoding"] = str(data.get("encoding") or "utf-8").strip() or "utf-8"
         item["timeout_min"] = max(1, int(data.get("timeout_min") or 45))
         item["platforms"] = [str(p) for p in (data.get("platforms") or ["win32"])]
+        item["detect_folders"] = [
+            str(p).strip() for p in (data.get("detect_folders") or []) if str(p).strip()
+        ]
+        item["detect_paths"] = [
+            str(p).strip() for p in (data.get("detect_paths") or []) if str(p).strip()
+        ]
         items.append(item)
 
     def _sort_key(it: dict[str, Any]) -> tuple[int, str]:
@@ -183,7 +189,11 @@ def _read_raw_state(state_file: Path | None = None) -> dict[str, Any]:
     games_map = data.get("games")
     if not isinstance(games_map, dict):
         games_map = {}
-    return {"reset_hour": reset_hour, "games": games_map}
+    return {
+        "reset_hour": reset_hour,
+        "auto_scanned": bool(data.get("auto_scanned", False)),
+        "games": games_map,
+    }
 
 
 def _write_raw_state(state: dict[str, Any], state_file: Path | None = None) -> None:
@@ -219,7 +229,11 @@ def _sync_extension_entries(state: dict[str, Any], catalog: dict[str, dict[str, 
             "last_done_date": "",
         }
         next_order += 1
-    return {"reset_hour": state["reset_hour"], "games": games_map}
+    return {
+        "reset_hour": state["reset_hour"],
+        "auto_scanned": bool(state.get("auto_scanned", False)),
+        "games": games_map,
+    }
 
 
 def load_state(*, state_file: Path | None = None, catalog_dir: Path | None = None) -> dict[str, Any]:
@@ -406,6 +420,144 @@ def add_custom_game(
         games_map[gid] = entry
         _write_raw_state(state, state_file)
     return True, f"已添加自定义脚本 {clean_name}。", entry
+
+
+def _default_scan_roots() -> list[Path]:
+    """返回本机常见扫描根目录：固定磁盘 + 桌面/下载/LocalAppData/ProgramFiles。"""
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p).lower()
+        if key not in seen and p.is_dir():
+            seen.add(key)
+            roots.append(p)
+
+    if os.name == "nt":
+        try:
+            for drive in ext_assets._fixed_drives():
+                _add(drive)
+        except Exception:  # noqa: BLE001
+            for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                p = Path(f"{letter}:\\")
+                if p.is_dir():
+                    _add(p)
+        home = Path.home()
+        for sub in ("Desktop", "Downloads", "Documents"):
+            _add(home / sub)
+        for env_key in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                _add(Path(val))
+    else:
+        home = Path.home()
+        _add(home)
+        for sub in ("Games", "Downloads", "Desktop"):
+            _add(home / sub)
+    return roots
+
+
+def _manifest_exe_matches(folder: Path, manifest: dict[str, Any]) -> bool:
+    if not folder.is_dir():
+        return False
+    checks = [
+        str(manifest.get("cli_exe") or "").strip(),
+        str(manifest.get("gui_exe") or "").strip(),
+    ]
+    checks = [c for c in checks if c]
+    if not checks:
+        return False
+    for exe in checks:
+        try:
+            if (folder / exe).is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _detect_game_dir(
+    manifest: dict[str, Any],
+    *,
+    search_roots: list[Path],
+    managed_dir: Path | None = None,
+) -> Path | None:
+    gid = manifest["id"]
+    # 1. 先看托管目录与 manifest 明确声明的固定路径
+    direct_candidates: list[Path] = [(managed_dir or MANAGED_DIR) / gid]
+    for raw in manifest.get("detect_paths") or []:
+        expanded = os.path.expandvars(os.path.expanduser(str(raw)))
+        if "%" not in expanded:
+            direct_candidates.append(Path(expanded))
+    for folder in direct_candidates:
+        if _manifest_exe_matches(folder, manifest):
+            return folder.resolve()
+
+    # 2. 再按 detect_folders 在常见根目录浅层匹配
+    patterns = list(manifest.get("detect_folders") or [])
+    if not patterns:
+        patterns = [f"{gid}*", f"*/{gid}*"]
+    for root in search_roots:
+        for pat in patterns:
+            try:
+                matches = root.glob(pat)
+            except (OSError, ValueError):
+                continue
+            for match in matches:
+                try:
+                    if _manifest_exe_matches(match, manifest):
+                        return match.resolve()
+                except OSError:
+                    continue
+    return None
+
+
+def scan_local_games(
+    *,
+    auto_bind: bool = True,
+    search_roots: list[Path] | None = None,
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> dict[str, Any]:
+    """扫描本机已安装的内置游戏脚本，发现后自动以本地绑定模式加入队列（永不删用户文件）。"""
+    cat = load_catalog(catalog_dir)
+    roots = list(search_roots) if search_roots is not None else _default_scan_roots()
+    state = load_state(state_file=state_file, catalog_dir=catalog_dir)
+    existing_ids = set((state.get("games") or {}).keys())
+
+    found: list[dict[str, Any]] = []
+    added: list[dict[str, Any]] = []
+
+    for manifest in cat:
+        gid = manifest["id"]
+        if manifest.get("extension_adapter"):
+            continue
+        if gid in existing_ids:
+            continue
+        hit = _detect_game_dir(manifest, search_roots=roots, managed_dir=managed_dir)
+        if hit is None:
+            continue
+        item = {"id": gid, "name": manifest["name"], "path": str(hit)}
+        found.append(item)
+        if auto_bind:
+            ok, _, _ = add_game(
+                gid,
+                mode="link",
+                path=str(hit),
+                in_queue=True,
+                state_file=state_file,
+                catalog_dir=catalog_dir,
+            )
+            if ok:
+                added.append(item)
+
+    with _state_lock:
+        raw = _sync_extension_entries(_read_raw_state(state_file), catalog_map(catalog_dir))
+        raw["auto_scanned"] = True
+        _write_raw_state(raw, state_file)
+
+    return {"found": found, "added": added}
 
 
 def remove_game(
@@ -1051,12 +1203,8 @@ class GameQueueManager:
     def _notify_proactive(proactive: Any, summary_text: str) -> None:
         if proactive is None or not summary_text:
             return
-        prompt = (
-            "游戏日常队列刚跑完，请用自然简短的口吻向主人汇报这次结果，"
-            "详情已保存在游戏战报里，不要照抄日志原文：\n" + summary_text
-        )
         try:
-            sent = proactive.trigger(prompt, source="游戏日常")
+            sent = proactive.trigger(summary_text, source="游戏日常")
             if not sent:
                 proactive.set_tray_notice(summary_text, source="游戏日常")
         except Exception:  # noqa: BLE001
@@ -1087,6 +1235,7 @@ class GameQueueManager:
                 "started_at": self._started_at,
                 "business_date": today,
                 "reset_hour": state["reset_hour"],
+                "auto_scanned": bool(state.get("auto_scanned", False)),
                 "done_today": done_today,
                 "total_in_queue": total_in_queue,
                 "live_logs": list(self._live_logs),
