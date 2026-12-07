@@ -67,3 +67,33 @@ def test_bubble_stops_rejects_bad_shapes():
         values, errors = ui_prefs.clean({"bubble_stops": bad})
         assert "bubble_stops" not in values, f"{bad} 不该被收下"
         assert errors and "bubble_stops" in errors[0]
+
+
+def test_pet_width_dip_range_and_legacy_migration():
+    import tempfile
+    from pathlib import Path
+
+    assert ui_prefs.DEFAULTS["pet_width"] == 200
+    assert ui_prefs.RANGES["pet_width"] == (120, 360)
+    assert ui_prefs.DEFAULTS["pet_roam_enabled"] is True
+
+    values, errors = ui_prefs.clean({"pet_width": 150, "pet_roam_enabled": False})
+    assert errors == []
+    assert values["pet_width"] == 150
+    assert values["pet_roam_enabled"] is False
+
+    # 旧版物理像素值（>360）在 load() 时平滑换算为 DIP
+    orig_file = ui_prefs.FILE
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "ui.json"
+        ui_prefs.FILE = cfg
+        try:
+            cfg.write_text('{"pet_width": 420}', encoding="utf-8")
+            loaded = ui_prefs.load()
+            assert loaded["pet_width"] == 280
+
+            cfg.write_text('{"pet_width": 720}', encoding="utf-8")
+            loaded = ui_prefs.load()
+            assert loaded["pet_width"] == 360
+        finally:
+            ui_prefs.FILE = orig_file

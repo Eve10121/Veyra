@@ -37,9 +37,11 @@ DEFAULTS: dict[str, Any] = {
     # 1.0 = 基准（字号 14.5 CSS px、卡片最宽 300 CSS px）；超出范围会被夹住。
     "pet_bubble_font": 1.0,
     "pet_bubble_width": 1.0,
-    # 桌宠多大（像素宽）。改它会重开桌宠窗——窗宽是宿主启动时定的，没有热重载入口。
-    # 240 很小 / 420 默认 / 720 很大（150% 屏上 720 设备像素 ≈ 480 CSS 像素）
-    "pet_width": 420,
+    # 桌宠多大（逻辑像素 DIP 宽）。改它会重开桌宠窗——窗宽是宿主启动时定的，没有热重载入口。
+    # 150 小 / 200 默认 / 280 大（宿主再按真实 DPI 缩放成物理像素）
+    "pet_width": 200,
+    # 允许桌宠待机时自主走动（默认开启；右键菜单也可一键切换）
+    "pet_roam_enabled": True,
     # 用哪套形象：assets\live2d\ 下的目录名，或 "__rig__"（分件形象，默认）。
     # 改它同样会重开桌宠；目录不在了就退回默认立绘（见 services\live2d_models.py）。
     "pet_model": live2d_models.RIG,
@@ -104,7 +106,7 @@ DEFAULTS: dict[str, Any] = {
 RANGES: dict[str, tuple[float, float]] = {
     "pet_bubble_font": (0.7, 1.6),
     "pet_bubble_width": (0.7, 1.6),
-    "pet_width": (240, 720),
+    "pet_width": (120, 360),
     "chat_texture_opacity": (0.0, 80.0),
     "bubble_angle": (0.0, 360.0),
     "chat_bg_angle": (0.0, 360.0),
@@ -160,8 +162,8 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
     for key, raw in (updates or {}).items():
         if raw is None or key not in DEFAULTS:
             continue
-        if key in {"voice_enabled", "voice_auto_send", "pet_enabled", "remote_access",
-                   "tool_confirm_prompt", "context_watch_enabled", "context_use_llm"}:
+        if key in {"voice_enabled", "voice_auto_send", "pet_enabled", "pet_roam_enabled",
+                   "remote_access", "tool_confirm_prompt", "context_watch_enabled", "context_use_llm"}:
             # 别用 bool("false")（那是 True）；字符串按常见写法判断
             if isinstance(raw, str):
                 values[key] = raw.strip().lower() in {"1", "true", "yes", "on"}
@@ -271,6 +273,15 @@ def load() -> dict:
         # 老配置只有 theme_palette；第一次读时映射成新的浅色/深色 id
         raw.setdefault("theme_light", OLD_THEME_MAP.get(legacy, DEFAULTS["theme_light"]))
         raw.setdefault("theme_dark", OLD_THEME_MAP.get(legacy, DEFAULTS["theme_dark"]))
+    legacy_width = raw.get("pet_width")
+    if legacy_width is not None:
+        try:
+            old_w = float(legacy_width)
+        except (TypeError, ValueError):
+            old_w = None
+        if old_w is not None and old_w > RANGES["pet_width"][1]:
+            low, high = RANGES["pet_width"]
+            raw["pet_width"] = int(max(low, min(high, round(old_w / 1.5))))
     stored, _ = clean(raw)
     values.update(stored)
     return values

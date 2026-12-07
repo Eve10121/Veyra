@@ -37,17 +37,17 @@
                 '</div>' +
                 '<div class="md-size-right">' +
                   '<div class="md-presets" id="mdPresets">' +
-                    '<button type="button" class="md-preset" data-size="320">小</button>' +
-                    '<button type="button" class="md-preset" data-size="420">中</button>' +
-                    '<button type="button" class="md-preset" data-size="560">大</button>' +
+                    '<button type="button" class="md-preset" data-size="150">小</button>' +
+                    '<button type="button" class="md-preset" data-size="200">中</button>' +
+                    '<button type="button" class="md-preset" data-size="280">大</button>' +
                   '</div>' +
-                  '<b class="md-size-val" id="mdSizeVal">420px</b>' +
+                  '<b class="md-size-val" id="mdSizeVal">200px</b>' +
                 '</div>' +
               '</div>' +
               '<div class="md-size-track-row">' +
-                '<span class="md-size-bound" id="mdSizeMin">240px</span>' +
-                '<input type="range" class="md-size-range" id="mdSize" min="240" max="720" step="20" value="420" />' +
-                '<span class="md-size-bound" id="mdSizeMax">720px</span>' +
+                '<span class="md-size-bound" id="mdSizeMin">120px</span>' +
+                '<input type="range" class="md-size-range" id="mdSize" min="120" max="360" step="10" value="200" />' +
+                '<span class="md-size-bound" id="mdSizeMax">360px</span>' +
               '</div>' +
               '<span class="status md-status" id="mdStatus" role="status" aria-live="polite"></span>' +
             '</div>' +

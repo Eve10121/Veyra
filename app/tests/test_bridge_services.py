@@ -58,6 +58,8 @@ def test_pet_protocol_helpers():
     assert compose_pet_event_text({}) == ""
     assert compose_pet_event_text({"poke": 1}) == "（互动）主人刚戳了你一下。"
     assert compose_pet_event_text({"poke": 2, "pat": 1}) == "（互动）主人刚戳了你 2 下；温柔地摸了摸你的头。"
+    assert compose_pet_event_text({"poke:head": 3}) == "（互动）主人连续戳了你 3 下（头顶）。"
+    assert compose_pet_event_text({"poke:face": 1, "poke:body": 2}) == "（互动）主人刚戳了你一下（脸颊）；连续戳了你 2 下（身体）。"
 
     assert tool_status_for("web_search") == "search"
     assert tool_status_for("recall_fact") == "memory"

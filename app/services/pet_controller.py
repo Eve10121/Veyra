@@ -22,6 +22,7 @@ PET_STATUSES = ("think", "search", "memory", "look", "work")
 # —— 桌宠触摸互动（Step 2.3）——
 # 桌宠只发原始事件名，措辞和"要不要开口"全在这里决定（宿主保持哑、行为可单测）。
 PET_EVENTS = ("poke", "pat", "throw")
+PET_ZONES = {"head": "头顶", "face": "脸颊", "body": "身体"}
 PET_EVENT_WINDOW = 2.5   # 秒：这之内的同类事件合并成一句话
 
 # —— 桌宠具身（Phase 3：data\extensions\desktop_pet）——
@@ -117,7 +118,8 @@ def decode_pet_cmd_arg(raw: str) -> dict:
 def compose_pet_event_text(counts: dict) -> str:
     """把一轮互动计数拼成一句给模型看的话。纯函数，好测。
 
-    counts 形如 {"poke": 3, "pat": 1}；返回空串表示没什么可说的。
+    counts 形如 {"poke": 3, "pat": 1} 或 {"poke:head": 3, "poke:face": 1}；
+    返回空串表示没什么可说的。
     """
     parts = []
     poke = int(counts.get("poke") or 0)
@@ -125,6 +127,12 @@ def compose_pet_event_text(counts: dict) -> str:
         parts.append("刚戳了你一下")
     elif poke > 1:
         parts.append(f"刚戳了你 {poke} 下")
+    for zone_key, zone_label in PET_ZONES.items():
+        zcount = int(counts.get(f"poke:{zone_key}") or 0)
+        if zcount == 1:
+            parts.append(f"刚戳了你一下（{zone_label}）")
+        elif zcount > 1:
+            parts.append(f"连续戳了你 {zcount} 下（{zone_label}）")
     if int(counts.get("pat") or 0) > 0:
         parts.append("温柔地摸了摸你的头")
     if int(counts.get("throw") or 0) > 0:
@@ -148,10 +156,12 @@ def pet_style() -> dict:
     return {
         "bubble_font": float(prefs.get("pet_bubble_font") or 1.0),
         "bubble_width": float(prefs.get("pet_bubble_width") or 1.0),
-        # 桌宠多大（像素宽）；0 = 让宿主用自己的默认值
+        # 桌宠多大（逻辑像素 DIP 宽）；0 = 让宿主用自己的默认值
         "pet_width": int(prefs.get("pet_width") or 0),
         # 用哪套形象；目录不在了就交回宿主（它会退回静态图）
         "pet_model": str(prefs.get("pet_model") or ""),
+        # 允许待机时自主走动
+        "pet_roam_enabled": bool(prefs.get("pet_roam_enabled", True)),
     }
 
 
@@ -320,19 +330,24 @@ class PetController:
             logger.warning("重开桌宠失败", exc_info=True)
 
     # —— 桌宠触摸互动（戳 / 摸头 / 甩出）——
-    def note_event(self, kind: str) -> dict:
-        """记一次互动；`PET_EVENT_WINDOW` 秒内的同类事件合并成一句话再投递。"""
+    def note_event(self, kind: str, zone: str = "") -> dict:
+        """记一次互动；`PET_EVENT_WINDOW` 秒内的同类/同部位事件合并成一句话再投递。"""
         name = (kind or "").strip().lower()
         if name not in PET_EVENTS:
             return {"ok": False, "error": "未知互动"}
+        z = (zone or "").strip().lower()
+        bucket = f"poke:{z}" if (name == "poke" and z in PET_ZONES) else name
         with self._event_lock:
-            self._events[name] = self._events.get(name, 0) + 1
+            self._events[bucket] = self._events.get(bucket, 0) + 1
             if self._event_timer is None:
                 timer = threading.Timer(PET_EVENT_WINDOW, self._flush_events)
                 timer.daemon = True
                 self._event_timer = timer
                 timer.start()
-        return {"ok": True, "kind": name}
+        out = {"ok": True, "kind": name}
+        if name == "poke" and z in PET_ZONES:
+            out["zone"] = z
+        return out
 
     def _flush_events(self) -> None:
         """合并窗口到点：拼一句话，按模式决定要不要真让她开口。"""
@@ -353,7 +368,11 @@ class PetController:
         if mode == "silent":
             logger.info("互动（静默模式，不开口）：%s", line)
             return
-        if mode == "poke" and not counts.get("poke"):
+        has_poke = any(
+            (key == "poke" or key.startswith("poke:")) and int(val or 0) > 0
+            for key, val in counts.items()
+        )
+        if mode == "poke" and not has_poke:
             logger.info("互动（只在被戳时回应）：%s", line)
             return
         try:
@@ -381,6 +400,14 @@ class PetController:
                 self._emit({"type": "panel", "name": "habits"})
             logger.info("桌宠菜单：%s（focus=%s）", name, focused)
             return {"ok": True, "action": name, "focused": bool(focused)}
+        if name in {"roam_on", "roam_off"}:
+            enabled = name == "roam_on"
+            try:
+                ui_prefs.save({"pet_roam_enabled": enabled})
+            except Exception:  # noqa: BLE001 - 记不住也不拦住宿主生效
+                logger.warning("桌宠菜单：记住自主走动状态失败", exc_info=True)
+            logger.info("桌宠菜单：自主走动=%s", enabled)
+            return {"ok": True, "action": name, "pet_roam_enabled": enabled}
         if name == "hide":
             try:
                 ui_prefs.save({"pet_enabled": False})

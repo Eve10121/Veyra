@@ -170,6 +170,7 @@ def spawn_pet_window(
     bubble_width: float = 1.0,
     pet_width: int = 0,
     pet_model: str = "",
+    pet_roam_enabled: bool = True,
 ) -> subprocess.Popen:
     r"""只把桌宠进程拉起来，不等窗口——给「习惯」里的开关用（要能拿句柄关掉它）。
 
@@ -210,6 +211,8 @@ def spawn_pet_window(
             args.append(f"--rig={rig_env}")
     if pet_width and int(pet_width) > 0:
         args.append(f"--pet-width={int(pet_width)}")
+    if not pet_roam_enabled:
+        args.append("--pet-roam=0")
     logger.info("打开桌宠窗口：%s", " ".join(args))
     global _LAST_PET_PROC
     try:
@@ -235,6 +238,7 @@ def open_pet_window(
     bubble_width: float = 1.0,
     pet_width: int = 0,
     pet_model: str = "",
+    pet_roam_enabled: bool = True,
 ) -> str:
     """启动桌宠窗口（`--pet`）并等它真的出现。
 
@@ -255,6 +259,7 @@ def open_pet_window(
         bubble_width=bubble_width,
         pet_width=pet_width,
         pet_model=pet_model,
+        pet_roam_enabled=pet_roam_enabled,
     )
     # 等窗口标题出现：分层窗也是带标题的顶层窗口，_match_titles 能认
     if _wait_for_window([title], WINDOW_WAIT_SECONDS):

@@ -1169,8 +1169,10 @@ static class Program
         //   --bubble-font=1.15 --bubble-width=1.0
         float bubbleFont = 1f;
         float bubbleWidth = 1f;
-        // 桌宠画多宽（像素）；「习惯」里的滑块用 --pet-width= 传进来，没传就用 420
-        int petWidth = 420;
+        // 桌宠画多宽（逻辑像素 DIP）；「习惯」里的滑块用 --pet-width= 传进来，没传就用 200
+        int petWidth = 200;
+        // 允许待机时自主走动（--pet-roam=0 关闭，默认开启）
+        bool petRoam = true;
         // 用哪套形象：assets\live2d\ 下的目录名；"__static__" = 老的静态图
         string petModel = "";
         // 数据驱动的分件形象：--rig=<pet.data.json>。给了就用 PetRig 合成静态图（表情/姿态后续接）
@@ -1229,13 +1231,18 @@ static class Program
             }
             else if (args[i].StartsWith("--pet-width=", StringComparison.Ordinal))
             {
-                // 桌宠多大（像素宽），「习惯」里的滑块传进来；范围由 Python 侧夹住
+                // 桌宠多大（逻辑像素 DIP 宽），「习惯」里的滑块传进来；范围由 Python 侧夹住
                 int parsedWidth;
                 if (int.TryParse(args[i].Substring("--pet-width=".Length), out parsedWidth)
-                    && parsedWidth >= 160 && parsedWidth <= 1200)
+                    && parsedWidth >= 100 && parsedWidth <= 1200)
                 {
                     petWidth = parsedWidth;
                 }
+            }
+            else if (args[i].StartsWith("--pet-roam=", StringComparison.Ordinal))
+            {
+                string rv = args[i].Substring("--pet-roam=".Length).Trim().ToLowerInvariant();
+                petRoam = !(rv == "0" || rv == "false" || rv == "off" || rv == "no");
             }
             else if (args[i].StartsWith("--pet-model=", StringComparison.Ordinal))
             {
@@ -1336,7 +1343,7 @@ static class Program
             int code = PetWindow.Run(
                 resolvedFigure, healthUrl, stateUrl, actionUrl, eventUrl, answerUrl, sendUrl,
                 petWidth, petWindowWidth,
-                title, breath, bubbleFont, bubbleWidth, petModel, rigJson, L);
+                title, breath, bubbleFont, bubbleWidth, petModel, rigJson, petRoam, L);
             L("pet exit code=" + code);
             Log.Close();
             return code;

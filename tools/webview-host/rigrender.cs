@@ -32,6 +32,27 @@ sealed class RigViz
     public double TurnDip;     // 转身时顺势下沉的像素
 }
 
+/// <summary>轻量二阶阻尼钟摆（帧率无关）：给后发/呆毛/衣摆提供自然惯性。</summary>
+sealed class RigPendulum
+{
+    public double Angle;      // 当前摆角（度）
+    public double Velocity;   // 角速度
+    public double Stiffness = 38.0;
+    public double Damping = 6.5;
+    public double Gain = 1.0; // 摆动幅度权重（呆毛/挂件 1.0，后发 0.75，衣摆 0.4）
+    public double MaxAngle = 18.0;
+
+    public void Step(double dt, double impulse)
+    {
+        if (dt <= 0 || dt > 0.1) { dt = 0.016; }
+        double acc = -Stiffness * Angle - Damping * Velocity + impulse * Gain;
+        Velocity += acc * dt;
+        Angle += Velocity * dt;
+        if (Angle > MaxAngle) { Angle = MaxAngle; Velocity *= -0.3; }
+        else if (Angle < -MaxAngle) { Angle = -MaxAngle; Velocity *= -0.3; }
+    }
+}
+
 sealed class RigAnimator
 {
     readonly RigData _d;
@@ -76,6 +97,13 @@ sealed class RigAnimator
     bool _poseSitTo;
     double _squashK = 1;
 
+    // 二阶阻尼钟摆物理：后发 / 呆毛与发饰 / 衣摆
+    readonly RigPendulum _pendHair = new RigPendulum { Stiffness = 38.0, Damping = 6.5, Gain = 0.75, MaxAngle = 18.0 };
+    readonly RigPendulum _pendAccent = new RigPendulum { Stiffness = 44.0, Damping = 5.8, Gain = 1.0, MaxAngle = 20.0 };
+    readonly RigPendulum _pendHem = new RigPendulum { Stiffness = 32.0, Damping = 7.2, Gain = 0.4, MaxAngle = 10.0 };
+    double _breezeTime;
+    double _pendingImpulse;
+
     public RigAnimator(RigData data, Action<string> log)
     {
         _d = data;
@@ -115,6 +143,8 @@ sealed class RigAnimator
     public bool MaskActive { get { return _mask; } }
     /// <summary>坐姿能不能说话：只有数据里给了 poses[].talk 素材才行（现在没有）。</summary>
     public bool CanTalkWhileSitting { get { return _d.SitTalk && _sitTalk != null; } }
+    public bool HasExpression(string id) { return !string.IsNullOrEmpty(id) && PetRig.FindExpr(_d, id) != null; }
+    public void AddImpulse(double impulse) { _pendingImpulse = Math.Max(-420.0, Math.Min(420.0, _pendingImpulse + impulse)); }
 
     /// <summary>遮罩期间强制闭眼的程度（0..1）；宿主取 max(自然眨眼, 这个)。</summary>
     public double ForcedBlink
@@ -229,8 +259,18 @@ sealed class RigAnimator
         _log("rig: 姿态->" + (sit ? "坐" : "站") + "（淡化 " + _pxfDur.ToString("0.00") + "s）");
     }
 
-    public void Tick(double dtSeconds)
+    public void Tick(double dtSeconds, double accelImpulse = 0.0)
     {
+        double dt = (dtSeconds > 0 && dtSeconds <= 0.1) ? dtSeconds : 0.016;
+        _breezeTime += dt;
+        // 待机微风：极低幅度慢速正弦扰动，静止时头发也不完全僵死
+        double breeze = Math.Sin(_breezeTime * 1.3) * 14.0 + Math.Sin(_breezeTime * 2.9) * 6.0;
+        double totalImpulse = Math.Max(-420.0, Math.Min(420.0, accelImpulse + _pendingImpulse + breeze));
+        _pendingImpulse = 0.0;
+        _pendHair.Step(dt, totalImpulse);
+        _pendAccent.Step(dt, totalImpulse);
+        _pendHem.Step(dt, totalImpulse);
+
         if (_mask)
         {
             _maskT += dtSeconds;
@@ -294,17 +334,31 @@ sealed class RigAnimator
     static readonly string[] HeadParts =
     {
         "face", "eyebrow-r", "eyebrow-l", "eyewhite-r", "eyewhite-l",
-        "irides-r", "irides-l", "eyelash-r", "eyelash-l", "mouth", "ears",
+        "irides-r", "irides-l", "heart_shape-r", "heart_shape-l",
+        "eyelash-r", "eyelash-l", "mouth", "ears",
         "fronthair", "hat", "headwear", "nose", "ears-r", "ears-l",
     };
 
     static bool IsEye(string slot)
     {
-        return slot == "eyewhite-r" || slot == "eyewhite-l" || slot == "irides-r" || slot == "irides-l";
+        return slot == "eyewhite-r" || slot == "eyewhite-l"
+            || slot == "irides-r" || slot == "irides-l"
+            || slot == "heart_shape-r" || slot == "heart_shape-l";
     }
 
     static bool IsLash(string slot) { return slot == "eyelash-r" || slot == "eyelash-l"; }
     static bool IsMouth(string slot) { return slot == "mouth"; }
+
+    static bool IsAccentSlot(string slot)
+    {
+        return slot == "ahoge" || slot == "ribbon" || slot == "hairpin"
+            || slot == "hair_acc" || slot == "accessory" || slot == "pendant" || slot == "headwear";
+    }
+
+    static bool IsHemSlot(string slot)
+    {
+        return slot == "skirt" || slot == "cape" || slot == "cloak" || slot == "coat" || slot == "dress";
+    }
 
     static bool InList(string[] list, string value)
     {
@@ -324,6 +378,8 @@ sealed class RigAnimator
         RigPivot piv = sittingPivot ? _pivSit : _pivStand;
         RigItem talkItem = (sittingPivot && _sitTalk != null) ? _sitTalk : _talkMouth;
         double squash = _pxf ? _squashK : 1;
+        // 闭眼表情（如「开心」）本身就是弯弯的闭眼睫毛：禁止再叠加自然眨眼，否则睫毛会往下掉到脸上穿帮
+        double effectiveBlink = (!sittingPivot && !_mask && EyesShut(ExprId)) ? 0.0 : Math.Max(0.0, Math.Min(1.0, viz.Blink));
 
         // 朝右走 = 整张图镜像。为了不掉帧，不用 Graphics.ScaleTransform（每帧走 GDI+ 慢路径），
         // 而是把"位置翻 + 部件图用镜像副本"直接算好。翻转只在 facing 精确为 -1 时启用；
@@ -340,6 +396,8 @@ sealed class RigAnimator
         {
             g.Clear(Color.Transparent);
             g.CompositingMode = CompositingMode.SourceOver;
+            // 1098×1501 离屏画布本身已是 ~4× 超采样：内部 21 层部件必须走快速整数路径，
+            // 否则 HighQualityBicubic + CompositingQuality.HighQuality 会把单帧拖到 160ms+（5fps）。
             g.CompositingQuality = CompositingQuality.HighSpeed;
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = PixelOffsetMode.Half;
@@ -399,21 +457,57 @@ sealed class RigAnimator
                 }
                 if (slot == "back_hair")
                 {
-                    RotateAbout(g, viz.HairLag, neckX, piv.NeckY);
+                    RotateAbout(g, viz.HairLag + _pendHair.Angle, neckX, piv.NeckY);
+                }
+                else if (IsAccentSlot(slot))
+                {
+                    double acx = mirror ? mirrorW - item.X - item.W / 2.0 : item.X + item.W / 2.0;
+                    RotateAbout(g, _pendAccent.Angle, acx, item.Y);
+                }
+                else if (slot == "hat")
+                {
+                    double hcx = mirror ? mirrorW - item.X - item.W / 2.0 : item.X + item.W / 2.0;
+                    RotateAbout(g, _pendAccent.Angle * 0.25, hcx, item.Y + item.H * 0.6);
+                }
+                else if (IsHemSlot(slot))
+                {
+                    double scx = mirror ? mirrorW - item.X - item.W / 2.0 : item.X + item.W / 2.0;
+                    RotateAbout(g, _pendHem.Angle, scx, item.Y);
+                }
+                else if (slot == "topwear")
+                {
+                    RotateAbout(g, _pendHem.Angle * 0.35, neckX, piv.NeckY);
                 }
                 if (IsEye(slot))
                 {
+                    double sq = 1.0 - effectiveBlink * 1.08;
+                    if (sq <= 0.04)
+                    {
+                        // 完全闭眼时直接跳过眼白/瞳孔/高光，避免 0.001 压扁残留 1px 亮线或噪点穿帮
+                        g.Restore(st);
+                        continue;
+                    }
                     double bottom = item.Y + item.H;
                     double cx = mirror ? mirrorW - item.X - item.W / 2.0 : item.X + item.W / 2.0;
                     g.TranslateTransform((float)eyeX, (float)viz.EyeY);
-                    double sq = Math.Max(0, 1 - viz.Blink * 1.08);
                     g.TranslateTransform((float)cx, (float)bottom);
-                    g.ScaleTransform(1, (float)Math.Max(0.001, sq));
+                    g.ScaleTransform(1, (float)sq);
                     g.TranslateTransform((float)-cx, (float)-bottom);
                 }
                 if (IsLash(slot))
                 {
-                    g.TranslateTransform((float)(eyeX * 0.3), (float)(viz.EyeY * 0.3 + viz.Blink * _d.LashDrop));
+                    // 按当前睫毛高度自适应下落幅度（坐姿眼睛更小，不能写死 68px），并略微压平弧度贴合闭眼线
+                    double drop = Math.Min(_d.LashDrop, item.H * 0.72) * effectiveBlink;
+                    double lcx = mirror ? mirrorW - item.X - item.W / 2.0 : item.X + item.W / 2.0;
+                    double lbot = item.Y + item.H;
+                    g.TranslateTransform((float)(eyeX * 0.3), (float)(viz.EyeY * 0.3 + drop));
+                    if (effectiveBlink > 0.01)
+                    {
+                        double lashSy = 1.0 - 0.42 * effectiveBlink;
+                        g.TranslateTransform((float)lcx, (float)lbot);
+                        g.ScaleTransform(1, (float)lashSy);
+                        g.TranslateTransform((float)-lcx, (float)-lbot);
+                    }
                 }
                 if (IsMouth(slot))
                 {
@@ -483,12 +577,13 @@ sealed class RigAnimator
         double facing = viz.Facing;
         if (Math.Abs(facing) < 0.02) { return; }   // 转到侧面几乎看不见（和预览一致）
         bool mirrored = facing <= -0.999;          // 已经由 ComposeFrame 按镜像坐标合成
-        if (mirrored && Math.Abs(viz.TurnDip) < 0.01)
-        {
-            g.DrawImage(frame, dest);              // 常规路径：不套任何变换，别拖慢 60fps
-            return;
-        }
         GraphicsState st = g.Save();
+        // 每帧绘制严禁使用 HighQualityBicubic / CompositingQuality.HighQuality（纯 CPU 软渲染会暴涨到 160ms+）；
+        // 1098×1501 离屏画布缩到目标窗口用 Bilinear + HighSpeed 兼顾顺滑与 60fps。
+        g.CompositingQuality = CompositingQuality.HighSpeed;
+        g.InterpolationMode = InterpolationMode.Bilinear;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.SmoothingMode = SmoothingMode.None;
         if (Math.Abs(viz.TurnDip) > 0.01) { g.TranslateTransform(0, (float)viz.TurnDip); }
         if (!mirrored && Math.Abs(facing - 1) > 0.001)
         {

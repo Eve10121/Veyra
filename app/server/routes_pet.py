@@ -77,9 +77,14 @@ def pet_action(handler) -> None:
 
 
 def pet_event(handler) -> None:
-    """桌宠触摸互动：只收事件名（poke / pat / throw）。"""
+    """桌宠触摸互动：收事件名（poke / pat / throw）与可选部位（head / face / body）。"""
     payload = read_json(handler) or {}
-    result = handler.bridge.note_pet_event(str(payload.get("kind") or ""))
+    kind = str(payload.get("kind") or "")
+    zone = str(payload.get("zone") or "")
+    if zone:
+        result = handler.bridge.note_pet_event(kind, zone=zone)
+    else:
+        result = handler.bridge.note_pet_event(kind)
     json_reply(handler, result, 200 if result.get("ok") else 400)
 
 

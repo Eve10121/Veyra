@@ -832,8 +832,8 @@ class Bridge:
     def apply_pet_style(self) -> bool:
         return self._pet.apply_style()
 
-    def note_pet_event(self, kind: str) -> dict:
-        return self._pet.note_event(kind)
+    def note_pet_event(self, kind: str, zone: str = "") -> dict:
+        return self._pet.note_event(kind, zone=zone)
 
     def pet_action(self, action: str) -> dict:
         return self._pet.action(action)

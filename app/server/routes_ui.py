@@ -122,7 +122,7 @@ def update_remote(handler) -> None:
     json_reply(handler, result)
 
 
-BUBBLE_KEYS = ("pet_bubble_font", "pet_bubble_width", "pet_width", "pet_model")
+BUBBLE_KEYS = ("pet_bubble_font", "pet_bubble_width", "pet_width", "pet_model", "pet_roam_enabled")
 
 
 def update_ui(handler) -> None:

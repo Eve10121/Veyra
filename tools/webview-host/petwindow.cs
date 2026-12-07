@@ -1716,9 +1716,10 @@ static class PetWindow
         /// （public 是为了能被离线预览工具复用，保证"预览画的就是屏幕上画的"。）
         /// </summary>
         public static void PaintIconButton(
-            Graphics g, Rectangle r, bool chatIcon, float scale, bool hot = false)
+            Graphics g, Rectangle r, bool chatIcon, float scale, bool hot = false, float alpha = 1f)
         {
-            if (r.Width <= 0 || r.Height <= 0) { return; }
+            if (r.Width <= 0 || r.Height <= 0 || alpha <= 0.01f) { return; }
+            float a = Math.Max(0f, Math.Min(1f, alpha));
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.CompositingMode = CompositingMode.SourceOver;
@@ -1726,15 +1727,18 @@ static class PetWindow
             float cx = r.X + r.Width / 2f;
             float cy = r.Y + r.Height / 2f;
             // 指到哪个就亮哪个：不然鼠标悬停时不知道会点中谁
-            int edgeAlpha = hot ? 255 : 200;
+            int edgeAlpha = (int)Math.Round((hot ? 255 : 200) * a);
             Color edgeColor = hot
                 ? Color.FromArgb(edgeAlpha, 150, 200, 240)
                 : Color.FromArgb(edgeAlpha, 92, 132, 172);
-            Color fillColor = hot ? Color.FromArgb(246, 26, 38, 54) : Color.FromArgb(232, 16, 22, 32);
+            Color fillColor = hot
+                ? Color.FromArgb((int)Math.Round(246 * a), 26, 38, 54)
+                : Color.FromArgb((int)Math.Round(232 * a), 16, 22, 32);
+            int inkAlpha = (int)Math.Round(244 * a);
             using (var fill = new SolidBrush(fillColor))
             using (var edge = new Pen(edgeColor, Math.Max(1f, (hot ? 2.4f : 1.5f) * scale)))
-            using (var ink = new Pen(Color.FromArgb(244, 236, 242, 250), Math.Max(1.3f, 1.9f * scale)))
-            using (var inkFill = new SolidBrush(Color.FromArgb(244, 236, 242, 250)))
+            using (var ink = new Pen(Color.FromArgb(inkAlpha, 236, 242, 250), Math.Max(1.3f, 1.9f * scale)))
+            using (var inkFill = new SolidBrush(Color.FromArgb(inkAlpha, 236, 242, 250)))
             {
                 g.FillEllipse(fill, r);
                 g.DrawEllipse(edge, r);
@@ -1859,6 +1863,8 @@ static class PetWindow
         double _turnFrom = 1, _turnTo = 1;
         // 自主走动：待机够久就自己走一段（距离随机），不是被命令才动
         readonly Random _rng = new Random();
+        bool _roamEnabled = true;           // 允许自主走动（来自 --pet-roam= 与右键菜单）
+        ToolStripMenuItem _roamMenuItem;
         long _nextWanderAt;                 // 下一次允许自主走的时刻；long.MaxValue = 等这次走完
         bool _glideAuto;                    // 这次滑行是不是自主走的（决定速度）
         double _glideSpeedPx;               // 这次滑行用的速度（像素/秒），步频按它算
@@ -1910,10 +1916,20 @@ static class PetWindow
         string _bubbleText = "";
         // 服务端发的状态标记（think/search/memory/look/work），空 = 空闲
         string _status = "";
-        // 悬停小按钮：只在「气泡、状态都没有」时浮出来，和状态药丸共用底部那条带
+        // 气泡内联表情（<开心>/<害羞>/<委屈>/<惊讶>）：气泡展示期间同步切换表情
+        string _bubbleExpr = "";
+        long _bubbleExprUntil;
+        // 钟摆物理所需的水平加速度采样
+        bool _physHasPrev;
+        double _physPrevX;
+        double _physPrevVx;
+        // 悬停小按钮：悬停 0.25s 浮现、移开 0.4s 渐隐，和状态药丸共用底部那条带
         bool _hover;
         bool _buttonsVisible;
-        DateTime _buttonsHideAt = DateTime.MinValue;   // 离开后延迟收起，别一点就没了
+        long _hoverSinceTicks;
+        long _buttonsHideTicks;
+        long _hoverLastTicks;
+        double _buttonsAlpha;
         Rectangle _btnType;
         Rectangle _btnVoice;
         long _bubbleUntilTicks;
@@ -1991,9 +2007,10 @@ static class PetWindow
             Bitmap source, int fishWidth, int windowWidth,
             string healthUrl, string stateUrl, string actionUrl, string eventUrl,
             string answerUrl, string sendUrl, string title, Breath breath,
-            float bubbleFont, float bubbleWidth, string modelDir, RigData rig)
+            float bubbleFont, float bubbleWidth, string modelDir, RigData rig, bool roamEnabled)
         {
             _source = source;
+            _roamEnabled = roamEnabled;
             // 数据驱动形象（pet.data.json）：给了就用逐帧分件合成，不用静态图 / Live2D
             _rig = rig == null ? null : new RigAnimator(rig, Log);
             _healthUrl = healthUrl;
@@ -2307,7 +2324,7 @@ static class PetWindow
                     int reserved = _status.Length > 0 ? _metrics.PillH + _metrics.PillGap : 0;
                     // 复用同一个 Graphics：每帧少建一次 GDI+ 上下文
                     PaintBubble(g, reserved);
-                    if (_buttonsVisible)
+                    if (_buttonsAlpha > 0.02)
                     {
                         LayoutButtons();
                         PaintHoverButtons(g);
@@ -2860,6 +2877,15 @@ static class PetWindow
                 Log("idle expr " + pick + "（停留 " +
                     ((_idleExprUntil - idleTicks) / (double)sec).ToString("0") + "s）");
             }
+            if (_bubbleExprUntil > 0 && idleTicks >= _bubbleExprUntil)
+            {
+                _bubbleExpr = "";
+                _bubbleExprUntil = 0;
+            }
+            if (expr.Length == 0 && _bubbleExpr.Length > 0 && idleTicks < _bubbleExprUntil)
+            {
+                expr = _bubbleExpr;
+            }
             if (expr.Length == 0 && _idleExprId.Length > 0) { expr = _idleExprId; }
 
             double nowSec = t / 1000.0;
@@ -2867,9 +2893,28 @@ static class PetWindow
             double dt = Math.Max(0, Math.Min(0.1, nowSec - _rigLastSec));
             _rigLastSec = nowSec;
 
+            // 水平移动加速度冲量：走路启停或拖动甩动时，头发/衣摆自然往运动反方向拖尾
+            double accelImpulse = 0.0;
+            if (dt > 0.001)
+            {
+                double curX = Location.X;
+                if (_physHasPrev)
+                {
+                    double vx = (curX - _physPrevX) / dt;
+                    double ax = (vx - _physPrevVx) / dt;
+                    // 限幅避免瞬移或跨屏跳变打飞钟摆；镜像朝右时方向保持与视觉拖尾一致
+                    double clampedAx = Math.Max(-3600.0, Math.Min(3600.0, ax));
+                    double dirSign = _facing <= -0.999 ? -1.0 : 1.0;
+                    accelImpulse = -clampedAx * 0.06 * dirSign;
+                    _physPrevVx = vx * 0.7 + _physPrevVx * 0.3;
+                }
+                _physPrevX = curX;
+                _physHasPrev = true;
+            }
+
             if (sit != _rig.PoseTargetSit) { _rig.SetPose(sit, false); }
             if (expr != _rigExpr) { _rigExpr = expr; _rig.SetExpression(expr, false); }
-            _rig.Tick(dt);
+            _rig.Tick(dt, accelImpulse);
             blink = Math.Max(blink, _rig.ForcedBlink);
 
             var viz = new RigViz
@@ -3000,7 +3045,7 @@ static class PetWindow
                     try { onBody = _canvas.GetPixel(p.X, p.Y).A > 24; }
                     catch { onBody = false; }
                 }
-                if (!onBody && _buttonsVisible)
+                if (!onBody && (_buttonsVisible || _buttonsAlpha > 0.05))
                 {
                     Rectangle hot = Rectangle.Union(_btnType, _btnVoice);
                     if (hot.Width > 0)
@@ -3015,32 +3060,57 @@ static class PetWindow
                 }
             }
             _hover = onBody;
+            long nowTicks = _clock.ElapsedTicks;
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            double hoverDt = _hoverLastTicks > 0 ? Math.Max(0.0, Math.Min(0.1, (nowTicks - _hoverLastTicks) / freq)) : 0.016;
+            _hoverLastTicks = nowTicks;
+
             bool idle = _bubbleText.Length == 0 && _status.Length == 0 && _ask == null;
             if (!idle)
             {
                 // 她开始说话/干活了：立刻收，别让按钮压在气泡上
                 _buttonsVisible = false;
-                _buttonsHideAt = DateTime.MinValue;
+                _hoverSinceTicks = 0;
+                _buttonsHideTicks = 0;
+                _buttonsAlpha = 0.0;
                 return;
             }
             if (onBody)
             {
-                _buttonsVisible = true;
-                _buttonsHideAt = DateTime.MinValue;
-                return;
+                _buttonsHideTicks = 0;
+                if (_hoverSinceTicks == 0) { _hoverSinceTicks = nowTicks; }
+                // 悬停超过 0.25s 才浮现，避免鼠标路过误闪
+                if ((nowTicks - _hoverSinceTicks) / freq >= 0.25)
+                {
+                    _buttonsVisible = true;
+                }
             }
-            if (!_buttonsVisible)
+            else
             {
-                return;
+                _hoverSinceTicks = 0;
+                if (_buttonsVisible)
+                {
+                    if (_buttonsHideTicks == 0)
+                    {
+                        // 移开后延迟 0.4s 再收起
+                        _buttonsHideTicks = nowTicks + (long)(0.40 * freq);
+                    }
+                    else if (nowTicks >= _buttonsHideTicks)
+                    {
+                        _buttonsVisible = false;
+                        _buttonsHideTicks = 0;
+                    }
+                }
             }
-            if (_buttonsHideAt == DateTime.MinValue)
+            double targetAlpha = _buttonsVisible ? 1.0 : 0.0;
+            double fadeSpeed = _buttonsVisible ? 7.5 : 5.5;
+            if (_buttonsAlpha < targetAlpha)
             {
-                _buttonsHideAt = DateTime.Now.AddMilliseconds(600);
+                _buttonsAlpha = Math.Min(targetAlpha, _buttonsAlpha + hoverDt * fadeSpeed);
             }
-            else if (DateTime.Now >= _buttonsHideAt)
+            else if (_buttonsAlpha > targetAlpha)
             {
-                _buttonsVisible = false;
-                _buttonsHideAt = DateTime.MinValue;
+                _buttonsAlpha = Math.Max(targetAlpha, _buttonsAlpha - hoverDt * fadeSpeed);
             }
         }
 
@@ -3059,8 +3129,9 @@ static class PetWindow
         void PaintHoverButtons(Graphics g)
         {
             Point p = PointToClient(Cursor.Position);
-            PaintIconButton(g, _btnType, true, _scale, _btnType.Contains(p));
-            PaintIconButton(g, _btnVoice, false, _scale, _btnVoice.Contains(p));
+            float a = (float)_buttonsAlpha;
+            PaintIconButton(g, _btnType, true, _scale, _btnType.Contains(p), a);
+            PaintIconButton(g, _btnVoice, false, _scale, _btnVoice.Contains(p), a);
         }
 
         /// <summary>排版只在换句子/换宽度时做一次；60fps 的循环里只画缓存好的行。</summary>
@@ -3144,9 +3215,17 @@ static class PetWindow
                             {
                                 return;
                             }
-                            _bubbleText = text;
+                            string inlineExpr;
+                            string cleanText = ParseBubbleInlineExpression(text, out inlineExpr);
+                            _bubbleText = cleanText;
                             _bubbleUntilTicks = _clock.ElapsedTicks + BUBBLE_MS * System.Diagnostics.Stopwatch.Frequency / 1000;
-                            Log("bubble: " + text);
+                            if (inlineExpr.Length > 0)
+                            {
+                                _bubbleExpr = inlineExpr;
+                                _bubbleExprUntil = _bubbleUntilTicks;
+                                Log("bubble expr: " + inlineExpr);
+                            }
+                            Log("bubble: " + cleanText);
                             // 排一次版并把实测尺寸打进日志：字号/宽度/行数/有没有截断
                             using (var g = Graphics.FromImage(_canvas))
                             {
@@ -3351,6 +3430,8 @@ static class PetWindow
                 _turnStart = now;
                 _turnUntil = now + (long)(240.0 * System.Diagnostics.Stopwatch.Frequency / 1000.0);
                 turnMs = 240.0;
+                // 转身瞬间给一个反向甩动脉冲，让后发和发饰自然甩出
+                if (_rig != null) { _rig.AddImpulse((want - _facing) * 95.0); }
             }
             _glideAuto = autoWalk;
             _gliding = true;
@@ -3371,10 +3452,10 @@ static class PetWindow
                 autoWalk ? "自主" : "命令", turnMs > 0 ? "，含转身" : ""));
         }
 
-        /// <summary>排下一次自主走动：待机满 3 分钟才走一次（用户嫌走动太频繁）。</summary>
+        /// <summary>排下一次自主走动：随机 100~190 秒后溜达一段，节奏更自然。</summary>
         void ScheduleWander(long now)
         {
-            const double waitSec = 180.0;
+            double waitSec = 100.0 + _rng.NextDouble() * 90.0;
             _nextWanderAt = now + (long)(waitSec * System.Diagnostics.Stopwatch.Frequency);
         }
 
@@ -3387,12 +3468,13 @@ static class PetWindow
             if (!_gliding) { ScheduleWander(_clock.ElapsedTicks); }
         }
 
-        /// <summary>待机到点就自己走一段：距离随机（120~540px），撞边就反方向。</summary>
+        /// <summary>待机到点就自己走一段：距离随机（260~900px），撞边就反方向。</summary>
         void MaybeWander()
         {
+            if (!_roamEnabled) { return; }
             long now = _clock.ElapsedTicks;
             if (_nextWanderAt == 0) { ScheduleWander(now); return; }
-            if (_gliding || _ask != null || _pose.Length > 0 || _autoSit) { return; }
+            if (_gliding || _ask != null || _pose.Length > 0) { return; }
             if (now < _nextWanderAt) { return; }
 
             int minX, maxX, minY, restBottom;
@@ -3404,6 +3486,12 @@ static class PetWindow
             if (tx < minX || tx > maxX) { tx = Location.X - dir * span; }   // 撞边反向
             tx = Math.Max(minX, Math.Min(maxX, tx));
             if (Math.Abs(tx - Location.X) < 120) { ScheduleWander(now); return; }   // 实在没地方走就再等
+            if (_autoSit)
+            {
+                _autoSit = false;
+                _nextSitAt = 0;
+                Log("auto stand（自主走动）");
+            }
             Log(string.Format("wander {0}px -> {1}", tx - Location.X, tx));
             _nextWanderAt = long.MaxValue;               // 到达后由 UpdateGlide 重新排
             BeginGlide(tx, Location.Y, true);
@@ -3570,11 +3658,30 @@ static class PetWindow
                 _menu.ShowImageMargin = false;
                 _menu.Items.Add(MenuItem("打字", "type", "Ctrl 连按两次"));
                 _menu.Items.Add(MenuItem("语音", "voice", "Alt 连按两次"));
+                _roamMenuItem = new ToolStripMenuItem("允许自主走动");
+                _roamMenuItem.CheckOnClick = true;
+                _roamMenuItem.Checked = _roamEnabled;
+                _roamMenuItem.Click += delegate
+                {
+                    _roamEnabled = _roamMenuItem.Checked;
+                    if (_roamEnabled)
+                    {
+                        ScheduleWander(_clock.ElapsedTicks);
+                    }
+                    else if (_gliding && _glideAuto)
+                    {
+                        _gliding = false;
+                    }
+                    Log("roam toggled: " + (_roamEnabled ? "on" : "off"));
+                    PostAction(_roamEnabled ? "roam_on" : "roam_off");
+                };
+                _menu.Items.Add(_roamMenuItem);
                 _menu.Items.Add(MenuItem("设置…", "settings", null));
                 _menu.Items.Add(MenuItem("隐藏", "hide", "习惯里可再打开"));
                 _menu.Items.Add(new ToolStripSeparator());
                 _menu.Items.Add(MenuItem("退出 Veyra", "quit", null));
             }
+            if (_roamMenuItem != null) { _roamMenuItem.Checked = _roamEnabled; }
             // 菜单挂在本窗口上：桌宠是置顶窗，菜单自然也在最前面
             _menu.Show(this, PointToClient(Cursor.Position));
         }
@@ -3903,11 +4010,61 @@ static class PetWindow
             if (_dragMax <= 5 && elapsedMs <= 400)
             {
                 StartAnim(1, 420);   // 戳：压扁再弹回
-                Log("interact poke");
-                PostEvent("poke");
+                string zone = PokeZoneFor(_downScreen);
+                Log("interact poke (" + zone + ")");
+                PostEvent("poke", zone);
                 return;
             }
+            // 普通拖动松手：给钟摆一次轻微惯性回弹
+            if (_rig != null)
+            {
+                double kick = Math.Max(-140.0, Math.Min(140.0, -vx * 0.12));
+                if (Math.Abs(kick) < 18.0) { kick = 28.0; }
+                _rig.AddImpulse(kick);
+            }
             // 普通拖动：挪了就挪了，不发事件
+        }
+
+        /// <summary>按点击纵坐标粗分部位：head（头顶）/ face（脸颊）/ body（身体）。</summary>
+        string PokeZoneFor(Point screenPt)
+        {
+            Point client = PointToClient(screenPt);
+            int fishTop = Height - _fishHeight;
+            double relY = _fishHeight > 0 ? (client.Y - fishTop) / (double)_fishHeight : 0.5;
+            if (relY < 0.28) { return "head"; }
+            if (relY < 0.52) { return "face"; }
+            return "body";
+        }
+
+        /// <summary>解析气泡内联表情标记（&lt;开心&gt;/&lt;害羞&gt;/&lt;委屈&gt;/&lt;惊讶&gt;），返回过滤后的正文与目标表情。</summary>
+        string ParseBubbleInlineExpression(string raw, out string exprId)
+        {
+            exprId = "";
+            if (string.IsNullOrEmpty(raw)) { return ""; }
+            string[][] tags = new string[][]
+            {
+                new[] { "<开心>", "开心", "开心" },
+                new[] { "<害羞>", "害羞", "害羞" },
+                new[] { "<委屈>", "委屈", "害羞" },
+                new[] { "<惊讶>", "惊讶", "兴奋" },
+                new[] { "<生气>", "生气", "生气" },
+                new[] { "<兴奋>", "兴奋", "兴奋" },
+            };
+            string cleaned = raw;
+            for (int i = 0; i < tags.Length; i++)
+            {
+                if (cleaned.IndexOf(tags[i][0], StringComparison.Ordinal) >= 0)
+                {
+                    if (exprId.Length == 0)
+                    {
+                        string primary = tags[i][1];
+                        string fallback = tags[i][2];
+                        exprId = (_rig != null && _rig.HasExpression(primary)) ? primary : fallback;
+                    }
+                    cleaned = cleaned.Replace(tags[i][0], "");
+                }
+            }
+            return cleaned.Trim();
         }
 
         void StartAnim(int kind, int ms)
@@ -3982,6 +4139,11 @@ static class PetWindow
             if (ny > restBottom)
             {
                 ny = restBottom;
+                if (_rig != null)
+                {
+                    double dirSign = _flyVx >= 0 ? 1.0 : -1.0;
+                    _rig.AddImpulse(dirSign * 75.0);
+                }
                 if (_flyBounces == 0 && Math.Abs(_flyVy) > 900f)
                 {
                     _flyVy = -_flyVy * 0.32f;
@@ -4062,14 +4224,16 @@ static class PetWindow
         }
 
         /// <summary>把互动事件发给服务端（措辞、要不要开口都在那边决定）。</summary>
-        void PostEvent(string kind)
+        void PostEvent(string kind, string zone = "")
         {
             if (_eventUrl.Length == 0)
             {
                 return;
             }
             string url = _eventUrl;
-            string body = "{\"kind\":\"" + kind + "\"}";
+            string body = string.IsNullOrEmpty(zone)
+                ? "{\"kind\":\"" + kind + "\"}"
+                : "{\"kind\":\"" + kind + "\",\"zone\":\"" + zone + "\"}";
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -4464,9 +4628,14 @@ static class PetWindow
         string figurePath, string healthUrl, string stateUrl, string actionUrl, string eventUrl,
         string answerUrl, string sendUrl, int fishWidth, int windowWidth,
         string title, Breath breath, float bubbleFont, float bubbleWidth,
-        string modelDir, string rigJson, Action<string> log)
+        string modelDir, string rigJson, bool roamEnabled, Action<string> log)
     {
         Log = log ?? Log;
+        // 统一按逻辑像素（DIP）× 真实 DPI 缩放到物理像素，保证 100%/125%/150%/200% 屏视觉大小一致
+        float dpiScale = DpiScale(IntPtr.Zero);
+        int dipWidth = fishWidth;
+        fishWidth = Math.Max(80, (int)Math.Round(dipWidth * dpiScale));
+        Log(string.Format("pet width: {0} DIP x {1:0.00} = {2}px", dipWidth, dpiScale, fishWidth));
         Bitmap source;
         RigData rigData = null;
         try
@@ -4509,7 +4678,7 @@ static class PetWindow
         {
             using (var form = new PetForm(
                 source, fishWidth, windowWidth, healthUrl, stateUrl, actionUrl, eventUrl,
-                answerUrl, sendUrl, title, breath, bubbleFont, bubbleWidth, modelDir, rigData))
+                answerUrl, sendUrl, title, breath, bubbleFont, bubbleWidth, modelDir, rigData, roamEnabled))
             {
                 Application.Run(form);
             }
