@@ -73,11 +73,14 @@ def ensure(ext_name: str, adb_path: str, address: str, timeout: float = 180.0) -
     if adb_online(adb_path, address):
         return ""
     try:
+        import bootstrap
         from agent_core.android.emulator import EmulatorController
-        from agent_core.config import Settings
     except ImportError:  # pragma: no cover - 脱离宿主单独跑时不管开机
         return ""
-    settings = Settings.load(WORKSPACE / "app" / ".env")
+    try:
+        settings = bootstrap.load_settings(WORKSPACE / "app" / ".env")
+    except Exception as exc:  # noqa: BLE001
+        return f"读取模拟器配置失败：{exc}"
     if not settings.android_enabled:
         return ""
     note = {"text": ""}

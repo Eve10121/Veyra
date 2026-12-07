@@ -497,3 +497,90 @@ def test_custom_script_add_run_and_remove_preserves_files():
             assert ok_rm
             assert "未删除本地文件" in msg
             assert cli.is_file()
+
+
+def test_infer_adapter_ok_rejects_errors_and_accepts_real_success():
+    bad_samples = [
+        "缺少 DEEPSEEK_API_KEY，请在 .env 里配置",
+        "模拟器没起来：开机超时",
+        "星铁日常被你在「游戏」面板里关掉了；要跑先打开「允许跑星铁日常」。",
+        "三月七小助手还没完成首次确认：打开 March7th Launcher.exe 读一下免责声明再说。",
+        "它自己已经有一轮在跑了（运行编号 1），等它结束或先说「停」。",
+        "跑了一半就停了，用时 3.2 分钟。已加上：开始唤醒；最后状态：未知。",
+        "某些未预料的提示文案，没有明确完成信号",
+    ]
+    for sample in bad_samples:
+        assert game_queue._infer_adapter_ok(sample) is False, f"不应判为成功：{sample}"
+
+    good_samples = [
+        "日常跑完了，用时 4.5 分钟。执行的步骤：开始唤醒、刷理智、基建换班，刷了 6 场。要更细的日志我可以去 core 目录翻。",
+        "星铁日常跑完了，用时 3.2 分钟（退出码 0）。任务：每日实训。",
+    ]
+    for sample in good_samples:
+        assert game_queue._infer_adapter_ok(sample) is True, f"应判为成功：{sample}"
+
+    # 端到端验证：扩展返回拦截/报错文案时，队列绝不能将其标记为今日已完成
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        with mock.patch.object(game_lock, "LOCK_FILE", tmp_path / "game-auto.lock"):
+            cat_dir = tmp_path / "catalog"
+            cat_dir.mkdir()
+            (cat_dir / "m7a.json").write_text(
+                json.dumps(
+                    {
+                        "id": "m7a",
+                        "name": "崩坏：星穹铁道（M7A）",
+                        "extension_adapter": "m7a",
+                        "daily_tool": "m7a_daily",
+                        "lock_game": "starrail",
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            state_file = tmp_path / "games_state.json"
+            reports_dir = tmp_path / "reports"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "reset_hour": 5,
+                        "games": {
+                            "m7a": {
+                                "id": "m7a",
+                                "mode": "extension",
+                                "path": "",
+                                "version": "1",
+                                "in_queue": True,
+                                "order": 0,
+                                "last_done_date": "",
+                            }
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            fixed_now = datetime(2026, 12, 7, 11, 0, 0)
+            for sample in bad_samples[:5]:
+                def _fake_adapter(_manifest, msg=sample):
+                    ok = game_queue._infer_adapter_ok(msg)
+                    return game_queue.RunResult(
+                        ok=ok,
+                        exit_code=0 if ok else 1,
+                        summary=msg,
+                        tail_logs=[msg],
+                        error="" if ok else msg,
+                    )
+
+                mgr = game_queue.GameQueueManager(
+                    catalog_dir=cat_dir,
+                    state_file=state_file,
+                    reports_dir=reports_dir,
+                    adapter_runner=_fake_adapter,
+                    now_fn=lambda: fixed_now,
+                )
+                ok_start, _ = mgr.start(["m7a"], force=True, sync=True)
+                assert ok_start
+                st = game_queue.load_state(state_file=state_file, catalog_dir=cat_dir)
+                assert st["games"]["m7a"]["last_done_date"] == "", f"不应标记已完成：{sample}"

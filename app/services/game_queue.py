@@ -54,6 +54,38 @@ _FAIL_HINTS = (
     "正在跑",
     "已停止",
     "终止",
+    "缺少",
+    "出错",
+    "没起来",
+    "没跑",
+    "没完成",
+    "未完成",
+    "没启动",
+    "没打开",
+    "关掉了",
+    "还没完成",
+    "有一轮在跑",
+    "拒绝",
+    "被占用",
+    "连接被拒绝",
+    "跑了一半",
+    "停手",
+    "traceback",
+    "error",
+    "exception",
+    "deepseek_api_key",
+)
+
+# 真实扩展成功返回的正向完成信号（核对自 maa_tools.py 与 m7a_tools.py）：
+# - maa_daily 成功返回："日常跑完了，用时 ... 分钟。执行的步骤：..."
+# - m7a_daily 成功返回："星铁日常跑完了，用时 ... 分钟（退出码 0）。任务：..."
+_SUCCESS_HINTS = (
+    "跑完了",
+    "全部完成",
+    "已完成",
+    "执行成功",
+    "退出码 0",
+    "全部任务",
 )
 
 
@@ -547,7 +579,10 @@ def _infer_adapter_ok(text: str) -> bool:
     clean = str(text or "").strip()
     if not clean:
         return False
-    return not any(hint in clean for hint in _FAIL_HINTS)
+    lowered = clean.lower()
+    if any(hint in lowered for hint in _FAIL_HINTS):
+        return False
+    return any(hint in clean for hint in _SUCCESS_HINTS)
 
 
 def _run_extension_adapter(manifest: dict[str, Any]) -> RunResult:

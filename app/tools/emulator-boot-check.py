@@ -17,10 +17,10 @@ if str(APP) not in sys.path:
 
 
 async def main() -> int:
+    import bootstrap
     from agent_core.android.emulator import EmulatorController
-    from agent_core.config import Settings
 
-    settings = Settings.load(APP / ".env")
+    settings = bootstrap.load_settings(APP / ".env")
     print("mumu_manager =", settings.mumu_manager)
     print("mumu_exe     =", settings.mumu_exe)
     print("boot_mode    =", settings.emulator_boot_mode)
