@@ -66,7 +66,10 @@ sealed class RigAnimator
 
     readonly List<RigItem> _baseList;
     readonly List<RigItem> _sitList;   // 可能是 null
-    readonly Rectangle _box;
+    readonly Rectangle _rawBox;        // 紧凑外接框（角色本体视觉宽高基准）
+    readonly Rectangle _box;           // 带安全透明留白的离屏画布框（防拉伸/钟摆裁切）
+    readonly double _headCenterXFrac;         // 角色头部/躯干视觉中心占 _box.Width 的比例（原朝向）
+    readonly double _headCenterXFracMirrored; // 镜像朝右时头部视觉中心占 _box.Width 的比例
     readonly RigItem _talkMouth;
     readonly RigItem _sitTalk;   // 坐姿自己的说话嘴（数据里有才有）
     readonly RigPivot _pivStand, _pivSit;
@@ -118,9 +121,33 @@ sealed class RigAnimator
         _log = log ?? delegate { };
         _baseList = PetRig.BuildList(data, null);
         // 取景按"所有姿态的并集"：坐姿比站姿宽得多，只按 base 会把她裁掉
-        _box = PetRig.UnionBox(data);
-        // 画布只做 box 大小（837×1498 而不是 1536²）：合成和贴图都便宜，坐标靠一次平移回到画布空间
+        _rawBox = PetRig.UnionBox(data);
+        // 顶部增加 16% 高度、左右各增加 8% 宽度的透明安全留白，底部紧贴脚底不变，
+        // 避免小蹦纵向拉伸、站起回弹或头发钟摆大幅甩动时被画布边界平切裁边
+        int padTop = (int)Math.Round(_rawBox.Height * 0.16);
+        int padSide = (int)Math.Round(_rawBox.Width * 0.08);
+        _box = new Rectangle(
+            _rawBox.X - padSide,
+            _rawBox.Y - padTop,
+            _rawBox.Width + padSide * 2,
+            _rawBox.Height + padTop);
+        // 画布按带留白的 box 创建：合成和贴图仍比 1536² 省内存，坐标靠一次平移回到画布空间
         _canvas = new Bitmap(Math.Max(1, _box.Width), Math.Max(1, _box.Height), PixelFormat.Format32bppPArgb);
+        // 计算核心视觉锚点（head / face / torso / body）水平中心占 _box 的比例，
+        // 避免右侧丝带/发辫把包围盒中心拉偏导致悬停按钮与输入框视觉偏右
+        RigItem anchor = FindVisualAnchor(_baseList);
+        if (anchor != null && _box.Width > 0)
+        {
+            double rawCx = anchor.X + anchor.W * 0.5;
+            _headCenterXFrac = ClampFrac((rawCx - _box.X) / _box.Width);
+            double mirroredCx = _d.CanvasW > 0 ? (_d.CanvasW - rawCx) : (_box.X + _box.Right - rawCx);
+            _headCenterXFracMirrored = ClampFrac((mirroredCx - _box.X) / _box.Width);
+        }
+        else
+        {
+            _headCenterXFrac = 0.5;
+            _headCenterXFracMirrored = 0.5;
+        }
         _pivStand = PetRig.PivotOf(data, "stand");
         _pivSit = PetRig.PivotOf(data, "sit");
 
@@ -143,11 +170,42 @@ sealed class RigAnimator
 
         _cur = _baseList;
         if (_talkMouth != null) { _log("rig: 说话嘴 " + _talkMouth.File); }
-        _log(string.Format("rig animator ready: box {0}x{1} @ {2},{3}，坐姿 {4}",
-            _box.Width, _box.Height, _box.X, _box.Y, _sitList == null ? "无" : _sitList.Count + " 部件"));
+        _log(string.Format("rig animator ready: raw {0}x{1}, padded box {2}x{3} @ {4},{5}，坐姿 {6}",
+            _rawBox.Width, _rawBox.Height, _box.Width, _box.Height, _box.X, _box.Y, _sitList == null ? "无" : _sitList.Count + " 部件"));
     }
 
+    public Rectangle RawBox { get { return _rawBox; } }
     public Rectangle Box { get { return _box; } }
+    /// <summary>返回当前朝向下角色头部视觉中心占 _box.Width 的水平比例。</summary>
+    public double VisualCenterXFrac(double facing)
+    {
+        if (facing <= -0.999) { return _headCenterXFracMirrored; }
+        if (facing >= 0.999) { return _headCenterXFrac; }
+        double t = Math.Max(0.0, Math.Min(1.0, (1.0 - facing) * 0.5));
+        return _headCenterXFrac + (_headCenterXFracMirrored - _headCenterXFrac) * t;
+    }
+
+    static double ClampFrac(double v) { return Math.Max(0.25, Math.Min(0.75, v)); }
+
+    static RigItem FindVisualAnchor(List<RigItem> list)
+    {
+        if (list == null) { return null; }
+        string[] order = { "head", "face", "torso", "body" };
+        for (int p = 0; p < order.Length; p++)
+        {
+            string want = order[p];
+            for (int i = 0; i < list.Count; i++)
+            {
+                RigItem it = list[i];
+                string slot = string.IsNullOrEmpty(it.Slot) ? it.Name : it.Slot;
+                if (string.Equals(slot, want, StringComparison.OrdinalIgnoreCase))
+                {
+                    return it;
+                }
+            }
+        }
+        return null;
+    }
     public bool MaskActive { get { return _mask; } }
     /// <summary>坐姿能不能说话：只有数据里给了 poses[].talk 素材才行（现在没有）。</summary>
     public bool CanTalkWhileSitting { get { return _d.SitTalk && _sitTalk != null; } }

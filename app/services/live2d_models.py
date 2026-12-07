@@ -262,11 +262,11 @@ def discover() -> list[dict]:
             {
                 "id": RIG,
                 "name": rig_name,
-                "about": "Veyra 的分件骨骼形象：5 套表情、坐姿、说话口型，过渡带眨眼遮罩。",
+                "about": "Veyra 的分件骨骼形象：5 套表情、坐姿 / 行走 / 打盹、说话口型，过渡带眨眼遮罩。",
                 "credits": [],
                 "license": "",
                 "expressions": 5,
-                "poses": ["sit"],
+                "poses": ["sit", "walk", "sleep"],
                 "megapixels": 0.0,
             }
         )

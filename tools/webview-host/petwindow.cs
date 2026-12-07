@@ -1262,9 +1262,9 @@ static class PetWindow
         int radius = Math.Max(2, Math.Min(m.Radius, Math.Min(rect.Width, rect.Height) / 2));
 
         using (var path = RoundedRect(rect, radius))
-        using (var fill = new SolidBrush(Color.FromArgb(246, 17, 23, 33)))
-        using (var edge = new Pen(Color.FromArgb(255, 9, 15, 24), m.Stroke))
-        using (var brush = new SolidBrush(Color.White))
+        using (var fill = new SolidBrush(Color.FromArgb(246, 247, 248, 252)))
+        using (var edge = new Pen(Color.FromArgb(235, 210, 222, 236), m.Stroke))
+        using (var brush = new SolidBrush(Color.FromArgb(255, 28, 32, 41)))
         using (var font = new Font("Microsoft YaHei", m.FontPx, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             edge.LineJoin = LineJoin.Round;
@@ -1730,19 +1730,20 @@ static class PetWindow
 
             float cx = r.X + r.Width / 2f;
             float cy = r.Y + r.Height / 2f;
-            // 指到哪个就亮哪个：不然鼠标悬停时不知道会点中谁
+            // 奶白 + 电光蓝浅色方案：悬停时描边亮起 #3B82F6，图标切到 #2563EB
             int edgeAlpha = (int)Math.Round((hot ? 255 : 200) * a);
             Color edgeColor = hot
-                ? Color.FromArgb(edgeAlpha, 150, 200, 240)
-                : Color.FromArgb(edgeAlpha, 92, 132, 172);
-            Color fillColor = hot
-                ? Color.FromArgb((int)Math.Round(246 * a), 26, 38, 54)
-                : Color.FromArgb((int)Math.Round(232 * a), 16, 22, 32);
-            int inkAlpha = (int)Math.Round(244 * a);
+                ? Color.FromArgb(edgeAlpha, 59, 130, 246)
+                : Color.FromArgb(edgeAlpha, 210, 222, 236);
+            Color fillColor = Color.FromArgb((int)Math.Round((hot ? 248 : 238) * a), 247, 248, 252);
+            int inkAlpha = (int)Math.Round((hot ? 255 : 244) * a);
+            Color inkColor = hot
+                ? Color.FromArgb(inkAlpha, 37, 99, 235)
+                : Color.FromArgb(inkAlpha, 38, 43, 54);
             using (var fill = new SolidBrush(fillColor))
-            using (var edge = new Pen(edgeColor, Math.Max(1f, (hot ? 2.4f : 1.5f) * scale)))
-            using (var ink = new Pen(Color.FromArgb(inkAlpha, 236, 242, 250), Math.Max(1.3f, 1.9f * scale)))
-            using (var inkFill = new SolidBrush(Color.FromArgb(inkAlpha, 236, 242, 250)))
+            using (var edge = new Pen(edgeColor, Math.Max(1f, (hot ? 2.2f : 1.5f) * scale)))
+            using (var ink = new Pen(inkColor, Math.Max(1.3f, 1.9f * scale)))
+            using (var inkFill = new SolidBrush(inkColor))
             {
                 g.FillEllipse(fill, r);
                 g.DrawEllipse(edge, r);
@@ -1871,6 +1872,9 @@ static class PetWindow
         long _glideStart, _glideUntil;
         // 朝向与转身（预览页那套：原图朝左，往右走才镜像，240ms 扫过去、顺势下沉 5px）
         double _facing = 1;                 // 1 = 原样（朝左），-1 = 镜像（朝右）
+        double _rigFacing = 1;              // 当前帧实际绘制朝向（含转身过渡）
+        int _lastDrawX;
+        int _lastDrawW;
         long _turnStart, _turnUntil;
         double _turnFrom = 1, _turnTo = 1;
         // 自主走动：待机够久就自己走一段（距离随机），不是被命令才动
@@ -2067,8 +2071,20 @@ static class PetWindow
             StartPosition = FormStartPosition.Manual;
             // 窗口可以比鱼宽：气泡需要横向空间，鱼居中画在下面。
             // 第一版把窗口宽度锁死成鱼宽，气泡被挤成一条窄条、字小得看不清。
-            _fishWidth = fishWidth;
-            int fishHeight = (int)Math.Round((double)fishWidth * source.Height / source.Width);
+            int fishHeight;
+            if (_rig != null && _rig.RawBox.Width > 0 && _rig.Box.Width > 0)
+            {
+                // 分件画布加了左右/顶部安全透明留白：按 _box.Width / _rawBox.Width 放大绘制框，
+                // 让 pet_width 对应的仍是角色本体视觉宽度（不缩水），同时保持 _box 真实高宽比
+                _fishWidth = (int)Math.Round(fishWidth * (double)_rig.Box.Width / _rig.RawBox.Width);
+                fishHeight = (int)Math.Round(_fishWidth * (double)_rig.Box.Height / _rig.Box.Width);
+                Log(string.Format("rig padded draw: bodyW={0} -> draw={1}x{2}", fishWidth, _fishWidth, fishHeight));
+            }
+            else
+            {
+                _fishWidth = fishWidth;
+                fishHeight = (int)Math.Round((double)fishWidth * source.Height / source.Width);
+            }
             // Live2D 优先：模型就绪就把鱼高换成模型渲染高度
             _live = new Live2DPet();
             string liveDir = ResolveModelDir(modelDir);
@@ -2132,7 +2148,7 @@ static class PetWindow
                 _live = null;
             }
             _fishHeight = fishHeight;
-            int width = Math.Max(Math.Max(fishWidth, windowWidth), _metrics.WindowWidth(fishWidth));
+            int width = Math.Max(Math.Max(_fishWidth, windowWidth), _metrics.WindowWidth(_fishWidth));
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             Width = Math.Min(width, work.Width);
             Height = fishHeight + _metrics.Area;
@@ -2408,6 +2424,8 @@ static class PetWindow
                 }
                 else if (_rig != null)
                 {
+                    _lastDrawX = drawX;
+                    _lastDrawW = drawW;
                     DrawRig(g, drawX, drawY, drawW, drawH);
                     if (_drowseAlpha > 0.05)
                     {
@@ -3070,8 +3088,8 @@ static class PetWindow
                 }
             }
 
-            // 打盹平滑过渡：0..1
-            double drowseTarget = (_idleState == IdleState.Drowse && canIdle) ? 1.0 : 0.0;
+            // 打盹平滑过渡：0..1（同时支持待机 Drowse 与服务端显式 sleep 姿势）
+            double drowseTarget = (_pose == "sleep" || (_idleState == IdleState.Drowse && canIdle)) ? 1.0 : 0.0;
             double drowseRate = drowseTarget > _drowseAlpha ? 1.2 : 3.6;
             if (_drowseAlpha < drowseTarget) { _drowseAlpha = Math.Min(drowseTarget, _drowseAlpha + dt * drowseRate); }
             else if (_drowseAlpha > drowseTarget) { _drowseAlpha = Math.Max(drowseTarget, _drowseAlpha - dt * drowseRate); }
@@ -3155,7 +3173,7 @@ static class PetWindow
             }
 
             if (_autoSit && _pose.Length > 0) { _autoSit = false; }
-            bool sit = _pose == "sit" || _autoSit;
+            bool sit = _pose == "sit" || _pose == "sleep" || _autoSit;
 
             string expr = "";
             if (_pose == "happy") { expr = "开心"; }
@@ -3242,6 +3260,7 @@ static class PetWindow
                     turnDip = Math.Sin(k * Math.PI) * 5;
                 }
             }
+            _rigFacing = facing;
             viz.Facing = facing;
             viz.TurnDip = turnDip;
 
@@ -3495,7 +3514,8 @@ static class PetWindow
             double hoverDt = _hoverLastTicks > 0 ? Math.Max(0.0, Math.Min(0.1, (nowTicks - _hoverLastTicks) / freq)) : 0.016;
             _hoverLastTicks = nowTicks;
 
-            bool idle = _bubbleText.Length == 0 && _status.Length == 0 && _ask == null;
+            bool inputOpen = _input != null && !_input.IsDisposed && _input.Visible;
+            bool idle = _bubbleText.Length == 0 && _status.Length == 0 && _ask == null && !inputOpen;
             if (!idle)
             {
                 // 她开始说话/干活了：立刻收，别让按钮压在气泡上
@@ -3544,13 +3564,27 @@ static class PetWindow
             }
         }
 
-        /// <summary>两个按钮的矩形：居中并排，落在气泡区底部那条带上。</summary>
+        /// <summary>角色头部在窗口客户区内的视觉水平中心 X。</summary>
+        int VisualCenterX()
+        {
+            if (_rig != null)
+            {
+                int dx = _lastDrawW > 0 ? _lastDrawX : (Width - _fishWidth) / 2;
+                int dw = _lastDrawW > 0 ? _lastDrawW : _fishWidth;
+                return dx + (int)Math.Round(dw * _rig.VisualCenterXFrac(_rigFacing));
+            }
+            return Width / 2;
+        }
+
+        /// <summary>两个按钮的矩形：按角色头部视觉中心居中并排，落在气泡区底部那条带上。</summary>
         void LayoutButtons()
         {
             int size = Math.Max(22, (int)Math.Round(34 * _scale));
             int gap = Math.Max(6, (int)Math.Round(12 * _scale));
             int totalW = size * 2 + gap;
-            int x0 = (Width - totalW) / 2;
+            int centerX = VisualCenterX();
+            int maxLeft = Math.Max(4, Width - totalW - 4);
+            int x0 = Math.Max(4, Math.Min(maxLeft, centerX - totalW / 2));
             int y = _metrics.Area - _metrics.PillH - Math.Max(2, _metrics.PillGap / 2);
             _btnType = new Rectangle(x0, y, size, size);
             _btnVoice = new Rectangle(x0 + size + gap, y, size, size);
@@ -4157,7 +4191,7 @@ static class PetWindow
             }
             if (_input == null || _input.IsDisposed)
             {
-                _input = new PetInputBar(this, _sendUrl, _scale, Log, ShowNote);
+                _input = new PetInputBar(this, _sendUrl, _scale, Log, ShowNote, VisualCenterX);
             }
             // 锚点 = 鱼顶（窗口高 - 鱼高）；直接用窗口顶边会飘到气泡区上面去。
             // 还要让开头顶那两个悬停按钮：它们在气泡区底部那条带上（1.5 倍下 y=272、高 51），
@@ -4831,45 +4865,73 @@ static class PetWindow
         [DllImport("kernel32.dll")]
         static extern uint GetCurrentThreadId();
 
-        static readonly Color BarBack = Color.FromArgb(30, 38, 52);
-        static readonly Color BarLine = Color.FromArgb(76, 94, 120);
-        static readonly Color BarText = Color.FromArgb(236, 243, 255);
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        const int DWMWA_BORDER_COLOR = 34;
+        const int DWMWCP_ROUND = 2;
+
+        // 奶白 + 电光蓝浅色方案
+        static readonly Color BarBack = Color.FromArgb(247, 248, 252);       // #F7F8FC
+        static readonly Color BarLine = Color.FromArgb(220, 226, 238);       // #DCE2EE
+        static readonly Color BarLineFocus = Color.FromArgb(59, 130, 246);   // #3B82F6
+        static readonly Color BarText = Color.FromArgb(28, 32, 41);          // #1C2029
+        static readonly Color SendIdleBg = Color.FromArgb(0xE8, 0xEC, 0xF4); // #E8ECF4
+        static readonly Color SendBusyBg = Color.FromArgb(0xDC, 0xE2, 0xEE); // #DCE2EE
+        static readonly Color SendActiveBg = Color.FromArgb(59, 130, 246);   // #3B82F6
+        static readonly Color SendHoverBg = Color.FromArgb(37, 99, 235);     // #2563EB
+        static readonly Color SendArrowIdle = Color.FromArgb(140, 149, 166); // #8C95A6
+        static readonly Color SendArrowActive = Color.FromArgb(255, 255, 255); // #FFFFFF
 
         readonly Form _owner;          // 定位锚：桌宠窗
         readonly string _sendUrl;
         readonly Action<string> _log;
         readonly Action<string> _say;  // 发失败时让桌宠说一句
+        readonly Func<int> _centerX;   // 角色头部视觉水平中心（相对 _owner.Left）
         readonly TextBox _box;
         bool _sending;
+        bool _dwmRounded;
+        bool _focused;
+        bool _btnHover;
+        Rectangle _sendRect;
         int _headTop;      // 她的头顶在桌宠窗口内的 y（= 窗口高 - 鱼高）
         readonly float _scale;   // 真实 DPI 倍率（1.5 = 150%），和气泡同一把尺子
         readonly int _fontPx;
         readonly int _padX;
-        readonly int _radius;
+        readonly int _padRight;
+        readonly int _btnSize;
+        readonly int _btnGap;
+        readonly int _barWidth;
 
         public PetInputBar(
-            Form owner, string sendUrl, float scale, Action<string> log, Action<string> say)
+            Form owner, string sendUrl, float scale, Action<string> log, Action<string> say,
+            Func<int> centerX = null)
         {
             _owner = owner;
             _sendUrl = sendUrl ?? "";
             _log = log ?? delegate { };
             _say = say ?? delegate { };
+            _centerX = centerX;
             _scale = scale > 0f ? scale : 1f;
             // 字号按**像素**给（和气泡同一个约定）：这台机器真实 DPI 144，但 WinForms 的
             // DeviceDpi 恒等于 96，用"磅"会渲染成 14px，比气泡的 24px 小一半（2026-10-28 修）。
-            _fontPx = Math.Max(13, (int)Math.Round(15f * _scale));
-            _padX = Math.Max(8, (int)Math.Round(14f * _scale));
-            _radius = Math.Max(6, (int)Math.Round(10f * _scale));
+            _fontPx = Math.Max(13, (int)Math.Round(14.5f * _scale));
+            _padX = Math.Max(12, (int)Math.Round(16f * _scale));
+            _padRight = Math.Max(6, (int)Math.Round(7f * _scale));
+            _btnSize = Math.Max(22, (int)Math.Round(28f * _scale));
+            _btnGap = Math.Max(6, (int)Math.Round(8f * _scale));
+            _barWidth = Math.Max(220, (int)Math.Round(260f * _scale));
+            int barHeight = Math.Max(_fontPx + (int)Math.Round(18f * _scale), (int)Math.Round(42f * _scale));
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             BackColor = BarBack;
+            Opacity = 0.96;
             DoubleBuffered = true;
-            Size = new Size(
-                Math.Max(240, (int)Math.Round(320 * _scale)),
-                _fontPx + (int)Math.Round(24 * _scale));
+            Size = new Size(_barWidth, barHeight);
 
             _box = new TextBox();
             _box.BorderStyle = BorderStyle.None;
@@ -4877,65 +4939,148 @@ static class PetWindow
             _box.ForeColor = BarText;
             _box.Font = new Font("Microsoft YaHei", _fontPx, FontStyle.Regular, GraphicsUnit.Pixel);
             _box.KeyDown += OnBoxKeyDown;
+            _box.TextChanged += delegate { Invalidate(_sendRect); };
+            _box.GotFocus += delegate { _focused = true; ApplyBorderColor(true); Invalidate(); };
+            _box.LostFocus += delegate { _focused = false; ApplyBorderColor(false); Invalidate(); };
             Controls.Add(_box);
 
             // 点到别处就收起（正在发送时别收，不然错误提示没地方显示）
             Deactivate += delegate { if (!_sending) { Hide(); } };
         }
 
+        bool HasText()
+        {
+            return _box != null && !string.IsNullOrWhiteSpace(_box.Text);
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            // Win11 原生抗锯齿圆角与柔和悬浮阴影（Win10 不支持时 catch 退回 Region 兜底）
+            try
+            {
+                int pref = DWMWCP_ROUND;
+                _dwmRounded = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4) == 0;
+            }
+            catch
+            {
+                _dwmRounded = false;
+            }
+            ApplyBorderColor(_focused);
             // 灰字提示：输入法没在组合时也显示（wParam=1 = 有焦点也显示）
-            SendMessage(_box.Handle, EM_SETCUEBANNER, (IntPtr)1, "跟她说点什么…  Enter 发送 / Esc 关闭");
+            SendMessage(_box.Handle, EM_SETCUEBANNER, (IntPtr)1, "跟她说点什么…");
         }
 
-        int _regionW, _regionH;   // 只在尺寸真变了时重建圆角 Region（拖动时每帧都会 OnResize）
+        void ApplyBorderColor(bool focused)
+        {
+            if (!IsHandleCreated) { return; }
+            try
+            {
+                Color c = focused ? BarLineFocus : BarLine;
+                int colorRef = c.R | (c.G << 8) | (c.B << 16);
+                DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref colorRef, 4);
+            }
+            catch
+            {
+                // Win10 不支持 DWMWA_BORDER_COLOR：由 OnPaint 描边兜底
+            }
+        }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
             // 构造函数里 Size 一赋值就会走到这里，那时 _box 还没建
             if (_box == null) { return; }
-            if (Width != _regionW || Height != _regionH)
-            {
-                _regionW = Width;
-                _regionH = Height;
-                int w = Math.Max(2, Width - 1);
-                int h = Math.Max(2, Height - 1);
-                var old = Region;
-                using (var path = RoundRect(new Rectangle(0, 0, w, h), _radius))
-                {
-                    Region = new Region(path);
-                }
-                if (old != null) { old.Dispose(); }
-            }
+            _sendRect = new Rectangle(
+                Math.Max(0, Width - _padRight - _btnSize),
+                Math.Max(0, (Height - _btnSize) / 2),
+                _btnSize,
+                _btnSize);
             int boxHeight = _box.PreferredHeight;
-            _box.Location = new Point(_padX, Math.Max(0, (Height - boxHeight) / 2));
-            _box.Width = Math.Max(20, Width - _padX * 2);
+            _box.Location = new Point(_padX, Math.Max(1, (Height - boxHeight) / 2));
+            _box.Width = Math.Max(20, _sendRect.Left - _btnGap - _padX);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool hit = _sendRect.Contains(e.Location);
+            if (hit != _btnHover)
+            {
+                _btnHover = hit;
+                Invalidate(_sendRect);
+            }
+            Cursor = (hit && HasText() && !_sending) ? Cursors.Hand : Cursors.Default;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_btnHover)
+            {
+                _btnHover = false;
+                Invalidate(_sendRect);
+            }
+            Cursor = Cursors.Default;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && _sendRect.Contains(e.Location))
+            {
+                if (!_sending && HasText()) { Send(); }
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var pen = new Pen(BarLine))
-            using (var path = RoundRect(new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1)), _radius))
+            Graphics g = e.Graphics;
+            using (var bgBrush = new SolidBrush(BarBack))
             {
-                e.Graphics.DrawPath(pen, path);
+                g.FillRectangle(bgBrush, ClientRectangle);
             }
-        }
+            // Win11 圆角与外边框完全由 DWM 负责，绝不再画胶囊路径；仅 Win10 回退 1px 矩形描边
+            if (!_dwmRounded)
+            {
+                Color borderColor = _focused ? BarLineFocus : BarLine;
+                using (var pen = new Pen(borderColor, 1f))
+                {
+                    g.DrawRectangle(pen, 0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+                }
+            }
 
-        static GraphicsPath RoundRect(Rectangle rect, int radius)
-        {
-            var path = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
-            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            // 右侧内置圆形「发送」按钮（↑）
+            if (_sendRect.Width > 0 && _sendRect.Height > 0)
+            {
+                bool active = HasText() && !_sending;
+                Color bg = _sending
+                    ? SendBusyBg
+                    : (active ? (_btnHover ? SendHoverBg : SendActiveBg) : SendIdleBg);
+                Color fg = active ? SendArrowActive : SendArrowIdle;
+                using (var fill = new SolidBrush(bg))
+                {
+                    g.FillEllipse(fill, _sendRect);
+                }
+                float cx = _sendRect.X + _sendRect.Width / 2f;
+                float cy = _sendRect.Y + _sendRect.Height / 2f;
+                float arm = _sendRect.Width * 0.21f;
+                float topY = cy - arm * 1.05f;
+                float botY = cy + arm * 1.15f;
+                using (var arrowPen = new Pen(fg, Math.Max(1.6f, 2.0f * _scale)))
+                {
+                    arrowPen.StartCap = LineCap.Round;
+                    arrowPen.EndCap = LineCap.Round;
+                    arrowPen.LineJoin = LineJoin.Round;
+                    g.DrawLine(arrowPen, cx, botY, cx, topY);
+                    g.DrawLine(arrowPen, cx - arm, topY + arm, cx, topY);
+                    g.DrawLine(arrowPen, cx + arm, topY + arm, cx, topY);
+                }
+            }
         }
 
         /// <summary>弹出来并抢焦点（用户刚按了 Ctrl×2，本来就是要打字）。</summary>
@@ -4994,8 +5139,9 @@ static class PetWindow
         {
             if (_owner == null || _owner.IsDisposed) { return; }
             Rectangle work = Screen.FromControl(_owner).WorkingArea;
-            Width = Math.Max(300, Math.Min(520, Math.Max(_owner.Width, 300)));
-            Left = _owner.Left + (_owner.Width - Width) / 2;
+            Width = Math.Min(work.Width - 16, _barWidth);
+            int cx = _centerX != null ? _centerX() : _owner.Width / 2;
+            Left = _owner.Left + cx - Width / 2;
             Top = _owner.Top + _headTop - Height - 6;
             if (Top < work.Top) { Top = _owner.Top + 6; }   // 头顶放不下就退到窗口里侧
             Left = Math.Max(work.Left + 4, Math.Min(Left, work.Right - Width - 4));
@@ -5025,6 +5171,7 @@ static class PetWindow
             if (_sending) { return; }
             _sending = true;
             _box.Enabled = false;
+            Invalidate(_sendRect);
             string body = "{\"text\":" + JsonQuote(text) + "}";
             _log("input send: " + text);
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
@@ -5056,6 +5203,7 @@ static class PetWindow
                     {
                         _sending = false;
                         _box.Enabled = true;
+                        Invalidate(_sendRect);
                         if (error == null)
                         {
                             _box.Text = "";

@@ -107,7 +107,6 @@ body {
   color: var(--text);
   font: 14.5px/1.62 var(--font-sans);
   display: flex;
-  justify-content: center;
 }
 
 ::selection {
@@ -129,7 +128,6 @@ code {
 .shell {
   display: flex;
   width: 100%;
-  max-width: 1520px;
   height: var(--app-h, 100%);
   margin-top: var(--app-top, 0px);
   position: relative;
