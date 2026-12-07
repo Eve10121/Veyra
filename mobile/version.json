@@ -1,5 +1,5 @@
 {
-    "versionCode": 54,
-    "versionName": "0.2.2",
+    "versionCode": 55,
+    "versionName": "0.2.3",
     "notes": "手机端新增局域网/远程自动探活切换、系统分享菜单直发文本与图片、长按桌面图标快捷入口及后台通知断线加固；电脑端新增可选 ntfy/Bark/Webhook 离线推送转发，并修复 MAA 热更活动关未加载 cache 资源被拒的问题。"
 }
