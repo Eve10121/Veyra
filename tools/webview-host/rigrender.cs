@@ -90,12 +90,20 @@ sealed class RigAnimator
     double _maskT;
     List<RigItem> _maskPending;
 
-    // 姿态过渡（淡化 + 压扁）
+    // 姿态过渡（连续 sitK 高度过渡 + 极短 ≤0.06s 混合窗口 + 枢轴插值，消除全程鬼影）
     bool _pxf;
     List<RigItem> _pxfFrom, _pxfTo;
     double _pxfT, _pxfDur = 0.28;
     bool _poseSitTo;
-    double _squashK = 1;
+    double _sitK;                 // 0 = 站，1 = 坐
+    double _poseOffsetY;          // 过渡期蓄力/升降偏移（画布 px）
+    double _poseSquash = 1.0;     // 过渡期蓄力压扁
+    bool _poseSwapped;
+    bool _poseLanded;
+
+    // 二阶弹性压扁弹簧（落地/坐下/站起/戳一下/小蹦 Q 弹回弹）
+    double _squashPos = 1.0;
+    double _squashVel;
 
     // 二阶阻尼钟摆物理：后发 / 呆毛与发饰 / 衣摆
     readonly RigPendulum _pendHair = new RigPendulum { Stiffness = 38.0, Damping = 6.5, Gain = 0.75, MaxAngle = 18.0 };
@@ -145,6 +153,11 @@ sealed class RigAnimator
     public bool CanTalkWhileSitting { get { return _d.SitTalk && _sitTalk != null; } }
     public bool HasExpression(string id) { return !string.IsNullOrEmpty(id) && PetRig.FindExpr(_d, id) != null; }
     public void AddImpulse(double impulse) { _pendingImpulse = Math.Max(-420.0, Math.Min(420.0, _pendingImpulse + impulse)); }
+    /// <summary>向纵向弹性弹簧注入瞬时速度脉冲（负值向下压扁再回弹，正值向上轻拉伸）。</summary>
+    public void KickSquash(double velocityImpulse)
+    {
+        _squashVel = Math.Max(-8.0, Math.Min(8.0, _squashVel + velocityImpulse));
+    }
 
     /// <summary>遮罩期间强制闭眼的程度（0..1）；宿主取 max(自然眨眼, 这个)。</summary>
     public double ForcedBlink
@@ -246,7 +259,11 @@ sealed class RigAnimator
             Sitting = sit;
             PoseTargetSit = sit;
             _pxf = false;
-            _squashK = 1;
+            _sitK = sit ? 1.0 : 0.0;
+            _poseOffsetY = 0.0;
+            _poseSquash = 1.0;
+            _poseSwapped = true;
+            _poseLanded = true;
             Rebuild();
             return;
         }
@@ -254,9 +271,13 @@ sealed class RigAnimator
         _pxfFrom = _cur;
         _pxfTo = to;
         _pxfT = 0;
-        _pxfDur = Math.Max(0.05, _d.PoseDur);
+        _pxfDur = Math.Max(0.24, _d.PoseDur);
         _poseSitTo = sit;
-        _log("rig: 姿态->" + (sit ? "坐" : "站") + "（淡化 " + _pxfDur.ToString("0.00") + "s）");
+        _poseOffsetY = 0.0;
+        _poseSquash = 1.0;
+        _poseSwapped = false;
+        _poseLanded = false;
+        _log("rig: 姿态->" + (sit ? "坐" : "站") + "（弹性过渡 " + _pxfDur.ToString("0.00") + "s）");
     }
 
     public void Tick(double dtSeconds, double accelImpulse = 0.0)
@@ -270,6 +291,13 @@ sealed class RigAnimator
         _pendHair.Step(dt, totalImpulse);
         _pendAccent.Step(dt, totalImpulse);
         _pendHem.Step(dt, totalImpulse);
+
+        // 二阶弹性压扁弹簧：围绕 1.0 欠阻尼回弹
+        double sqAcc = -180.0 * (_squashPos - 1.0) - 14.5 * _squashVel;
+        _squashVel += sqAcc * dt;
+        _squashPos += _squashVel * dt;
+        if (_squashPos < 0.78) { _squashPos = 0.78; _squashVel = Math.Max(0.0, _squashVel); }
+        else if (_squashPos > 1.16) { _squashPos = 1.16; _squashVel = Math.Min(0.0, _squashVel); }
 
         if (_mask)
         {
@@ -304,17 +332,97 @@ sealed class RigAnimator
         }
         if (_pxf)
         {
-            _pxfT += dtSeconds;
-            double p = Math.Min(1, _pxfT / _pxfDur);
-            _squashK = 1 - _d.PoseSquash * Math.Sin(Math.PI * p);
-            if (p >= 1)
+            _pxfT += dt;
+            double p = Math.Min(1.0, _pxfT / _pxfDur);
+            if (_poseSitTo)
+            {
+                // 坐下：先轻提蓄力 → 平滑下沉 → 落座压扁弹跳（0.88 → 1.0）+ 头发/衣摆向下冲量
+                if (p < 0.22)
+                {
+                    double u = p / 0.22;
+                    double lift = Math.Sin(u * Math.PI);
+                    _sitK = 0.0;
+                    _poseOffsetY = -18.0 * lift;
+                    _poseSquash = 1.0 + 0.03 * lift;
+                }
+                else
+                {
+                    double u = (p - 0.22) / 0.78;
+                    double e = u * u * (3.0 - 2.0 * u);
+                    _sitK = e;
+                    _poseSquash = 1.0;
+                    if (p < 0.45)
+                    {
+                        double k = (p - 0.22) / 0.23;
+                        _poseOffsetY = 58.0 * k;
+                    }
+                    else
+                    {
+                        double k = (p - 0.45) / 0.55;
+                        double settle = 1.0 - Math.Pow(1.0 - k, 2);
+                        _poseOffsetY = -48.0 * (1.0 - settle);
+                    }
+                    if (!_poseLanded && p >= 0.86)
+                    {
+                        _poseLanded = true;
+                        _squashPos = 0.88;
+                        KickSquash(-1.6);
+                        AddImpulse(95.0);
+                    }
+                }
+            }
+            else
+            {
+                // 站起：先压扁蓄力（0.86）→ 快速抬升（easeOutBack 回弹），中段 p≈0.45 切换部件
+                if (p < 0.30)
+                {
+                    double u = p / 0.30;
+                    double crouch = Math.Sin(u * Math.PI * 0.5);
+                    _sitK = 1.0;
+                    _poseSquash = 1.0 - 0.14 * crouch;
+                    _poseOffsetY = 12.0 * crouch;
+                }
+                else
+                {
+                    double u = (p - 0.30) / 0.70;
+                    const double c1 = 1.35;
+                    const double c3 = c1 + 1.0;
+                    double eb = 1.0 + c3 * Math.Pow(u - 1.0, 3) + c1 * Math.Pow(u - 1.0, 2);
+                    _sitK = Math.Max(0.0, Math.Min(1.0, 1.0 - eb));
+                    _poseSquash = 1.0;
+                    if (p < 0.45)
+                    {
+                        double k = (p - 0.30) / 0.15;
+                        _poseOffsetY = 12.0 - 58.0 * k;
+                    }
+                    else
+                    {
+                        if (!_poseSwapped)
+                        {
+                            _poseSwapped = true;
+                            KickSquash(2.1);
+                            AddImpulse(-85.0);
+                        }
+                        _poseOffsetY = 46.0 * (1.0 - eb);
+                    }
+                }
+            }
+            if (p >= 1.0)
             {
                 _pxf = false;
-                _squashK = 1;
+                _sitK = _poseSitTo ? 1.0 : 0.0;
+                _poseOffsetY = 0.0;
+                _poseSquash = 1.0;
                 Sitting = _poseSitTo;
                 _cur = _pxfTo;
                 _log("rig: 姿态稳定 -> " + (Sitting ? "坐" : "站"));
             }
+        }
+        else
+        {
+            _sitK = Sitting ? 1.0 : 0.0;
+            _poseOffsetY = 0.0;
+            _poseSquash = 1.0;
         }
     }
 
@@ -366,18 +474,63 @@ sealed class RigAnimator
         return false;
     }
 
+    static double Lerp(double a, double b, double t) { return a + (b - a) * t; }
+
+    RigPivot InterpolatedPivot(double k)
+    {
+        if (k <= 0.0001) { return _pivStand; }
+        if (k >= 0.9999) { return _pivSit; }
+        return new RigPivot
+        {
+            FeetX = Lerp(_pivStand.FeetX, _pivSit.FeetX, k),
+            FeetY = Lerp(_pivStand.FeetY, _pivSit.FeetY, k),
+            HipX = Lerp(_pivStand.HipX, _pivSit.HipX, k),
+            HipY = Lerp(_pivStand.HipY, _pivSit.HipY, k),
+            NeckX = Lerp(_pivStand.NeckX, _pivSit.NeckX, k),
+            NeckY = Lerp(_pivStand.NeckY, _pivSit.NeckY, k),
+            ShoulderLX = Lerp(_pivStand.ShoulderLX, _pivSit.ShoulderLX, k),
+            ShoulderLY = Lerp(_pivStand.ShoulderLY, _pivSit.ShoulderLY, k),
+            ShoulderRX = Lerp(_pivStand.ShoulderRX, _pivSit.ShoulderRX, k),
+            ShoulderRY = Lerp(_pivStand.ShoulderRY, _pivSit.ShoulderRY, k),
+        };
+    }
+
     /// <summary>把当前一帧画进内部画布（1536²），返回画布；调用方用 Box 取景。</summary>
     public Bitmap ComposeFrame(RigViz viz)
     {
         List<KeyValuePair<RigItem, double>> items;
         if (_xf) { items = MergeFade(_xfFrom, _xfTo, Ease(Math.Min(1, _xfT / _xfDur))); }
-        else if (_pxf) { items = MergeFade(_pxfFrom, _pxfTo, Ease(Math.Min(1, _pxfT / _pxfDur))); }
+        else if (_pxf)
+        {
+            // 仅在中段 p≈0.45 保留 ≤0.06s 极短混合窗口，其余时间只画单套部件，彻底消除鬼影
+            double p = Math.Min(1.0, _pxfT / Math.Max(0.05, _pxfDur));
+            double halfWin = Math.Min(0.03 / Math.Max(0.05, _pxfDur), 0.12);
+            double lo = 0.45 - halfWin;
+            double hi = 0.45 + halfWin;
+            if (p <= lo)
+            {
+                items = new List<KeyValuePair<RigItem, double>>();
+                foreach (RigItem it in _pxfFrom) { items.Add(new KeyValuePair<RigItem, double>(it, 1)); }
+            }
+            else if (p >= hi)
+            {
+                items = new List<KeyValuePair<RigItem, double>>();
+                foreach (RigItem it in _pxfTo) { items.Add(new KeyValuePair<RigItem, double>(it, 1)); }
+            }
+            else
+            {
+                double blend = (p - lo) / Math.Max(0.001, hi - lo);
+                items = MergeFade(_pxfFrom, _pxfTo, blend);
+            }
+        }
         else { items = new List<KeyValuePair<RigItem, double>>(); foreach (RigItem it in _cur) { items.Add(new KeyValuePair<RigItem, double>(it, 1)); } }
 
-        bool sittingPivot = Sitting || (_pxf && _poseSitTo);
-        RigPivot piv = sittingPivot ? _pivSit : _pivStand;
+        double sitK = Math.Max(0.0, Math.Min(1.0, _sitK));
+        bool sittingPivot = sitK >= 0.5;
+        RigPivot piv = InterpolatedPivot(sitK);
         RigItem talkItem = (sittingPivot && _sitTalk != null) ? _sitTalk : _talkMouth;
-        double squash = _pxf ? _squashK : 1;
+        double vizSquash = viz.Squash > 0.01 ? viz.Squash : 1.0;
+        double squash = vizSquash * _squashPos * _poseSquash;
         // 闭眼表情（如「开心」）本身就是弯弯的闭眼睫毛：禁止再叠加自然眨眼，否则睫毛会往下掉到脸上穿帮
         double effectiveBlink = (!sittingPivot && !_mask && EyesShut(ExprId)) ? 0.0 : Math.Max(0.0, Math.Min(1.0, viz.Blink));
 
@@ -432,11 +585,13 @@ sealed class RigAnimator
                 RotateAbout(g, -viz.WalkDir * 0.4, piv.FeetX, piv.FeetY);
                 g.TranslateTransform(0, (float)(-Math.Abs(Math.Cos(viz.WalkPhase)) * 5));
             }
-            g.TranslateTransform(0, (float)(-viz.Breath * 4));
+            g.TranslateTransform(0, (float)(-viz.Breath * 4 + _poseOffsetY));
             if (Math.Abs(squash - 1) > 0.0005)
             {
+                // 体积微守恒压扁：纵向压扁时横向轻微撑开，弹性更有生命力
+                double sx = 1.0 + (1.0 - squash) * 0.35;
                 g.TranslateTransform((float)piv.FeetX, (float)piv.FeetY);
-                g.ScaleTransform(1, (float)squash);
+                g.ScaleTransform((float)sx, (float)squash);
                 g.TranslateTransform((float)-piv.FeetX, (float)-piv.FeetY);
             }
 

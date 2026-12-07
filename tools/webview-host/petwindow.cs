@@ -144,6 +144,10 @@ static class PetWindow
     [DllImport("winmm.dll")]
     static extern uint timeEndPeriod(uint period);
 
+    // DWM VSync 节拍：对齐显示器垂直同步，避免 15.6ms / 31.2ms 定时器抖动
+    [DllImport("dwmapi.dll")]
+    static extern int DwmFlush();
+
     static Action<string> Log = delegate { };
 
     // ── 气泡几何：全部 CSS 像素（Coopanion pet.css 的基准值），乘真实 DPI 后才是设备像素 ──
@@ -1803,6 +1807,8 @@ static class PetWindow
         Bitmap _prescaled;          // 预缩到 2×目标尺寸：每帧再从 2013×2082 原图双三次缩放太贵
         Bitmap _canvas;             // 画布，背后是常驻 DIB
         IntPtr _dib;                // 常驻 DIB 的 HBITMAP，直接喂给 UpdateLayeredWindow
+        IntPtr _memDc;              // 常驻兼容内存 DC，预选 _dib，每帧直接 UpdateLayeredWindow
+        IntPtr _oldDib;             // 销毁前还原选入 _memDc 的旧位图
         readonly int _fishWidth;    // 鱼画多宽
         int _fishHeight;            // 鱼占的高度；窗口比它高出一条气泡区
         // —— Live2D（第一刀：待机 = 呼吸 + 眨眼 + 头/眼跟鼠标）——
@@ -1836,8 +1842,14 @@ static class PetWindow
         // 用独立线程做节拍，而不是 WinForms Timer：WM_TIMER 会被消息循环合并，
         // 每一帧的实际周期变成「处理耗时 + 定时器间隔」，正好卡在 ~27ms（37fps）。
         System.Threading.Timer _pacer;
+        System.Threading.Thread _vsyncThread;
+        volatile bool _pacerStop;
+        bool _timerPeriodActive;
         int _pending;               // 1 = 已排了一帧还没画完，避免堆积
-        readonly Timer _health = new Timer();
+        // 健康检查改为后台线程池定时器，禁止在 UI 线程同步调用 WebClient
+        System.Threading.Timer _health;
+        int _healthBusy;
+        int _closing;
         readonly string _healthUrl;
         // 气泡：服务端存最近一句回复，这里轮询（桌宠不是网页，收不到 SSE）
         readonly string _stateUrl;
@@ -1870,16 +1882,37 @@ static class PetWindow
         double _glideSpeedPx;               // 这次滑行用的速度（像素/秒），步频按它算
         readonly double _walkSpeedAuto = 115.0;   // 自主走：像素/秒（慢悠悠逛）
         readonly double _walkSpeedCmd = 200.0;    // 命令触发：稍快一点
-        // 待机小表情：每分钟换一个，持续几秒自己收回去
-        static readonly string[] _idleExprs = { "开心", "害羞", "兴奋", "生气" };
-        long _nextIdleExprAt;               // 下一次该换表情的时刻
+        // 待机小表情（现有 5 套表情）
+        static readonly string[] _idleExprs = { "开心", "害羞", "兴奋", "生气", "张嘴" };
         long _idleExprUntil;                // 当前这个小表情什么时候收
         string _idleExprId = "";
         string _lastIdleExpr = "";          // 避免连续两次同一个表情
-        // 待机自动坐下：静 2 分钟自己坐，有互动就站起来（用户：坐姿不用说话）
-        long _nextSitAt;
+        // 待机自动坐下（由轻量状态机统一驱动）
         bool _autoSit;
-        const double _sitAfterSec = 120.0;
+        // 轻量待机状态机（每 8~18 秒决策一次，不连续重复）
+        enum IdleState { Wait, LookAround, Hop, IdleExpr, Sit, Drowse, Walk }
+        IdleState _idleState = IdleState.Wait;
+        IdleState _lastIdleState = IdleState.Wait;
+        long _idleStateStartTicks;
+        long _idleStateUntilTicks;
+        long _idleNextDecisionTicks;
+        long _drowseAtTicks;                // 坐下后切入打盹的时刻（0 = 本轮不打盹）
+        double _drowseAlpha;                // 打盹进度 0..1（平滑闭眼 + 放慢呼吸 + 头微前倾 + Zzz）
+        double _hopHeightDip = 20.0;
+        bool _hopActive;
+        int _hopBaseY;
+        bool _hopTakenOff;
+        bool _hopLanded;
+        // 自然连眨状态（每次眨眼后 20% 概率 240ms 后连眨第二下）
+        long _blinkStartTicks;
+        long _blinkNextTicks;
+        bool _blinkDoublePending;
+        // 发呆眼神乱瞟（鼠标静止 >2s，每 2~4.5s 平滑切换视线与轻转头）
+        Point _lastCursorScreen = Point.Empty;
+        long _lastCursorMoveTicks;
+        long _nextGlanceTicks;
+        double _glanceEyeX, _glanceEyeY, _glanceHeadTilt;
+        double _glanceTgtEyeX, _glanceTgtEyeY, _glanceTgtHeadTilt;
         // 姿势（pet_act）：空 = 站立；_poseUntil > 0 才自动恢复
         string _pose = "";
         long _poseUntil;
@@ -1971,7 +2004,7 @@ static class PetWindow
         /// </summary>
         void MaybeSavePos(double ms)
         {
-            if (_dragging || _flying || _gliding) { return; }
+            if (_dragging || _flying || _gliding || _hopActive) { return; }
             Point here = Location;
             if (here == _posSaved) { return; }
             if (here != _posSeen)
@@ -2149,6 +2182,20 @@ static class PetWindow
                 throw new InvalidOperationException("CreateDIBSection failed");
             }
             _canvas = new Bitmap(Width, Height, stride, PixelFormat.Format32bppPArgb, bits);
+            // 常驻内存 DC 并预先选入 _dib：每帧只调用 UpdateLayeredWindow，避免 60 次/秒内核对象创建销毁
+            IntPtr initScreenDc = GetDC(IntPtr.Zero);
+            try
+            {
+                _memDc = CreateCompatibleDC(initScreenDc);
+                if (_memDc != IntPtr.Zero)
+                {
+                    _oldDib = SelectObject(_memDc, _dib);
+                }
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, initScreenDc);
+            }
             // 呼吸只在 1.5% 范围里缩放，2× 预缩放足够，边缘也不会糊；
             // 关键是每帧不用再碰 4M 像素的原图。只存鱼，不含头顶气泡区。
             _prescaled = new Bitmap(_fishWidth * 2, _fishHeight * 2, PixelFormat.Format32bppPArgb);
@@ -2160,12 +2207,7 @@ static class PetWindow
                 g.DrawImage(source, new Rectangle(0, 0, _fishWidth * 2, _fishHeight * 2));
             }
 
-            _health.Interval = 3000;
-            _health.Tick += delegate { CheckHealth(); };
-            // 注意：这里用 15ms 而不是 16ms。系统定时器粒度是 15.625ms，
-            // 请求 16ms 会落在「15.6 / 31.2」交替上，平均 25ms（实测正好 40fps）。
-            // 请求 15ms 正好对齐一个粒度。
-            _pacerPeriodMs = 15;
+            _pacerPeriodMs = 16;
         }
 
         protected override CreateParams CreateParams
@@ -2183,13 +2225,17 @@ static class PetWindow
             base.OnLoad(e);
             RenderFrame();
             _lastTickTicks = _clock.ElapsedTicks;
-            _pacer = new System.Threading.Timer(OnPacer, null, 0, _pacerPeriodMs);
+            StartPacer();
             // 气泡轮询：400ms 一次，比 SSE 慢但够用，且不用给桌宠开 HTTP 服务端
             if (_stateUrl.Length > 0)
             {
                 _statePoll = new System.Threading.Timer(delegate { PollState(); }, null, 800, 400);
             }
-            _health.Start();
+            // 健康检查：3000ms 一次跑在后台线程池，避免阻塞 UI 渲染
+            if (_healthUrl.Length > 0)
+            {
+                _health = new System.Threading.Timer(delegate { CheckHealth(); }, null, 3000, 3000);
+            }
             Log(string.Format(
                 "pet window ready {0}x{1} at {2},{3}",
                 Width, Height, Location.X, Location.Y));
@@ -2202,6 +2248,72 @@ static class PetWindow
                 Log(string.Format(
                     "dpi mismatch: ctor={0:0.00} window={1:0.00}（气泡仍按 ctor 的算）",
                     _scale, winScale));
+            }
+        }
+
+        /// <summary>优先用 DwmFlush 对齐 VSync；失败时回退 timeBeginPeriod(1) + 16ms 定时。</summary>
+        void StartPacer()
+        {
+            bool dwmOk = false;
+            try { dwmOk = DwmFlush() == 0; }
+            catch { dwmOk = false; }
+            if (dwmOk)
+            {
+                _pacerStop = false;
+                _vsyncThread = new System.Threading.Thread(VsyncPacerLoop);
+                _vsyncThread.IsBackground = true;
+                _vsyncThread.Name = "PetVsyncPacer";
+                _vsyncThread.Start();
+                Log("pacer: DwmFlush VSync");
+                return;
+            }
+            StartFallbackTimerPacer();
+        }
+
+        void StartFallbackTimerPacer()
+        {
+            if (_pacer != null || _pacerStop) { return; }
+            if (!_timerPeriodActive)
+            {
+                try { _timerPeriodActive = timeBeginPeriod(1) == 0; }
+                catch { _timerPeriodActive = false; }
+            }
+            _pacer = new System.Threading.Timer(OnPacer, null, 0, _pacerPeriodMs);
+            Log("pacer: fallback timer " + _pacerPeriodMs + "ms (timeBeginPeriod=" + _timerPeriodActive + ")");
+        }
+
+        void VsyncPacerLoop()
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            long lastEmit = _clock.ElapsedTicks;
+            while (!_pacerStop)
+            {
+                int hr;
+                try { hr = DwmFlush(); }
+                catch { hr = -1; }
+                if (_pacerStop) { break; }
+                if (hr != 0)
+                {
+                    Log("DwmFlush failed hr=" + hr + ", switching to timer fallback");
+                    StartFallbackTimerPacer();
+                    break;
+                }
+                long now = _clock.ElapsedTicks;
+                // 高刷屏（120Hz/144Hz/240Hz）按约 13.5ms 下限分频，保持 60~72fps 且不空转 CPU
+                if ((now - lastEmit) * 1000.0 / freq < 13.5) { continue; }
+                lastEmit = now;
+                OnPacer(null);
+            }
+        }
+
+        void StopPacer()
+        {
+            _pacerStop = true;
+            if (_pacer != null) { _pacer.Dispose(); _pacer = null; }
+            if (_timerPeriodActive)
+            {
+                _timerPeriodActive = false;
+                try { timeEndPeriod(1); } catch { }
             }
         }
 
@@ -2297,6 +2409,10 @@ static class PetWindow
                 else if (_rig != null)
                 {
                     DrawRig(g, drawX, drawY, drawW, drawH);
+                    if (_drowseAlpha > 0.05)
+                    {
+                        PaintDrowseZzz(g, new Rectangle(drawX, drawY, drawW, drawH), _drowseAlpha, _clock.Elapsed.TotalSeconds);
+                    }
                 }
                 else
                 {
@@ -2805,24 +2921,228 @@ static class PetWindow
         }
 
         /// <summary>
-        /// 数据驱动形象：逐帧分件合成。呼吸/摆动/眨眼/口型都在 RigAnimator 里按画布坐标算，
-        /// 表情与姿态从 `_pose` 映射（happy/shy/angry/sit），过渡也由它自己管。
+        /// 数据驱动形象：逐帧分件合成。呼吸/摆动/连眨/发呆眼神/待机状态机/口型/钟摆物理都在这里驱动。
         /// </summary>
         void DrawRig(Graphics g, int drawX, int drawY, int drawW, int drawH)
         {
             double t = _clock.Elapsed.TotalMilliseconds;
+            long nowTicks = _clock.ElapsedTicks;
+            long sec = System.Diagnostics.Stopwatch.Frequency;
+            double nowSec = t / 1000.0;
+            if (_rigLastSec < 0) { _rigLastSec = nowSec; }
+            double dt = Math.Max(0, Math.Min(0.1, nowSec - _rigLastSec));
+            _rigLastSec = nowSec;
+
             // 走的时候把整体摇摆压小（预览里就是 1.6 → 0.35）：大摇摆 + 迈步会显得整个人在歪
-            long walkTicks = _clock.ElapsedTicks;
-            bool movingNow = _gliding && walkTicks >= _glideStart && walkTicks < _glideUntil;
-            double breath = (Math.Sin(t / 3600 * Math.PI * 2) + 1) / 2;
-            double sway = Math.Sin(t / 7000 * Math.PI * 2) * (movingNow ? 0.35 : 1.6);
-            double headTilt = sway * 0.6 + Math.Sin(t / 2600) * 0.5;
-            double headY = (-breath * 4) * 1.6;
+            bool movingNow = _gliding && nowTicks >= _glideStart && nowTicks < _glideUntil;
+
+            // —— 1. 轻量待机状态机（每 8~18 秒决策一次，不连续重复）——
+            double hopSquash = 1.0;
+            double lookEyeX = 0.0;
+            double lookHeadTilt = 0.0;
+            bool canIdle = _pose.Length == 0 && !_gliding && !_dragging && !_flying
+                && _ask == null && _bubbleText.Length == 0;
+            if (!canIdle)
+            {
+                if (_hopActive) { CancelHop(true); }
+                if (_idleState == IdleState.Drowse || _idleState == IdleState.Sit)
+                {
+                    _autoSit = false;
+                    _drowseAtTicks = 0;
+                }
+                if (_idleState != IdleState.Wait)
+                {
+                    _idleState = IdleState.Wait;
+                    _idleNextDecisionTicks = nowTicks + (long)((8.0 + _rng.NextDouble() * 10.0) * sec);
+                }
+            }
+            else
+            {
+                if (_idleNextDecisionTicks == 0)
+                {
+                    _idleNextDecisionTicks = nowTicks + (long)((8.0 + _rng.NextDouble() * 10.0) * sec);
+                }
+                double stateElapsed = (nowTicks - _idleStateStartTicks) / (double)sec;
+                switch (_idleState)
+                {
+                    case IdleState.Wait:
+                        if (nowTicks >= _idleNextDecisionTicks)
+                        {
+                            StartNextIdleState(nowTicks, sec);
+                        }
+                        break;
+                    case IdleState.LookAround:
+                        if (stateElapsed < 0.8)
+                        {
+                            lookEyeX = -12.0;
+                            lookHeadTilt = -3.5;
+                        }
+                        else if (stateElapsed < 1.6)
+                        {
+                            lookEyeX = 12.0;
+                            lookHeadTilt = 3.5;
+                        }
+                        else if (stateElapsed < 2.15)
+                        {
+                            lookEyeX = 0.0;
+                            lookHeadTilt = 0.0;
+                        }
+                        else
+                        {
+                            FinishIdleState(nowTicks, sec);
+                        }
+                        break;
+                    case IdleState.Hop:
+                        if (stateElapsed < 0.14)
+                        {
+                            double u = stateElapsed / 0.14;
+                            hopSquash = 1.0 - 0.13 * Math.Sin(u * Math.PI * 0.5);
+                        }
+                        else if (stateElapsed < 0.48)
+                        {
+                            if (!_hopTakenOff)
+                            {
+                                _hopTakenOff = true;
+                                _rig.KickSquash(2.4);
+                                _rig.AddImpulse(-95.0);
+                            }
+                            double u = (stateElapsed - 0.14) / 0.34;
+                            int hopPx = (int)Math.Round(_hopHeightDip * _scale * Math.Sin(u * Math.PI));
+                            int targetY = _hopBaseY - hopPx;
+                            if (Location.Y != targetY)
+                            {
+                                Location = new Point(Location.X, targetY);
+                            }
+                        }
+                        else
+                        {
+                            if (Location.Y != _hopBaseY)
+                            {
+                                Location = new Point(Location.X, _hopBaseY);
+                            }
+                            _hopActive = false;
+                            if (!_hopLanded)
+                            {
+                                _hopLanded = true;
+                                _rig.KickSquash(-3.2);
+                                _rig.AddImpulse(115.0);
+                            }
+                            FinishIdleState(nowTicks, sec);
+                        }
+                        break;
+                    case IdleState.IdleExpr:
+                        if (nowTicks >= _idleStateUntilTicks)
+                        {
+                            _idleExprId = "";
+                            _idleExprUntil = 0;
+                            FinishIdleState(nowTicks, sec);
+                        }
+                        break;
+                    case IdleState.Sit:
+                        _autoSit = true;
+                        if (_drowseAtTicks > 0 && nowTicks >= _drowseAtTicks)
+                        {
+                            _idleState = IdleState.Drowse;
+                            _drowseAtTicks = 0;
+                            Log("idle drowse（坐着打盹）");
+                        }
+                        else if (nowTicks >= _idleStateUntilTicks)
+                        {
+                            _autoSit = false;
+                            FinishIdleState(nowTicks, sec);
+                        }
+                        break;
+                    case IdleState.Drowse:
+                        _autoSit = true;
+                        if (nowTicks >= _idleStateUntilTicks)
+                        {
+                            _autoSit = false;
+                            FinishIdleState(nowTicks, sec);
+                        }
+                        break;
+                    case IdleState.Walk:
+                        // Walk 进入时会启动 BeginGlide；若未能起走则直接回到 Wait
+                        if (!_gliding)
+                        {
+                            FinishIdleState(nowTicks, sec);
+                        }
+                        break;
+                }
+            }
+
+            // 打盹平滑过渡：0..1
+            double drowseTarget = (_idleState == IdleState.Drowse && canIdle) ? 1.0 : 0.0;
+            double drowseRate = drowseTarget > _drowseAlpha ? 1.2 : 3.6;
+            if (_drowseAlpha < drowseTarget) { _drowseAlpha = Math.Min(drowseTarget, _drowseAlpha + dt * drowseRate); }
+            else if (_drowseAlpha > drowseTarget) { _drowseAlpha = Math.Max(drowseTarget, _drowseAlpha - dt * drowseRate); }
+
+            // —— 2. 呼吸与摆动（打盹时呼吸放慢、头微前倾）——
+            double breathPeriodMs = 3600.0 * (1.0 + 0.75 * _drowseAlpha);
+            double breath = (Math.Sin(t / breathPeriodMs * Math.PI * 2) + 1) / 2;
+            double swayAmp = movingNow ? 0.35 : (1.6 * (1.0 - 0.55 * _drowseAlpha));
+            double sway = Math.Sin(t / 7000 * Math.PI * 2) * swayAmp;
+
+            // —— 3. 发呆眼神乱瞟（鼠标静止 >2s，每 2~4.5s 切换视线）——
+            Point curMouse = Cursor.Position;
+            if (curMouse != _lastCursorScreen)
+            {
+                _lastCursorScreen = curMouse;
+                _lastCursorMoveTicks = nowTicks;
+            }
+            if (_lastCursorMoveTicks == 0) { _lastCursorMoveTicks = nowTicks; }
+            double mouseStillSec = (nowTicks - _lastCursorMoveTicks) / (double)sec;
+            if (_idleState == IdleState.LookAround)
+            {
+                _glanceTgtEyeX = lookEyeX;
+                _glanceTgtEyeY = 0.0;
+                _glanceTgtHeadTilt = lookHeadTilt;
+            }
+            else if (_drowseAlpha > 0.1 || movingNow)
+            {
+                _glanceTgtEyeX = 0.0;
+                _glanceTgtEyeY = 0.0;
+                _glanceTgtHeadTilt = 0.0;
+            }
+            else if (mouseStillSec >= 2.0)
+            {
+                if (_nextGlanceTicks == 0 || nowTicks >= _nextGlanceTicks)
+                {
+                    _nextGlanceTicks = nowTicks + (long)((2.0 + _rng.NextDouble() * 2.5) * sec);
+                    if (_rng.NextDouble() < 0.45)
+                    {
+                        _glanceTgtEyeX = 0.0;
+                        _glanceTgtEyeY = 0.0;
+                        _glanceTgtHeadTilt = 0.0;
+                    }
+                    else
+                    {
+                        double gx = (_rng.NextDouble() * 2.0 - 1.0) * 9.0;
+                        double gy = (_rng.NextDouble() * 2.0 - 1.0) * 4.5;
+                        _glanceTgtEyeX = gx;
+                        _glanceTgtEyeY = gy;
+                        _glanceTgtHeadTilt = Math.Max(-2.5, Math.Min(2.5, gx * 0.28));
+                    }
+                }
+            }
+            else
+            {
+                _glanceTgtEyeX = 0.0;
+                _glanceTgtEyeY = 0.0;
+                _glanceTgtHeadTilt = 0.0;
+            }
+            double glanceLerp = 1.0 - Math.Exp(-7.5 * dt);
+            _glanceEyeX += (_glanceTgtEyeX - _glanceEyeX) * glanceLerp;
+            _glanceEyeY += (_glanceTgtEyeY - _glanceEyeY) * glanceLerp;
+            _glanceHeadTilt += (_glanceTgtHeadTilt - _glanceHeadTilt) * glanceLerp;
+
+            double drowseTilt = 3.2 * _drowseAlpha + Math.Sin(t / 2400.0) * 1.1 * _drowseAlpha;
+            double headTilt = sway * 0.6 + Math.Sin(t / 2600) * 0.5 + _glanceHeadTilt + drowseTilt;
+            double headY = (-breath * 4) * 1.6 + 8.0 * _drowseAlpha;
             double hairLag = -headTilt * 0.5;
 
-            // 眨眼：5 秒一轮，前 6% 闭眼
-            double blinkPhase = (t % 5000) / 5000;
-            double blink = blinkPhase < 0.06 ? Math.Sin(blinkPhase / 0.06 * Math.PI) : 0;
+            // —— 4. 自然连眨（眨眼后 20% 概率 240ms 后连眨第二下）——
+            double blink = StepNaturalBlink(nowTicks, sec);
+            blink = Math.Max(blink, _drowseAlpha);
 
             // 说话：_mouthDur 内按包络张合（频率与预览一致）
             bool talking = _mouthDur > 0;
@@ -2834,18 +3154,7 @@ static class PetWindow
                 else { talking = false; }
             }
 
-            // 姿态/表情映射：sit 走整套姿态，happy/shy/angry/excited 借用表情集
-            long idleTicks = _clock.ElapsedTicks;
-            long sec = System.Diagnostics.Stopwatch.Frequency;
-
-            // 待机自动坐下：静 2 分钟自己坐下；她一有动作/互动就站起来（`_pose` 是她自己指定的姿势，优先）
-            if (_nextSitAt == 0) { _nextSitAt = idleTicks + (long)(_sitAfterSec * sec); }
             if (_autoSit && _pose.Length > 0) { _autoSit = false; }
-            if (!_autoSit && _pose.Length == 0 && idleTicks >= _nextSitAt)
-            {
-                _autoSit = true;
-                Log("auto sit（静满 " + _sitAfterSec.ToString("0") + " 秒）");
-            }
             bool sit = _pose == "sit" || _autoSit;
 
             string expr = "";
@@ -2854,44 +3163,24 @@ static class PetWindow
             else if (_pose == "angry") { expr = "生气"; }
             else if (_pose == "excited") { expr = "兴奋"; }
 
-            // 待机小表情：空闲时每分钟左右换一个，停留 45~55 秒；坐着（坐姿没表情差分）和走路时不冒
-            if (_nextIdleExprAt == 0) { _nextIdleExprAt = idleTicks + 60L * sec; }
-            if (_idleExprUntil > 0 && idleTicks >= _idleExprUntil)
+            if (_idleExprUntil > 0 && nowTicks >= _idleExprUntil)
             {
                 _idleExprUntil = 0;
                 _idleExprId = "";
-                _nextIdleExprAt = idleTicks + 8L * sec;   // 收回后留一小段中性的空档
             }
-            if (_pose.Length == 0 && _idleExprUntil == 0 && !movingNow && !sit
-                && idleTicks >= _nextIdleExprAt)
-            {
-                string pick = _idleExprs[_rng.Next(_idleExprs.Length)];
-                if (pick == _lastIdleExpr && _idleExprs.Length > 1)
-                {
-                    pick = _idleExprs[(_rng.Next(_idleExprs.Length) + 1) % _idleExprs.Length];
-                }
-                _lastIdleExpr = pick;
-                _idleExprId = pick;
-                // 换一个表情就留 45~55 秒，不是"闪一下就没"
-                _idleExprUntil = idleTicks + (long)((45.0 + _rng.NextDouble() * 10.0) * sec);
-                Log("idle expr " + pick + "（停留 " +
-                    ((_idleExprUntil - idleTicks) / (double)sec).ToString("0") + "s）");
-            }
-            if (_bubbleExprUntil > 0 && idleTicks >= _bubbleExprUntil)
+            if (_bubbleExprUntil > 0 && nowTicks >= _bubbleExprUntil)
             {
                 _bubbleExpr = "";
                 _bubbleExprUntil = 0;
             }
-            if (expr.Length == 0 && _bubbleExpr.Length > 0 && idleTicks < _bubbleExprUntil)
+            if (expr.Length == 0 && _bubbleExpr.Length > 0 && nowTicks < _bubbleExprUntil)
             {
                 expr = _bubbleExpr;
             }
-            if (expr.Length == 0 && _idleExprId.Length > 0) { expr = _idleExprId; }
-
-            double nowSec = t / 1000.0;
-            if (_rigLastSec < 0) { _rigLastSec = nowSec; }
-            double dt = Math.Max(0, Math.Min(0.1, nowSec - _rigLastSec));
-            _rigLastSec = nowSec;
+            if (expr.Length == 0 && _idleExprId.Length > 0 && !sit && !movingNow)
+            {
+                expr = _idleExprId;
+            }
 
             // 水平移动加速度冲量：走路启停或拖动甩动时，头发/衣摆自然往运动反方向拖尾
             double accelImpulse = 0.0;
@@ -2924,14 +3213,16 @@ static class PetWindow
                 HeadTilt = headTilt,
                 HeadY = headY,
                 HairLag = hairLag,
+                EyeX = _glanceEyeX,
+                EyeY = _glanceEyeY,
                 Blink = blink,
                 MouthK = mouthK,
+                Squash = hopSquash,
                 // 用户要求"坐姿不用说话"；数据里真给了坐姿说话嘴素材时才会自动放开
                 Talking = talking && (!sit || _rig.CanTalkWhileSitting),
             };
 
             // 朝向：转身动画（0.24s scaleX 从 1 扫到 -1）+ 顺势下沉 5px；原图朝左，往右走才镜像
-            long nowTicks = _clock.ElapsedTicks;
             double facing = _facing;
             double turnDip = 0;
             if (_turnUntil > 0)
@@ -2966,6 +3257,162 @@ static class PetWindow
             _rig.Draw(g, new Rectangle(drawX, drawY, drawW, drawH), viz);
         }
 
+        /// <summary>自然连眨：单次闭眼 220ms；完成后 20% 概率 240ms 后连眨第二下。</summary>
+        double StepNaturalBlink(long nowTicks, long sec)
+        {
+            const double blinkDurSec = 0.22;
+            if (_blinkNextTicks == 0)
+            {
+                _blinkNextTicks = nowTicks + (long)((2.5 + _rng.NextDouble() * 3.0) * sec);
+            }
+            if (_blinkStartTicks > 0)
+            {
+                double elapsed = (nowTicks - _blinkStartTicks) / (double)sec;
+                if (elapsed >= blinkDurSec)
+                {
+                    _blinkStartTicks = 0;
+                    if (_blinkDoublePending)
+                    {
+                        _blinkDoublePending = false;
+                        _blinkNextTicks = nowTicks + (long)((2.8 + _rng.NextDouble() * 3.2) * sec);
+                    }
+                    else if (_rng.NextDouble() < 0.20)
+                    {
+                        _blinkDoublePending = true;
+                        _blinkNextTicks = nowTicks + (long)(0.24 * sec);
+                    }
+                    else
+                    {
+                        _blinkNextTicks = nowTicks + (long)((2.8 + _rng.NextDouble() * 3.2) * sec);
+                    }
+                    return 0.0;
+                }
+                return Math.Sin(elapsed / blinkDurSec * Math.PI);
+            }
+            if (nowTicks >= _blinkNextTicks)
+            {
+                _blinkStartTicks = nowTicks;
+                return 0.0;
+            }
+            return 0.0;
+        }
+
+        void StartNextIdleState(long nowTicks, long sec)
+        {
+            var choices = new List<IdleState>();
+            IdleState[] pool = { IdleState.LookAround, IdleState.Hop, IdleState.IdleExpr, IdleState.Sit, IdleState.Wait };
+            for (int i = 0; i < pool.Length; i++)
+            {
+                if (pool[i] != _lastIdleState) { choices.Add(pool[i]); }
+            }
+            if (_roamEnabled && _lastIdleState != IdleState.Walk) { choices.Add(IdleState.Walk); }
+            IdleState pick = choices[_rng.Next(choices.Count)];
+            _lastIdleState = pick;
+            _idleState = pick;
+            _idleStateStartTicks = nowTicks;
+            _drowseAtTicks = 0;
+
+            switch (pick)
+            {
+                case IdleState.LookAround:
+                    _idleStateUntilTicks = nowTicks + (long)(2.2 * sec);
+                    break;
+                case IdleState.Hop:
+                    _hopHeightDip = 18.0 + _rng.NextDouble() * 6.0;
+                    _hopBaseY = Location.Y;
+                    _hopActive = true;
+                    _hopTakenOff = false;
+                    _hopLanded = false;
+                    _idleStateUntilTicks = nowTicks + (long)(0.55 * sec);
+                    break;
+                case IdleState.IdleExpr:
+                    string exprPick = _idleExprs[_rng.Next(_idleExprs.Length)];
+                    if (exprPick == _lastIdleExpr && _idleExprs.Length > 1)
+                    {
+                        exprPick = _idleExprs[(_rng.Next(_idleExprs.Length) + 1) % _idleExprs.Length];
+                    }
+                    _lastIdleExpr = exprPick;
+                    _idleExprId = exprPick;
+                    double exprDur = 3.0 + _rng.NextDouble() * 1.0;
+                    _idleExprUntil = nowTicks + (long)(exprDur * sec);
+                    _idleStateUntilTicks = _idleExprUntil;
+                    Log("idle expr " + exprPick + "（停留 " + exprDur.ToString("0.0") + "s）");
+                    break;
+                case IdleState.Sit:
+                    double sitDur = 12.0 + _rng.NextDouble() * 13.0;
+                    _autoSit = true;
+                    _idleStateUntilTicks = nowTicks + (long)(sitDur * sec);
+                    if (_rng.NextDouble() < 0.60)
+                    {
+                        double toDrowse = Math.Min(sitDur * 0.45, 3.5 + _rng.NextDouble() * 2.5);
+                        _drowseAtTicks = nowTicks + (long)(toDrowse * sec);
+                    }
+                    Log("auto sit（待机坐下 " + sitDur.ToString("0") + "s）");
+                    break;
+                case IdleState.Walk:
+                    if (!TryStartAutoWalk(nowTicks))
+                    {
+                        FinishIdleState(nowTicks, sec);
+                    }
+                    break;
+                default:
+                    FinishIdleState(nowTicks, sec);
+                    break;
+            }
+        }
+
+        void FinishIdleState(long nowTicks, long sec)
+        {
+            if (_hopActive) { CancelHop(true); }
+            _idleState = IdleState.Wait;
+            _drowseAtTicks = 0;
+            _idleNextDecisionTicks = nowTicks + (long)((8.0 + _rng.NextDouble() * 10.0) * sec);
+        }
+
+        /// <summary>立即结束小蹦状态；按需把窗口纵坐标归位到地面 _hopBaseY，避免半空坐标残留。</summary>
+        void CancelHop(bool restoreY)
+        {
+            if (_hopActive)
+            {
+                _hopActive = false;
+                if (restoreY && Location.Y != _hopBaseY)
+                {
+                    Location = new Point(Location.X, _hopBaseY);
+                }
+            }
+            if (_idleState == IdleState.Hop)
+            {
+                _idleState = IdleState.Wait;
+            }
+        }
+
+        /// <summary>打盹时头顶缓升淡出的 3 个小 Zzz（纯矢量文字，无额外贴图）。</summary>
+        void PaintDrowseZzz(Graphics g, Rectangle fishRect, double alpha, double secNow)
+        {
+            float baseX = fishRect.Left + fishRect.Width * 0.64f;
+            float baseY = fishRect.Top + fishRect.Height * 0.16f;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.CompositingMode = CompositingMode.SourceOver;
+            for (int i = 0; i < 3; i++)
+            {
+                double phase = (secNow * 0.42 + i / 3.0) % 1.0;
+                double fade = Math.Sin(phase * Math.PI) * alpha;
+                int a = (int)Math.Round(215 * fade);
+                if (a < 8) { continue; }
+                float sizePx = Math.Max(9f, (float)((10.0 + phase * 6.0) * _scale));
+                float x = baseX + (float)((phase * 18.0 + Math.Sin(phase * Math.PI * 2 + i) * 4.0) * _scale);
+                float y = baseY - (float)(phase * 34.0 * _scale);
+                using (var font = new Font("Segoe UI", sizePx, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var outline = new SolidBrush(Color.FromArgb((int)(a * 0.65), 24, 34, 52)))
+                using (var brush = new SolidBrush(Color.FromArgb(a, 232, 242, 255)))
+                {
+                    g.DrawString("z", font, outline, x + 1f, y + 1f);
+                    g.DrawString("z", font, brush, x, y);
+                }
+            }
+        }
+
         void DrawFish(Graphics g, PoseStyle pose, int drawX, int drawY, int drawW, int drawH)
         {
             if (pose.RedTint && _angryTint == null) { _angryTint = MakeAngryTint(); }
@@ -2974,37 +3421,20 @@ static class PetWindow
 
         void ApplyLayered()
         {
-            IntPtr screenDc = GetDC(IntPtr.Zero);
-            IntPtr memDc = CreateCompatibleDC(screenDc);
-            IntPtr oldBitmap = IntPtr.Zero;
-            try
+            if (_memDc == IntPtr.Zero || _canvas == null || IsDisposed) { return; }
+            var size = new Size(_canvas.Width, _canvas.Height);
+            var pointSource = new Point(0, 0);
+            var topPos = new Point(Location.X, Location.Y);
+            var blend = new BLENDFUNCTION
             {
-                // 直接用常驻 DIB，不再每帧 GetHbitmap
-                oldBitmap = SelectObject(memDc, _dib);
-
-                var size = new Size(_canvas.Width, _canvas.Height);
-                var pointSource = new Point(0, 0);
-                var topPos = new Point(Location.X, Location.Y);
-                var blend = new BLENDFUNCTION
-                {
-                    BlendOp = AC_SRC_OVER,
-                    BlendFlags = 0,
-                    SourceConstantAlpha = 255,
-                    AlphaFormat = AC_SRC_ALPHA,
-                };
-                UpdateLayeredWindow(
-                    Handle, screenDc, ref topPos, ref size,
-                    memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
-            }
-            finally
-            {
-                if (oldBitmap != IntPtr.Zero)
-                {
-                    SelectObject(memDc, oldBitmap);
-                }
-                DeleteDC(memDc);
-                ReleaseDC(IntPtr.Zero, screenDc);
-            }
+                BlendOp = AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = 255,
+                AlphaFormat = AC_SRC_ALPHA,
+            };
+            UpdateLayeredWindow(
+                Handle, IntPtr.Zero, ref topPos, ref size,
+                _memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
         }
 
         /// <summary>头顶气泡：圆角矩形 + 下方尖角，宽度够就自动换行，超高截断。</summary>
@@ -3256,13 +3686,14 @@ static class PetWindow
         /// </summary>
         void ShutdownPet()
         {
+            if (System.Threading.Interlocked.Exchange(ref _closing, 1) == 1) { return; }
+            StopPacer();
+            if (_health != null) { _health.Dispose(); _health = null; }
             try
             {
                 BeginInvoke((Action)delegate
                 {
                     if (IsDisposed) { return; }
-                    if (_pacer != null) { _pacer.Dispose(); _pacer = null; }
-                    _health.Stop();
                     Close();
                 });
             }
@@ -3419,6 +3850,7 @@ static class PetWindow
         /// <summary>统一的"开始走"入口：先按需要转身，再按距离算时长走过去。</summary>
         void BeginGlide(int tx, int ty, bool autoWalk)
         {
+            CancelHop(true);
             long now = _clock.ElapsedTicks;
             int dir = tx >= Location.X ? 1 : -1;                  // +1 往右
             double want = dir > 0 ? -1.0 : 1.0;                   // 原图朝左：往右走要镜像
@@ -3459,13 +3891,43 @@ static class PetWindow
             _nextWanderAt = now + (long)(waitSec * System.Diagnostics.Stopwatch.Frequency);
         }
 
-        /// <summary>有命令/互动就把"下一次自己走"往后推（别在说话的时候到处溜达）。</summary>
+        /// <summary>有命令/互动就把"下一次自己走"往后推，并从坐下/打盹平滑唤醒。</summary>
         void TouchActivity()
         {
-            _nextIdleExprAt = 0;                  // 待机表情计时重新算
-            _nextSitAt = 0;                       // 待机坐下计时也重新算
+            CancelHop(true);
+            long now = _clock.ElapsedTicks;
+            long sec = System.Diagnostics.Stopwatch.Frequency;
+            _idleExprUntil = 0;
+            _idleExprId = "";
+            _drowseAtTicks = 0;
+            _idleState = IdleState.Wait;
+            _idleNextDecisionTicks = now + (long)((8.0 + _rng.NextDouble() * 10.0) * sec);
             if (_autoSit) { _autoSit = false; Log("auto stand（有互动）"); }
-            if (!_gliding) { ScheduleWander(_clock.ElapsedTicks); }
+            if (!_gliding) { ScheduleWander(now); }
+        }
+
+        /// <summary>尝试发起一次自主散步；成功返回 true。</summary>
+        bool TryStartAutoWalk(long now)
+        {
+            if (!_roamEnabled || _gliding || _ask != null || _pose.Length > 0) { return false; }
+            int minX, maxX, minY, restBottom;
+            FlyBounds(out minX, out maxX, out minY, out restBottom);
+            int span = 260 + _rng.Next(0, 641);
+            int dir = _rng.Next(0, 2) == 0 ? -1 : 1;
+            int tx = Location.X + dir * span;
+            if (tx < minX || tx > maxX) { tx = Location.X - dir * span; }   // 撞边反向
+            tx = Math.Max(minX, Math.Min(maxX, tx));
+            if (Math.Abs(tx - Location.X) < 120) { return false; }
+            if (_autoSit)
+            {
+                _autoSit = false;
+                _drowseAtTicks = 0;
+                Log("auto stand（自主走动）");
+            }
+            Log(string.Format("wander {0}px -> {1}", tx - Location.X, tx));
+            _nextWanderAt = long.MaxValue;               // 到达后由 UpdateGlide 重新排
+            BeginGlide(tx, Location.Y, true);
+            return true;
         }
 
         /// <summary>待机到点就自己走一段：距离随机（260~900px），撞边就反方向。</summary>
@@ -3476,25 +3938,7 @@ static class PetWindow
             if (_nextWanderAt == 0) { ScheduleWander(now); return; }
             if (_gliding || _ask != null || _pose.Length > 0) { return; }
             if (now < _nextWanderAt) { return; }
-
-            int minX, maxX, minY, restBottom;
-            FlyBounds(out minX, out maxX, out minY, out restBottom);
-            // 距离要"走一段像样的路"：260~900px 随机（之前 120~540 显得太短）
-            int span = 260 + _rng.Next(0, 641);
-            int dir = _rng.Next(0, 2) == 0 ? -1 : 1;
-            int tx = Location.X + dir * span;
-            if (tx < minX || tx > maxX) { tx = Location.X - dir * span; }   // 撞边反向
-            tx = Math.Max(minX, Math.Min(maxX, tx));
-            if (Math.Abs(tx - Location.X) < 120) { ScheduleWander(now); return; }   // 实在没地方走就再等
-            if (_autoSit)
-            {
-                _autoSit = false;
-                _nextSitAt = 0;
-                Log("auto stand（自主走动）");
-            }
-            Log(string.Format("wander {0}px -> {1}", tx - Location.X, tx));
-            _nextWanderAt = long.MaxValue;               // 到达后由 UpdateGlide 重新排
-            BeginGlide(tx, Location.Y, true);
+            if (!TryStartAutoWalk(now)) { ScheduleWander(now); }
         }
 
         void StartAsk(Dictionary<string, string> args)
@@ -3914,7 +4358,8 @@ static class PetWindow
                     _flying = false;
                     _flyVx = _flyVy = 0;
                 }
-                // 手动抓起来就接管位置：走位到一半被抓住，不该继续自己滑
+                // 手动抓起来就接管位置：走位或小蹦到一半被抓住，立刻结束并归位再开始拖动
+                CancelHop(true);
                 _gliding = false;
                 _dragging = true;
                 _downScreen = Cursor.Position;
@@ -4009,15 +4454,23 @@ static class PetWindow
             }
             if (_dragMax <= 5 && elapsedMs <= 400)
             {
+                TouchActivity();
                 StartAnim(1, 420);   // 戳：压扁再弹回
+                if (_rig != null)
+                {
+                    _rig.KickSquash(-3.0);
+                    _rig.AddImpulse(65.0);
+                }
                 string zone = PokeZoneFor(_downScreen);
                 Log("interact poke (" + zone + ")");
                 PostEvent("poke", zone);
                 return;
             }
-            // 普通拖动松手：给钟摆一次轻微惯性回弹
+            // 普通拖动松手落地：触发落地 Squash 弹簧 + 头发惯性冲量
+            TouchActivity();
             if (_rig != null)
             {
+                _rig.KickSquash(-2.6);
                 double kick = Math.Max(-140.0, Math.Min(140.0, -vx * 0.12));
                 if (Math.Abs(kick) < 18.0) { kick = 28.0; }
                 _rig.AddImpulse(kick);
@@ -4141,6 +4594,7 @@ static class PetWindow
                 ny = restBottom;
                 if (_rig != null)
                 {
+                    _rig.KickSquash(-3.6);
                     double dirSign = _flyVx >= 0 ? 1.0 : -1.0;
                     _rig.AddImpulse(dirSign * 75.0);
                 }
@@ -4254,7 +4708,12 @@ static class PetWindow
 
         void CheckHealth()
         {
-            if (_healthUrl.Length == 0)
+            if (_healthUrl.Length == 0 || System.Threading.Volatile.Read(ref _closing) != 0)
+            {
+                return;
+            }
+            // 防重入锁：上次请求未结束时跳过本轮，避免线程池堆积
+            if (System.Threading.Interlocked.Exchange(ref _healthBusy, 1) == 1)
             {
                 return;
             }
@@ -4270,13 +4729,24 @@ static class PetWindow
             {
                 _misses += 1;
             }
+            finally
+            {
+                System.Threading.Volatile.Write(ref _healthBusy, 0);
+            }
             if (_misses >= 2)
             {
                 Log("server gone, closing pet");
-                if (_pacer != null) { _pacer.Dispose(); _pacer = null; }
-                _health.Stop();
-                Close();
-            }        }
+                ShutdownPet();
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            System.Threading.Volatile.Write(ref _closing, 1);
+            StopPacer();
+            if (_health != null) { _health.Dispose(); _health = null; }
+            base.OnFormClosed(e);
+        }
 
         /// <summary>桌宠被拖动/走位时，头顶那条输入框跟着走（它是个独立 HWND，不会自己跟）。</summary>
         protected override void OnLocationChanged(EventArgs e)
@@ -4302,16 +4772,23 @@ static class PetWindow
         {
             if (disposing)
             {
+                System.Threading.Volatile.Write(ref _closing, 1);
+                StopPacer();
                 if (_input != null) { _input.Dispose(); _input = null; }
                 if (_live != null) { _live.Dispose(); _live = null; }
                 if (_liveBmp != null) { _liveBmp.Dispose(); _liveBmp = null; }
-                if (_pacer != null) { _pacer.Dispose(); _pacer = null; }
                 if (_statePoll != null) { _statePoll.Dispose(); _statePoll = null; }
+                if (_health != null) { _health.Dispose(); _health = null; }
                 if (_menu != null) { _menu.Dispose(); _menu = null; }
                 if (_angryTint != null) { _angryTint.Dispose(); _angryTint = null; }
-                _health.Dispose();
-                // 顺序要紧：Bitmap 用着 DIB 的内存，先释放 Bitmap 再删 DIB
+                // 顺序要紧：先释放 Bitmap，再从常驻 _memDc 还原并销毁 DC，最后删 DIB
                 if (_canvas != null) { _canvas.Dispose(); _canvas = null; }
+                if (_memDc != IntPtr.Zero)
+                {
+                    if (_oldDib != IntPtr.Zero) { SelectObject(_memDc, _oldDib); _oldDib = IntPtr.Zero; }
+                    DeleteDC(_memDc);
+                    _memDc = IntPtr.Zero;
+                }
                 if (_dib != IntPtr.Zero) { DeleteObject(_dib); _dib = IntPtr.Zero; }
                 if (_prescaled != null) { _prescaled.Dispose(); _prescaled = null; }
             }
