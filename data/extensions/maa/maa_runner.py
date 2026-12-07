@@ -796,6 +796,11 @@ def main() -> int:
         lib.AsstSetUserDir(args.user_dir.encode("utf-8"))
     if not lib.AsstLoadResource(args.maa_dir.encode("utf-8")):
         fail("AsstLoadResource 失败：资源加载不了")
+    # MAA 热更新的活动关卡与任务覆盖放在 <maa_dir>\cache\resource 下；
+    # 官方 App 会二次调用 AsstLoadResource(<maa_dir>\cache) 叠加，否则热更活动关会被核心拒掉。
+    cache_dir = os.path.join(args.maa_dir, "cache")
+    if os.path.isdir(os.path.join(cache_dir, "resource")):
+        lib.AsstLoadResource(cache_dir.encode("utf-8"))
 
     events: list[dict] = []
     done_flag = {"all": False, "chains": [], "battles": 0}
