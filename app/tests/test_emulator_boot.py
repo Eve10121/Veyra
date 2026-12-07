@@ -138,3 +138,73 @@ def test_discover_mumu_manager_from_adb_path_variants():
             adb2.write_bytes(b"")
             mgr2.write_bytes(b"")
             assert emulator_boot.discover_mumu_manager(str(adb2)) == (str(mgr2), "")
+
+
+def test_ensure_silently_yields_when_mumu_not_installed_and_accepts_emulator_override():
+    """直接传 emulator='mumu'：没装 MuMu 时静默放行；装了 MuMu 时自动补齐同目录 adb.exe 并开机。"""
+    import os
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    with tempfile.TemporaryDirectory() as td:
+        fake_workspace = Path(td)
+        (fake_workspace / "app").mkdir(parents=True)
+        (fake_workspace / "app" / ".env").write_text("EMULATOR_TOOL=1\n", encoding="utf-8")
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("DEEPSEEK_API_KEY", "MUMU_MANAGER", "MUMU_EXE", "ADB_PATH", "ANDROID_SERIAL")
+        }
+
+        # 1) 本机没装 MuMu：静默返回空串放行，不触发 EmulatorController
+        with (
+            mock.patch.object(emulator_boot, "WORKSPACE", fake_workspace),
+            mock.patch.object(emulator_boot, "DEFAULT_MUMU_MANAGERS", ()),
+            mock.patch("agent_core.android.emulator.EmulatorController") as mock_ctrl,
+            mock.patch.dict(os.environ, clean_env, clear=True),
+        ):
+            assert emulator_boot.ensure("m9a", emulator="mumu", timeout=1.0) == ""
+            mock_ctrl.assert_not_called()
+
+        # 2) 本机装了 MuMu 但未传 adb_path/address：自动从 MuMuManager 同目录找 adb.exe 并用 127.0.0.1:16384
+        mumu_dir = fake_workspace / "MuMu" / "shell"
+        mumu_dir.mkdir(parents=True)
+        mgr = mumu_dir / "MuMuManager.exe"
+        adb = mumu_dir / "adb.exe"
+        mgr.write_bytes(b"")
+        adb.write_bytes(b"")
+
+        captured = {}
+
+        class FakeController:
+            def __init__(self, settings):
+                captured["settings"] = settings
+
+            async def power_on(self, timeout):
+                captured["called"] = True
+                return "开机完成，已经连上 adb"
+
+        online_calls = {"n": 0}
+
+        def fake_online(adb_path, address):
+            online_calls["n"] += 1
+            captured["last_adb"] = adb_path
+            captured["last_addr"] = address
+            return online_calls["n"] >= 2
+
+        with (
+            mock.patch.object(emulator_boot, "WORKSPACE", fake_workspace),
+            mock.patch.object(emulator_boot, "DEFAULT_MUMU_MANAGERS", (mgr,)),
+            mock.patch.object(emulator_boot, "adb_online", side_effect=fake_online),
+            mock.patch("agent_core.android.emulator.EmulatorController", FakeController),
+            mock.patch.dict(os.environ, clean_env, clear=True),
+        ):
+            assert emulator_boot.ensure("m9a", emulator="mumu", timeout=2.0) == ""
+
+        assert captured.get("called") is True
+        assert captured["settings"].mumu_manager == str(mgr)
+        assert captured["settings"].adb_path == str(adb)
+        assert captured["settings"].android_serial == "127.0.0.1:16384"
+        assert captured["last_adb"] == str(adb)
+        assert captured["last_addr"] == "127.0.0.1:16384"

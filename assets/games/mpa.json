@@ -23,6 +23,7 @@
   "detect_folders": ["MPA*", "MAA_Punish*", "*/MPA*", "*/MAA_Punish*"],
   "detect_paths": ["%LOCALAPPDATA%\\MPA"],
   "game_processes": [],
+  "emulator": "mumu",
   "requires_admin": false,
   "extension_adapter": "",
   "encoding": "utf-8",

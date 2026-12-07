@@ -18,6 +18,7 @@
   "detect_folders": ["MaaYYs*", "*/MaaYYs*"],
   "detect_paths": ["%LOCALAPPDATA%\\MaaYYs"],
   "game_processes": [],
+  "emulator": "mumu",
   "requires_admin": false,
   "extension_adapter": "",
   "encoding": "utf-8",

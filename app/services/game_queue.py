@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from paths import ASSETS_DIR, CONFIG_DIR, DATA_DIR
+from services import emulator_boot
 from services import extensions as ext_assets
 from services import game_lock
 from services import game_reports
@@ -122,6 +123,11 @@ def load_catalog(catalog_dir: Path | None = None) -> list[dict[str, Any]]:
         item["sources"] = list(data.get("sources") or [])
         item["cli_args"] = [str(a) for a in (data.get("cli_args") or [])]
         item["game_processes"] = [str(p) for p in (data.get("game_processes") or [])]
+        raw_emu = data.get("emulator")
+        if isinstance(raw_emu, bool):
+            item["emulator"] = "mumu" if raw_emu else ""
+        else:
+            item["emulator"] = str(raw_emu or "").strip().lower()
         item["requires_admin"] = bool(data.get("requires_admin", False))
         item["extension_adapter"] = str(data.get("extension_adapter") or "").strip()
         item["daily_tool"] = str(data.get("daily_tool") or "").strip()
@@ -320,6 +326,7 @@ def _manifest_for_entry(
         "cli_exe": str(entry.get("cli_exe") or "").strip(),
         "cli_args": cli_args,
         "game_processes": [],
+        "emulator": str(entry.get("emulator") or "").strip().lower(),
         "requires_admin": bool(entry.get("requires_admin", False)),
         "extension_adapter": "",
         "daily_tool": "",
@@ -838,6 +845,30 @@ class GenericGameRunner:
         proc: subprocess.Popen | None = None
 
         try:
+            emulator = str(manifest.get("emulator") or "").strip().lower()
+            if emulator:
+                if on_log is not None:
+                    try:
+                        on_log(f"检查模拟器状态（{emulator}）…")
+                    except Exception:  # noqa: BLE001
+                        pass
+                boot_err = emulator_boot.ensure(gid, emulator=emulator)
+                if boot_err:
+                    logger.warning("启动游戏 %s 前拉起模拟器失败：%s", gid, boot_err)
+                    logs.append(boot_err)
+                    if on_log is not None:
+                        try:
+                            on_log(boot_err)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return RunResult(
+                        ok=False,
+                        exit_code=-1,
+                        summary=boot_err,
+                        tail_logs=list(logs),
+                        error="emulator_boot_failed",
+                    )
+
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(install_dir),

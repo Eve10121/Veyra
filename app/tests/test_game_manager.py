@@ -632,3 +632,68 @@ def test_scan_local_games_detects_and_binds_without_false_positives():
             managed_dir=managed_dir,
         )
         assert res2["added"] == []
+
+
+def test_catalog_emulator_declarations_match_expected_games():
+    cat = game_queue.catalog_map()
+    for gid in ("m9a", "maaend", "maagf2", "maalysk", "maayys", "mpa"):
+        assert cat[gid]["emulator"] == "mumu", f"{gid} 应声明 emulator=mumu"
+    for gid in ("alas", "nkas", "src", "bettergi", "okww", "ok-gf2", "zzz-od", "m7a"):
+        assert cat[gid]["emulator"] == "", f"{gid} 不应声明 emulator"
+
+
+def test_generic_runner_calls_emulator_boot_and_skips_for_pc_games():
+    import threading
+    from unittest import mock
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        script = tmp_path / "run.cmd"
+        script.write_text("@echo off\necho done\n", encoding="utf-8")
+
+        runner = game_queue.GenericGameRunner()
+
+        # 1) 带 emulator=mumu 的游戏：先调 emulator_boot.ensure，放行后正常执行子进程
+        boot_calls: list[tuple] = []
+
+        def fake_ensure_ok(ext_name, *args, **kwargs):
+            boot_calls.append((ext_name, kwargs.get("emulator")))
+            return ""
+
+        mumu_manifest = {
+            "id": "m9a",
+            "name": "M9A",
+            "cli_exe": "run.cmd",
+            "cli_args": [],
+            "emulator": "mumu",
+            "lock_game": "test-m9a-ok",
+        }
+        with mock.patch.object(game_queue.emulator_boot, "ensure", side_effect=fake_ensure_ok):
+            res_ok = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
+        assert boot_calls == [("m9a", "mumu")]
+        assert res_ok.ok is True
+
+        # 2) emulator_boot 返回错误时直接失败，不启动子进程
+        with (
+            mock.patch.object(game_queue.emulator_boot, "ensure", return_value="模拟器没起来：测试失败"),
+            mock.patch.object(game_queue.subprocess, "Popen") as mock_popen,
+        ):
+            res_fail = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
+        assert res_fail.ok is False
+        assert res_fail.error == "emulator_boot_failed"
+        assert "模拟器没起来" in res_fail.summary
+        mock_popen.assert_not_called()
+
+        # 3) PC 端游（无 emulator 字段）：绝不调用 emulator_boot.ensure
+        pc_manifest = {
+            "id": "bettergi",
+            "name": "BetterGI",
+            "cli_exe": "run.cmd",
+            "cli_args": [],
+            "emulator": "",
+            "lock_game": "test-bgi-pc",
+        }
+        with mock.patch.object(game_queue.emulator_boot, "ensure") as mock_ensure:
+            res_pc = runner.run(pc_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
+        mock_ensure.assert_not_called()
+        assert res_pc.ok is True

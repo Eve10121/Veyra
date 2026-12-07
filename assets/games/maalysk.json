@@ -18,6 +18,7 @@
   "detect_folders": ["MaaLYSK*", "*/MaaLYSK*"],
   "detect_paths": ["%LOCALAPPDATA%\\MaaLYSK"],
   "game_processes": [],
+  "emulator": "mumu",
   "requires_admin": false,
   "extension_adapter": "",
   "encoding": "utf-8",

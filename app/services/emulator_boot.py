@@ -114,14 +114,39 @@ def adb_online(adb_path: str, address: str) -> bool:
     return False
 
 
-def ensure(ext_name: str, adb_path: str, address: str, timeout: float = 180.0) -> str:
-    """按扩展声明决定要不要开机。
+def _discover_adb_beside(manager_path: Path) -> str:
+    """从 MuMuManager.exe 同目录找 adb.exe。"""
+    cand = manager_path.parent / "adb.exe"
+    try:
+        if cand.is_file():
+            return str(cand)
+    except OSError:
+        pass
+    return ""
 
-    返回空串 = 就绪（或者这个脚本压根不需要模拟器）；非空 = 给模型看的失败原因。
+
+def ensure(
+    ext_name: str,
+    adb_path: str = "",
+    address: str = "",
+    timeout: float = 180.0,
+    *,
+    emulator: str | None = None,
+) -> str:
+    """按扩展或清单声明决定要不要开机。
+
+    - 传入 `emulator="mumu"` 时直接按声明值生效，跳过 `data/extensions/<ext_name>/manifest.json` 探测；
+    - 未传 `adb_path` / `address` 时，回退使用 `settings.adb_path`（为空或默认 `adb` 时顺手查
+      `MuMuManager.exe` 同目录 `adb.exe`）与 `settings.android_serial or "127.0.0.1:16384"`；
+    - 安全退让：本机未配置也推导不到 MuMu，或 `settings.emulator_tool` 为 False 时返回空串放行，
+      交给游戏脚本自行处理，避免误伤其他模拟器或 PC 端用户。
+
+    返回空串 = 就绪 / 放行 / 不需要模拟器；非空 = 给模型或战报看的失败原因。
     """
-    if not manifest_emulator(ext_name):
+    emu = str(emulator).strip().lower() if emulator is not None else manifest_emulator(ext_name)
+    if not emu:
         return ""  # 这个脚本不需要模拟器，什么都不做
-    if adb_online(adb_path, address):
+    if adb_path and address and adb_online(adb_path, address):
         return ""
     try:
         import bootstrap
@@ -134,24 +159,45 @@ def ensure(ext_name: str, adb_path: str, address: str, timeout: float = 180.0) -
         return f"读取模拟器配置失败：{exc}"
     if not getattr(settings, "emulator_tool", True):
         return ""
+
+    cfg_adb = str(getattr(settings, "adb_path", "") or "").strip()
+    effective_adb = str(adb_path or "").strip() or (cfg_adb if cfg_adb not in ("", "adb") else "")
+
     updates: dict[str, object] = {}
-    if not getattr(settings, "mumu_manager", ""):
-        manager, exe = discover_mumu_manager(adb_path)
+    manager = str(getattr(settings, "mumu_manager", "") or "").strip()
+    if not manager:
+        manager, exe = discover_mumu_manager(effective_adb)
         if manager:
             updates["mumu_manager"] = manager
             logger.info("自动推导 MuMuManager：%s", manager)
             if exe and not getattr(settings, "mumu_exe", ""):
                 updates["mumu_exe"] = exe
     elif not getattr(settings, "mumu_exe", ""):
-        exe = _discover_mumu_exe(Path(settings.mumu_manager))
+        exe = _discover_mumu_exe(Path(manager))
         if exe:
             updates["mumu_exe"] = exe
-    if adb_path and getattr(settings, "adb_path", "") in ("", "adb"):
-        updates["adb_path"] = adb_path
-    if address and not getattr(settings, "android_serial", ""):
-        updates["android_serial"] = address
+
+    if not manager:
+        logger.info("未检测到 MuMu 安装（%s），放行由游戏脚本自行处理", ext_name)
+        return ""
+
+    resolved_adb = effective_adb or _discover_adb_beside(Path(manager)) or cfg_adb or "adb"
+    resolved_address = (
+        str(address or "").strip()
+        or str(getattr(settings, "android_serial", "") or "").strip()
+        or "127.0.0.1:16384"
+    )
+
+    if not (adb_path and address) and adb_online(resolved_adb, resolved_address):
+        return ""
+
+    if resolved_adb and cfg_adb in ("", "adb"):
+        updates["adb_path"] = resolved_adb
+    if resolved_address and not getattr(settings, "android_serial", ""):
+        updates["android_serial"] = resolved_address
     if updates and is_dataclass(settings):
         settings = replace(settings, **updates)
+
     note = {"text": ""}
 
     def _boot() -> None:
@@ -160,6 +206,6 @@ def ensure(ext_name: str, adb_path: str, address: str, timeout: float = 180.0) -
     thread = threading.Thread(target=_boot, name=f"boot-{ext_name}")
     thread.start()
     thread.join(timeout + 60)
-    if adb_online(adb_path, address):
+    if adb_online(resolved_adb, resolved_address):
         return ""
     return f"模拟器没起来：{note['text'] or '开机超时'}"
