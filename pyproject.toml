@@ -1,6 +1,6 @@
 [project]
 name = "veyra"
-version = "0.2.0"
+version = "0.2.1"
 description = "Veyra desktop companion & agent workspace"
 requires-python = ">=3.12"
 dependencies = [
