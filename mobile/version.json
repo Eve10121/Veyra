@@ -1,5 +1,5 @@
 {
-    "versionCode": 45,
-    "versionName": "0.1.28",
-    "notes": "修复模拟器开机检查绕过配置叠加层误报缺少 DEEPSEEK_API_KEY 的问题，并加固多游戏队列扩展执行结果判定，避免 MAA 与 m7a 拦截或报错被误记为今日已完成。"
+    "versionCode": 51,
+    "versionName": "0.1.29",
+    "notes": "手机端新增局域网/远程自动探活切换、系统分享菜单直发文本与图片、长按桌面图标快捷入口及后台通知断线加固；电脑端新增可选 ntfy/Bark/Webhook 离线推送转发，并修复 MAA 热更活动关未加载 cache 资源被拒的问题。"
 }
