@@ -485,3 +485,169 @@ async def test_power_on_never_launches_without_config(make_settings):
     assert launched == []
     assert not any(c.endswith("launch") for c in manager.commands())
     assert "手机没开" in note
+
+
+async def test_manager_mode_retries_control_launch_multiple_times_after_main_launch(make_settings):
+    """main launch 之后主服务就绪较慢时，control launch 应多次重试直到成功。"""
+
+    class SlowMain(FakeManager):
+        def __init__(self):
+            super().__init__(running=False, boot_polls=1)
+            self.main_launched = False
+            self.launch_calls = 0
+
+        async def __call__(self, argv, timeout):
+            joined = " ".join(str(a) for a in argv)
+            self.calls.append([str(a) for a in argv])
+            if joined.endswith("main launch"):
+                self.main_launched = True
+                return 0, json.dumps({"errcode": 0, "errmsg": ""}).encode(), b""
+            if joined.endswith(" launch"):
+                self.launch_calls += 1
+                # 第 1 次（首次）+ 第 2/3 次重试仍报 -503，第 4 次（第 3 次重试）成功
+                if not self.main_launched or self.launch_calls < 4:
+                    return 0, json.dumps(
+                        {"errcode": -503, "errmsg": "mainnx connect failed"}
+                    ).encode(), b""
+                self._booting = True
+                return 0, json.dumps({"errcode": 0, "errmsg": ""}).encode(), b""
+            if " info " in joined + " ":
+                started = self._booting
+                if started:
+                    self.running = True
+                return 0, json.dumps({"is_android_started": started}).encode(), b""
+            if " devices" in joined:
+                body = (
+                    b"List of devices attached\n127.0.0.1:16384\tdevice\n"
+                    if self.running
+                    else b"List of devices attached\n"
+                )
+                return 0, body, b""
+            return 0, b"", b""
+
+    manager = SlowMain()
+    controller = build(make_settings, manager, emulator_boot_mode="manager")
+    note = await controller.power_on(wait_seconds=60)
+
+    assert "开机完成" in note
+    assert manager.launch_calls == 4
+    assert any(c.endswith("main launch") for c in manager.commands())
+
+
+async def test_manager_mode_falls_back_to_mumu_exe_when_main_launch_fails(make_settings):
+    """main launch 失败且配置了 mumu_exe 时，兜底用 _launch(mumu_exe) 拉起主程序再重试。"""
+    from tests.test_persistence import scratch
+
+    exe = scratch() / "MuMuNxMain.exe"
+    exe.write_bytes(b"fake")
+    launched: list[str] = []
+
+    class MainNeedsExe(FakeManager):
+        def __init__(self):
+            super().__init__(running=False, boot_polls=1)
+            self.launch_calls = 0
+
+        async def __call__(self, argv, timeout):
+            joined = " ".join(str(a) for a in argv)
+            self.calls.append([str(a) for a in argv])
+            if joined.endswith("main launch"):
+                return 1, b"", b"main launch unsupported"
+            if joined.endswith(" launch"):
+                self.launch_calls += 1
+                if not launched:
+                    return 0, json.dumps(
+                        {"errcode": -503, "errmsg": "mainnx connect failed"}
+                    ).encode(), b""
+                self._booting = True
+                return 0, json.dumps({"errcode": 0, "errmsg": ""}).encode(), b""
+            if " info " in joined + " ":
+                started = self._booting
+                if started:
+                    self.running = True
+                return 0, json.dumps({"is_android_started": started}).encode(), b""
+            if " devices" in joined:
+                body = (
+                    b"List of devices attached\n127.0.0.1:16384\tdevice\n"
+                    if self.running
+                    else b"List of devices attached\n"
+                )
+                return 0, body, b""
+            return 0, b"", b""
+
+    manager = MainNeedsExe()
+    controller = build(
+        make_settings,
+        manager,
+        emulator_boot_mode="manager",
+        mumu_exe=str(exe),
+        _launcher=launched.append,
+    )
+    note = await controller.power_on(wait_seconds=60)
+
+    assert "开机完成" in note
+    assert launched == [str(exe)]
+    assert manager.launch_calls == 2
+
+
+async def test_manager_mode_falls_back_to_legacy_api_on_unknown_subcommand(make_settings):
+    """旧版 MuMu 12 不识别 control 子命令时，回退调用 api -v <idx> launch_player。"""
+
+    class LegacyMuMu(FakeManager):
+        async def __call__(self, argv, timeout):
+            joined = " ".join(str(a) for a in argv)
+            self.calls.append([str(a) for a in argv])
+            if " control " in joined and joined.endswith(" launch"):
+                return 1, b"", b"unknown command: control"
+            if " api " in joined and joined.endswith(" launch_player"):
+                self._booting = True
+                return 0, b"", b""
+            if " info " in joined + " ":
+                started = self._booting
+                if started:
+                    self.running = True
+                return 0, json.dumps({"is_android_started": started}).encode(), b""
+            if " devices" in joined:
+                body = (
+                    b"List of devices attached\n127.0.0.1:16384\tdevice\n"
+                    if self.running
+                    else b"List of devices attached\n"
+                )
+                return 0, body, b""
+            return 0, b"", b""
+
+    manager = LegacyMuMu(running=False)
+    controller = build(make_settings, manager, emulator_boot_mode="manager")
+    note = await controller.power_on(wait_seconds=60)
+
+    assert "开机完成" in note
+    assert any("api -v 0 launch_player" in c for c in manager.commands())
+    assert not any(c.endswith("main launch") for c in manager.commands())
+
+
+async def test_manager_mode_failure_includes_exe_and_errcode_diagnostics(make_settings):
+    """启动失败文案必须带上使用的 exe 与 errcode / errmsg 诊断信息。"""
+
+    class AlwaysFails(FakeManager):
+        async def __call__(self, argv, timeout):
+            joined = " ".join(str(a) for a in argv)
+            self.calls.append([str(a) for a in argv])
+            if " info " in joined + " ":
+                return 0, json.dumps({"is_android_started": False}).encode(), b""
+            if joined.endswith("main launch"):
+                return 1, b"", b"service denied"
+            if joined.endswith(" launch"):
+                return 0, json.dumps({"errcode": -503, "errmsg": "mainnx connect failed"}).encode(), b""
+            return 0, b"", b""
+
+    controller = build(
+        make_settings,
+        AlwaysFails(running=False),
+        emulator_boot_mode="manager",
+        mumu_manager=r"D:\MuMu\nx_main\MuMuManager.exe",
+    )
+    note = await controller.power_on(wait_seconds=10)
+
+    assert "启动失败" in note
+    assert r"D:\MuMu\nx_main\MuMuManager.exe" in note
+    assert "-503" in note
+    assert "mainnx connect failed" in note

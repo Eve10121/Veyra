@@ -53,6 +53,63 @@ def _errcode(text: str) -> int | None:
     return None
 
 
+def _format_diag(code: int, text: str) -> str:
+    """提取可读的错误诊断（优先 JSON 里的 errcode / errmsg）。"""
+    raw = (text or "").strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and ("errcode" in data or "errmsg" in data):
+            parts = []
+            if "errcode" in data:
+                parts.append(f"errcode={data['errcode']}")
+            if data.get("errmsg"):
+                parts.append(f"errmsg={data['errmsg']}")
+            if parts:
+                return ", ".join(parts)
+        return f"code={code}, {raw[:160]}"
+    return f"code={code}, 未知错误"
+
+
+def _is_unknown_subcommand(text: str) -> bool:
+    """判断是否为旧版 MuMuManager 不识别 control 子命令的报错。"""
+    low = (text or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "unknown command",
+            "unknown subcommand",
+            "unrecognized",
+            "invalid command",
+            "invalid option",
+            "usage:",
+            "未知命令",
+            "未知子命令",
+        )
+    )
+
+
+def _is_non_retryable_launch_error(code: int, text: str) -> bool:
+    """判断 control launch 报错是否属于非连接类的确定性错误（不必继续等）。"""
+    raw = (text or "").strip()
+    if raw.startswith("找不到 ") or raw.startswith("启动 "):
+        return True
+    if _is_unknown_subcommand(raw):
+        return True
+    low = raw.lower()
+    # 连接类 / 主程序启动中：需要重试
+    if _errcode(raw) == -503 or any(
+        tok in low for tok in ("connect", "mainnx", "ipc", "timeout", "busy", "starting", "pipe", "refused")
+    ):
+        return False
+    # 明确的非连接类错误（实例不存在 / 参数错误 / 权限不足等）
+    return any(
+        tok in low for tok in ("no such", "not exist", "not found", "invalid index", "permission", "不存在")
+    )
+
+
 async def default_runner(argv: Sequence[str], timeout: float) -> tuple[int, bytes, bytes]:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -146,8 +203,9 @@ class EmulatorController:
         """MuMuManager control -v 0 launch 真正把虚拟机拉起来。
 
         MuMu 的「主程序」（后台服务）没在跑时，`control launch` 会直接回
-        `mainnx connect failed`（errcode -503），以前就卡在这一步——用户只能自己
-        先打开模拟器。现在失败会补一步 `main launch` 再重试。
+        `mainnx connect failed`（errcode -503）。先补 `main launch`（失败且有
+        `mumu_exe` 时兜底拉主程序），再最多重试 5 次（每次间隔 3 秒）；若遇旧版
+        MuMu 12 不支持 `control` 或持续失败，回退尝试 `api -v <idx> launch_player`。
         """
         if not self.available:
             return "找不到 MuMuManager，开不了机"
@@ -155,13 +213,49 @@ class EmulatorController:
             await self.adb_connect()
             return "模拟器本来就开着，已经重新连上 adb"
 
+        exe = self.settings.mumu_manager
+        extra_notes: list[str] = []
         code, text = await self._launch_instance()
         if code != 0:
-            logger.info("control launch 失败（%s），先把 MuMu 主程序拉起来再试", text[:80])
-            if await self._ensure_main():
-                code, text = await self._launch_instance()
+            if _is_unknown_subcommand(text):
+                logger.info("control launch 不受支持（%s），回退尝试 api launch_player", text[:80])
+                legacy_code, legacy_text = await self._launch_instance_legacy()
+                if legacy_code == 0:
+                    code, text = 0, legacy_text
+                else:
+                    extra_notes.append(f"api launch_player 亦失败（{_format_diag(legacy_code, legacy_text)}）")
+            else:
+                logger.info("control launch 失败（%s），先把 MuMu 主程序拉起来再试", text[:80])
+                main_ok, main_note = await self._ensure_main()
+                if main_ok:
+                    for attempt_idx in range(1, 6):
+                        await self._sleep(3.0)
+                        code, text = await self._launch_instance()
+                        if code == 0:
+                            break
+                        logger.info(
+                            "control launch 第 %d/5 次重试失败（%s）",
+                            attempt_idx,
+                            _format_diag(code, text),
+                        )
+                        if _is_non_retryable_launch_error(code, text):
+                            break
+                    if code != 0:
+                        logger.info("control launch 持续失败，回退尝试 api launch_player")
+                        legacy_code, legacy_text = await self._launch_instance_legacy()
+                        if legacy_code == 0:
+                            code, text = 0, legacy_text
+                        else:
+                            extra_notes.append(
+                                f"api launch_player 亦失败（{_format_diag(legacy_code, legacy_text)}）"
+                            )
+                elif main_note:
+                    extra_notes.append(main_note)
         if code != 0:
-            return f"启动失败：{text[:120] or '未知错误'}"
+            diag = _format_diag(code, text)
+            if extra_notes:
+                diag = f"{diag}；{'；'.join(extra_notes)}"
+            return f"启动失败（{exe}：{diag}）"
 
         # 端口以 MuMu 自己报的为准（默认 16384，但不是所有版本都用它）
         serial = await self._serial_from_info()
@@ -189,7 +283,7 @@ class EmulatorController:
                 if await self._device_online(serial):
                     return "开机完成，已经连上 adb"
 
-        return "已经发出开机指令，但等了这么久还没起来"
+        return f"已经发出开机指令（{exe}，serial={serial}），但等了 {int(wait_seconds)} 秒还没起来"
 
     async def _launch_instance(self) -> tuple[int, str]:
         """拉起实例；把 MuMu 的 errcode 也当成失败。"""
@@ -199,19 +293,33 @@ class EmulatorController:
             return int(errcode), text
         return code, text
 
-    async def _ensure_main(self) -> bool:
+    async def _launch_instance_legacy(self) -> tuple[int, str]:
+        """旧版 MuMu 12 回退：MuMuManager.exe api -v <idx> launch_player。"""
+        code, text = await self._run(
+            [self.settings.mumu_manager, "api", "-v", str(self.settings.mumu_instance), "launch_player"],
+            60.0,
+        )
+        errcode = _errcode(text)
+        if code == 0 and errcode not in (None, 0):
+            return int(errcode), text
+        return code, text
+
+    async def _ensure_main(self) -> tuple[bool, str]:
         """把 MuMu 主程序（后台服务）拉起来——`control launch` 依赖它。"""
         exe = self.settings.mumu_manager
         if not exe:
-            return False
+            return False, "未配置 MuMuManager"
         code, text = await self._run([exe, "main", "launch"], 60.0)
         errcode = _errcode(text)
-        if code != 0 or errcode not in (None, 0):
-            logger.warning("MuMu 主程序没拉起来：%s", text[:120])
-            return False
-        logger.info("已启动 MuMu 主程序，等它就绪")
-        await self._sleep(4.0)
-        return True
+        if code == 0 and errcode in (None, 0):
+            logger.info("已启动 MuMu 主程序，准备重试拉起实例")
+            return True, ""
+        main_diag = _format_diag(errcode if (code == 0 and errcode is not None) else code, text)
+        logger.warning("MuMu main launch 失败（%s）", main_diag)
+        if await self._start_main_program():
+            logger.info("已兜底拉起主程序 %s，准备重试拉起实例", self.settings.mumu_exe)
+            return True, ""
+        return False, f"main launch 失败（{main_diag}）"
 
     async def _boot_adb(self, wait_seconds: float) -> str:
         """只连 adb，不启动任何程序——模拟器由人自己打开。"""

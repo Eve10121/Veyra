@@ -10,6 +10,7 @@ r"""「要不要开模拟器」是**每个游戏脚本自己的事**，不是全
 from __future__ import annotations
 
 import asyncio
+from dataclasses import is_dataclass, replace
 import json
 import logging
 import subprocess
@@ -22,6 +23,56 @@ logger = logging.getLogger("emulator_boot")
 
 EXT_DIR = WORKSPACE / "data" / "extensions"
 CREATE_NO_WINDOW = 0x08000000
+
+DEFAULT_MUMU_MANAGERS = (
+    Path(r"C:\Program Files\Netease\MuMuPlayer-12.0\shell\MuMuManager.exe"),
+    Path(r"D:\Program Files\Netease\MuMuPlayer-12.0\shell\MuMuManager.exe"),
+    Path(r"E:\Program Files\Netease\MuMuPlayer-12.0\shell\MuMuManager.exe"),
+    Path(r"C:\Program Files\Netease\MuMu Player 12\nx_main\MuMuManager.exe"),
+    Path(r"D:\Program Files\Netease\MuMu Player 12\nx_main\MuMuManager.exe"),
+    Path(r"E:\Program Files\Netease\MuMu Player 12\nx_main\MuMuManager.exe"),
+)
+
+MUMU_GUI_NAMES = ("MuMuPlayer.exe", "MuMuNxMain.exe")
+
+
+def _discover_mumu_exe(manager_path: Path) -> str:
+    """从 MuMuManager.exe 同目录推导主程序（MuMuPlayer.exe / MuMuNxMain.exe）。"""
+    folder = manager_path.parent
+    for name in MUMU_GUI_NAMES:
+        cand = folder / name
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return ""
+
+
+def discover_mumu_manager(adb_path: str) -> tuple[str, str]:
+    """按 adb_path 与常见安装路径推导 (MuMuManager.exe, 主程序 exe)。"""
+    candidates: list[Path] = []
+    if adb_path:
+        adb = Path(adb_path)
+        candidates.append(adb.parent / "MuMuManager.exe")
+        if len(adb.parents) > 1:
+            candidates.append(adb.parents[1] / "nx_main" / "MuMuManager.exe")
+        if len(adb.parents) > 2:
+            candidates.append(adb.parents[2] / "nx_main" / "MuMuManager.exe")
+    candidates.extend(DEFAULT_MUMU_MANAGERS)
+
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if cand.is_file():
+                return str(cand), _discover_mumu_exe(cand)
+        except OSError:
+            continue
+    return "", ""
 
 
 def manifest_emulator(ext_name: str) -> str:
@@ -81,8 +132,26 @@ def ensure(ext_name: str, adb_path: str, address: str, timeout: float = 180.0) -
         settings = bootstrap.load_settings(WORKSPACE / "app" / ".env")
     except Exception as exc:  # noqa: BLE001
         return f"读取模拟器配置失败：{exc}"
-    if not settings.android_enabled:
+    if not getattr(settings, "emulator_tool", True):
         return ""
+    updates: dict[str, object] = {}
+    if not getattr(settings, "mumu_manager", ""):
+        manager, exe = discover_mumu_manager(adb_path)
+        if manager:
+            updates["mumu_manager"] = manager
+            logger.info("自动推导 MuMuManager：%s", manager)
+            if exe and not getattr(settings, "mumu_exe", ""):
+                updates["mumu_exe"] = exe
+    elif not getattr(settings, "mumu_exe", ""):
+        exe = _discover_mumu_exe(Path(settings.mumu_manager))
+        if exe:
+            updates["mumu_exe"] = exe
+    if adb_path and getattr(settings, "adb_path", "") in ("", "adb"):
+        updates["adb_path"] = adb_path
+    if address and not getattr(settings, "android_serial", ""):
+        updates["android_serial"] = address
+    if updates and is_dataclass(settings):
+        settings = replace(settings, **updates)
     note = {"text": ""}
 
     def _boot() -> None:
