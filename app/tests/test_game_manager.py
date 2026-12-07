@@ -642,14 +642,30 @@ def test_catalog_emulator_declarations_match_expected_games():
         assert cat[gid]["emulator"] == "", f"{gid} 不应声明 emulator"
 
 
+def _write_test_script(folder: Path, stem: str, win_body: str, sh_body: str) -> str:
+    if os.name == "nt":
+        name = f"{stem}.cmd"
+        (folder / name).write_text(win_body, encoding="utf-8")
+        return name
+    name = f"{stem}.sh"
+    script = folder / name
+    script.write_text(sh_body, encoding="utf-8")
+    script.chmod(0o755)
+    return name
+
+
 def test_generic_runner_calls_emulator_boot_and_skips_for_pc_games():
     import threading
     from unittest import mock
 
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
-        script = tmp_path / "run.cmd"
-        script.write_text("@echo off\necho done\n", encoding="utf-8")
+        script_name = _write_test_script(
+            tmp_path,
+            "run",
+            "@echo off\necho done\n",
+            "#!/bin/sh\necho done\n",
+        )
 
         runner = game_queue.GenericGameRunner()
         lock_file = tmp_path / "game-auto.lock"
@@ -665,7 +681,7 @@ def test_generic_runner_calls_emulator_boot_and_skips_for_pc_games():
             mumu_manifest = {
                 "id": "m9a",
                 "name": "M9A",
-                "cli_exe": "run.cmd",
+                "cli_exe": script_name,
                 "cli_args": [],
                 "emulator": "mumu",
                 "lock_game": "test-m9a-ok",
@@ -690,7 +706,7 @@ def test_generic_runner_calls_emulator_boot_and_skips_for_pc_games():
             pc_manifest = {
                 "id": "bettergi",
                 "name": "BetterGI",
-                "cli_exe": "run.cmd",
+                "cli_exe": script_name,
                 "cli_args": [],
                 "emulator": "",
                 "lock_game": "test-bgi-pc",
@@ -720,13 +736,17 @@ def test_okww_okgf2_cli_and_gui_exe_fallback():
             sub = tmp_path / "work"
             sub.mkdir()
             (sub / "marker.txt").write_text("ok", encoding="utf-8")
-            cli_cmd = tmp_path / "run_cwd.cmd"
-            cli_cmd.write_text("@echo off\nif exist marker.txt echo cwd_ok\n", encoding="utf-8")
+            cli_name = _write_test_script(
+                tmp_path,
+                "run_cwd",
+                "@echo off\nif exist marker.txt echo cwd_ok\n",
+                "#!/bin/sh\nif [ -f marker.txt ]; then echo cwd_ok; fi\n",
+            )
             res_cwd = game_queue.GenericGameRunner().run(
                 {
                     "id": "demo-cwd",
                     "name": "DemoCwd",
-                    "cli_exe": "run_cwd.cmd",
+                    "cli_exe": cli_name,
                     "cli_cwd": "work",
                     "cli_args": [],
                     "emulator": "",
@@ -740,13 +760,17 @@ def test_okww_okgf2_cli_and_gui_exe_fallback():
             assert any("cwd_ok" in line for line in res_cwd.tail_logs)
 
             # 2) cli_exe 缺失时回退 gui_exe
-            gui = tmp_path / "fallback.cmd"
-            gui.write_text("@echo off\necho fallback ok\n", encoding="utf-8")
+            gui_name = _write_test_script(
+                tmp_path,
+                "fallback",
+                "@echo off\necho fallback ok\n",
+                "#!/bin/sh\necho fallback ok\n",
+            )
             manifest = {
                 "id": "demo-fb",
                 "name": "Demo",
                 "cli_exe": "missing.cmd",
-                "gui_exe": "fallback.cmd",
+                "gui_exe": gui_name,
                 "cli_args": ["main.py", "-t", "1"],
                 "emulator": "",
                 "lock_game": "test-demo-fb",
