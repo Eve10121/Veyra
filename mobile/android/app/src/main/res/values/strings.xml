@@ -4,4 +4,10 @@
     <string name="title_activity_main">Veyra</string>
     <string name="package_name">com.veyra.app</string>
     <string name="custom_url_scheme">com.veyra.app</string>
+    <string name="shortcut_voice_short">语音速记</string>
+    <string name="shortcut_voice_long">打开语音速记</string>
+    <string name="shortcut_briefing_short">今日简报</string>
+    <string name="shortcut_briefing_long">查看今日待办与简报</string>
+    <string name="shortcut_game_short">清游戏日常</string>
+    <string name="shortcut_game_long">打开游戏管家面板</string>
 </resources>

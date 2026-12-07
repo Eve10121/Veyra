@@ -3,9 +3,18 @@ package com.veyra.app;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
@@ -14,6 +23,12 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
 
     private NativeMicBridge micBridge = null;
+    private ShareBridge shareBridge = null;
+    private EndpointSwitcher endpointSwitcher = null;
+    private boolean initialAutoConnectPending = true;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private TextView switchBannerView = null;
+    private Runnable hideBannerTask = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -24,7 +39,25 @@ public class MainActivity extends BridgeActivity {
         clearPageCacheOnUpgrade();
         askNotificationPermission();
         startNotifyService();
+        endpointSwitcher = new EndpointSwitcher(this, this::onEndpointReady);
+        endpointSwitcher.startMonitoring();
+        handleShareIntent(getIntent());
         checkUpdate();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (shareBridge == null || intent == null) {
+            return;
+        }
+        WebView web = getBridge() == null ? null : getBridge().getWebView();
+        shareBridge.handleIntent(intent, web);
     }
 
     private void attachNativeMicBridge() {
@@ -32,7 +65,15 @@ public class MainActivity extends BridgeActivity {
             WebView web = getBridge() == null ? null : getBridge().getWebView();
             if (web != null) {
                 micBridge = new NativeMicBridge(this);
+                shareBridge = new ShareBridge(this);
                 web.addJavascriptInterface(micBridge, "VeyraAndroidMic");
+                web.addJavascriptInterface(shareBridge, "VeyraAndroidShare");
+                web.addJavascriptInterface(new Object() {
+                    @android.webkit.JavascriptInterface
+                    public void notifySaved() {
+                        VeyraNotifyService.notifyEndpointChanged(getApplicationContext());
+                    }
+                }, "VeyraAndroidNet");
             }
         } catch (Exception exc) {
             android.util.Log.w("Veyra", "挂载原生麦克风桥失败：" + exc);
@@ -41,6 +82,14 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (endpointSwitcher != null) {
+            endpointSwitcher.stopMonitoring();
+            endpointSwitcher = null;
+        }
+        if (hideBannerTask != null) {
+            uiHandler.removeCallbacks(hideBannerTask);
+            hideBannerTask = null;
+        }
         if (micBridge != null) {
             micBridge.cancel();
         }
@@ -81,8 +130,111 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         VeyraNotifyService.appInForeground = true;
+        if (endpointSwitcher != null) {
+            endpointSwitcher.probeOnResume();
+        }
         resync();
         checkUpdate(); // 内部有一小时节流，回前台顺手看一眼
+    }
+
+    /** 路由探活器选出可用地址：按当前页面状态决定是否无感切源并弹 2 秒轻提示。 */
+    private void onEndpointReady(EndpointSwitcher.Choice choice, boolean savedChanged) {
+        if (choice == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        Bridge bridge = getBridge();
+        WebView web = bridge == null ? null : bridge.getWebView();
+        if (web == null) {
+            return;
+        }
+        String local = bridge.getLocalUrl();
+        String cur = web.getUrl();
+        boolean onConnectPage = local != null && cur != null && cur.startsWith(local);
+
+        if (onConnectPage) {
+            if (!initialAutoConnectPending) {
+                return; // 用户主动停留在连接页改地址，不抢跳
+            }
+            initialAutoConnectPending = false;
+            android.util.Log.i("Veyra", "首次启动自动进入：" + choice.kind);
+            web.loadUrl(choice.url);
+            showSwitchBanner(EndpointSwitcher.KIND_LAN.equals(choice.kind)
+                    ? "已连上局域网直连"
+                    : "已切至远程连接");
+            return;
+        }
+
+        initialAutoConnectPending = false;
+        String curBase = cur == null ? null : Sse.baseUrl(cur);
+        String targetBase = Sse.baseUrl(choice.url);
+        if (targetBase != null && (curBase == null || !targetBase.equalsIgnoreCase(curBase))) {
+            android.util.Log.i("Veyra", "热切 WebView 到 " + choice.kind + "：" + targetBase);
+            web.loadUrl(choice.url);
+            showSwitchBanner(EndpointSwitcher.KIND_LAN.equals(choice.kind)
+                    ? "已切至局域网直连"
+                    : "已切至远程连接");
+        } else if (savedChanged) {
+            resync();
+        }
+    }
+
+    /** 顶部 2 秒轻提示：不依赖页面 JS，切源重载期间也能平滑显示。 */
+    private void showSwitchBanner(String message) {
+        if (isFinishing() || isDestroyed() || message == null || message.isEmpty()) {
+            return;
+        }
+        ViewGroup root = findViewById(android.R.id.content);
+        if (root == null) {
+            return;
+        }
+        if (switchBannerView == null) {
+            float dp = getResources().getDisplayMetrics().density;
+            TextView tv = new TextView(this);
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding((int) (16 * dp), (int) (8 * dp), (int) (16 * dp), (int) (8 * dp));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.argb(220, 28, 36, 48));
+            bg.setCornerRadius(20 * dp);
+            tv.setBackground(bg);
+            tv.setElevation(8 * dp);
+            tv.setClickable(false);
+            tv.setFocusable(false);
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL
+            );
+            lp.topMargin = (int) (42 * dp);
+            root.addView(tv, lp);
+            switchBannerView = tv;
+        }
+
+        switchBannerView.setText(message);
+        switchBannerView.animate().cancel();
+        switchBannerView.setAlpha(0f);
+        switchBannerView.setVisibility(android.view.View.VISIBLE);
+        switchBannerView.animate().alpha(1f).setDuration(180L).start();
+
+        if (hideBannerTask != null) {
+            uiHandler.removeCallbacks(hideBannerTask);
+        }
+        hideBannerTask = () -> {
+            if (switchBannerView != null) {
+                switchBannerView.animate()
+                        .alpha(0f)
+                        .setDuration(220L)
+                        .withEndAction(() -> {
+                            if (switchBannerView != null) {
+                                switchBannerView.setVisibility(android.view.View.GONE);
+                            }
+                        })
+                        .start();
+            }
+        };
+        uiHandler.postDelayed(hideBannerTask, 2000L);
     }
 
     /** 电脑上打了新包就问一句：版本号比本地大就提示更新。 */

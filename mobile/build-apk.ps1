@@ -36,6 +36,12 @@ $env:ANDROID_USER_HOME = Join-Path $here '.toolchain\android-home'
 $env:GRADLE_USER_HOME = Join-Path $here '.toolchain\gradle-home'
 
 Write-Host "打包 v$name（versionCode=$code）…" -ForegroundColor Cyan
+# 同步连接页到 Android assets，避免只改了 www\index.html 却打进旧页面
+$wwwIndex = Join-Path $here 'www\index.html'
+$publicIndex = Join-Path $here 'android\app\src\main\assets\public\index.html'
+if (Test-Path $wwwIndex) {
+    Copy-Item $wwwIndex $publicIndex -Force
+}
 Push-Location (Join-Path $here 'android')
 $prevEap = $ErrorActionPreference
 try {

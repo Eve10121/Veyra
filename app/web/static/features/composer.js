@@ -18,6 +18,8 @@
       refreshTurnActions,
       touchLike,
       setActiveTurnLog,
+      getPanelEl,
+      setPanel,
     } = ctx;
 
     const MAX_ATTACH = 4;
@@ -264,6 +266,72 @@
       else send();
     });
 
+    function receiveShare(payload) {
+      if (!payload || typeof payload !== 'object') return false;
+      const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+      const rawImages = [];
+      if (typeof payload.imageDataUrl === 'string' && payload.imageDataUrl.startsWith('data:image/')) {
+        rawImages.push(payload.imageDataUrl);
+      }
+      if (Array.isArray(payload.images)) {
+        payload.images.forEach((item) => {
+          const url = typeof item === 'string' ? item : (item && (item.dataUrl || item.imageDataUrl));
+          if (typeof url === 'string' && url.startsWith('data:image/')) {
+            rawImages.push(url);
+          }
+        });
+      }
+      if (!text && !rawImages.length) return false;
+
+      // 若当前在设置/游戏等其他面板，先切回对话页让输入框与附件预览可见
+      const panelEl = typeof getPanelEl === 'function' ? getPanelEl() : null;
+      if (panelEl && panelEl.hidden === false && typeof setPanel === 'function') {
+        setPanel('chat');
+      }
+
+      if (rawImages.length) {
+        const room = MAX_ATTACH - pendingImages.length - pendingDocs.length;
+        if (room > 0) {
+          rawImages.slice(0, room).forEach((src) => pendingImages.push(src));
+          renderAttachments();
+        }
+      }
+
+      if (text) {
+        const existing = input.value.trim();
+        input.value = existing ? `${existing}\n${text}` : text;
+        autosize();
+      }
+
+      try {
+        input.focus();
+        const end = input.value.length;
+        input.setSelectionRange(end, end);
+      } catch (_) { /* 某些 WebView 聚焦前尚未就绪，忽略 */ }
+      return true;
+    }
+
+    function checkPendingShare() {
+      const bridge = window.VeyraAndroidShare;
+      if (!bridge || typeof bridge.consumePending !== 'function') return false;
+      let raw = '';
+      try {
+        raw = bridge.consumePending() || '';
+      } catch (_) {
+        return false;
+      }
+      if (!raw) return false;
+      try {
+        return receiveShare(JSON.parse(raw));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    window.veyraReceiveShare = receiveShare;
+    window.veyraCheckPendingShare = checkPendingShare;
+    setTimeout(checkPendingShare, 150);
+
     return {
       setBusy,
       cancelTurn,
@@ -272,6 +340,8 @@
       addDocFiles,
       autosize,
       send,
+      receiveShare,
+      checkPendingShare,
       getPendingLocalUser: () => pendingLocalUser,
       setPendingLocalUser: (v) => { pendingLocalUser = v; },
     };

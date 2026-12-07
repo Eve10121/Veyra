@@ -399,7 +399,49 @@ if ('serviceWorker' in navigator) {
     refreshTurnActions,
     touchLike,
     setActiveTurnLog,
+    getPanelEl: () => panelEl,
+    setPanel: (name) => setPanel(name),
   });
+
+  // —— 手机端长按桌面图标快捷入口（语音速记 / 今日简报 / 清游戏日常）——
+  function runShortcutAction(action) {
+    const key = String(action || '').trim();
+    if (!key) return false;
+    if (key === 'voice') {
+      void handleHotkey('voice_toggle');
+      return true;
+    }
+    if (key === 'briefing') {
+      setPanel('chat');
+      if (!busy) {
+        input.value = '帮我整理一份今日简报，汇总今天的待办、提醒和重要约定。';
+        autosize();
+        void send();
+      }
+      return true;
+    }
+    if (key === 'game_queue') {
+      setPanel('games');
+      return true;
+    }
+    return false;
+  }
+
+  function checkPendingAction() {
+    const bridge = window.VeyraAndroidShare;
+    if (!bridge || typeof bridge.consumePendingAction !== 'function') return false;
+    let action = '';
+    try {
+      action = bridge.consumePendingAction() || '';
+    } catch (_) {
+      return false;
+    }
+    return action ? runShortcutAction(action) : false;
+  }
+
+  window.veyraRunShortcutAction = runShortcutAction;
+  window.veyraCheckPendingAction = checkPendingAction;
+  setTimeout(checkPendingAction, 200);
 
   // —— SSE 长连接与服务端事件分发（源码拆分在 static/features/sse-client.js） ——
   const { handle, dropEvents, connect, reloadIfFrontendChanged, resync } =

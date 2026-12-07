@@ -86,7 +86,7 @@
   <p class="sub">连到电脑上那台 Veyra。手机和电脑共用同一段对话。</p>
 
   <div class="slot">
-    <label for="lan" id="lanLabel">局域网（同一个 Wi-Fi）</label>
+    <label for="lan" id="lanLabel">局域网地址（在家优先）</label>
     <input id="lan" type="url" inputmode="url" autocomplete="off" spellcheck="false"
            placeholder="http://192.168.x.x:8766/?t=…" />
     <div class="row">
@@ -96,20 +96,19 @@
   </div>
 
   <div class="slot">
-    <label for="ts" id="tsLabel">Tailscale（在外面也能用）</label>
+    <label for="ts" id="tsLabel">远程地址（Tailscale / 自建 HTTPS，出门自动切换）</label>
     <input id="ts" type="url" inputmode="url" autocomplete="off" spellcheck="false"
            placeholder="https://xxxx.ts.net/?t=… 或 http://100.x.x.x:8766/?t=…" />
     <div class="row">
-      <button id="tsGo" type="button">用 Tailscale 连接</button>
+      <button id="tsGo" type="button">用远程地址连接</button>
     </div>
   </div>
 
   <div class="err" id="err" hidden></div>
 
   <p class="hint">
-    在电脑的 Veyra 里打开「习惯 → 手机访问」，两条都在那儿：
-    <b>局域网</b> 那条在家用，<b>HTTPS（可安装）/ Tailscale</b> 那条在外面用。
-    整条粘进来（末尾的 <code>?t=…</code> 是访问令牌，别外传）。
+    在电脑的 Veyra 里打开「习惯 → 手机访问」，把地址整条粘进来（末尾 <code>?t=…</code> 是访问令牌，别外传）。
+    只填其中一条即可使用；两条都填时，在家自动优先连局域网，出门自动切远程。
   </p>
   <div class="cur" id="cur" hidden></div>
   <div class="row">
@@ -171,8 +170,23 @@
   }
 
   function kindOf(url) {
-    // .ts.net 域名或 100.x 的 Tailscale 地址，其余当局域网
-    return /\.ts\.net|:\/\/100\.\d+\.\d+\.\d+/i.test(String(url || '')) ? 'ts' : 'lan';
+    try {
+      const host = new URL(String(url || '').trim()).hostname.toLowerCase();
+      if (host === 'localhost' || host === '::1') return 'lan';
+      if (host.endsWith('.ts.net')) return 'ts';
+      const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+      if (m) {
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
+          return 'lan';
+        }
+        return 'ts';
+      }
+      return 'ts';
+    } catch (_) {
+      return /\.ts\.net|:\/\/100\.\d+\.\d+\.\d+/i.test(String(url || '')) ? 'ts' : 'lan';
+    }
   }
 
   function normalize(raw) {
@@ -196,7 +210,7 @@
       (text === 'ts' ? $tsGo : $lanGo).textContent = '连接中…';
     } else {
       $lanGo.textContent = '用局域网连接';
-      $tsGo.textContent = '用 Tailscale 连接';
+      $tsGo.textContent = '用远程地址连接';
     }
   }
 
@@ -207,6 +221,7 @@
 
   async function connect(slot) {
     const input = slot === 'ts' ? $ts : $lan;
+    const otherInput = slot === 'ts' ? $lan : $ts;
     const r = normalize(input.value);
     $err.hidden = true;
     if (r.error) {
@@ -215,7 +230,18 @@
       return;
     }
     await prefs.set(slot === 'ts' ? KEY_TS : KEY_LAN, r.url);
+    // 如果另一栏也顺手填了有效地址，一并保存，避免用户填完两条只存进去一条
+    const otherRaw = String(otherInput.value || '').trim();
+    if (otherRaw) {
+      const otherRes = normalize(otherRaw);
+      if (!otherRes.error) {
+        await prefs.set(slot === 'ts' ? KEY_LAN : KEY_TS, otherRes.url);
+      }
+    }
     await prefs.set(KEY_LAST, r.url);
+    if (window.VeyraAndroidNet && window.VeyraAndroidNet.notifySaved) {
+      try { window.VeyraAndroidNet.notifySaved(); } catch (_) {}
+    }
     busy(true, slot);
     // 用 href 而不是 replace：连不上时按返回键还能回到这一页换另一条
     location.href = r.url;

@@ -201,7 +201,15 @@
 
     if (micBtn) {
       micBtn.addEventListener('pointerdown', (event) => {
-        if (getVoicePrefs().voice_mode !== 'toggle') micDown(event);
+        if (getVoicePrefs().voice_mode !== 'toggle') {
+          // 快捷入口或托盘触发的录音走 hotkey 来源：按住说话模式下轻点麦克风即可停止并识别
+          if (micBusy && micSource === 'hotkey') {
+            event.preventDefault();
+            void stopMic('hotkey');
+            return;
+          }
+          micDown(event);
+        }
       });
       micBtn.addEventListener('pointerup', () => {
         if (getVoicePrefs().voice_mode !== 'toggle') micUp();
@@ -215,13 +223,24 @@
       micBtn.addEventListener('click', (event) => {
         if (getVoicePrefs().voice_mode !== 'toggle') return;
         event.preventDefault();
-        if (micBusy && micSource === 'button') void stopMic('button');
-        else void startMic(event, 'button');
+        if (micBusy && (micSource === 'button' || micSource === 'hotkey')) {
+          void stopMic(micSource);
+        } else {
+          void startMic(event, 'button');
+        }
       });
       micBtn.addEventListener('contextmenu', (event) => event.preventDefault());
     }
     if (hotkeyCancel) {
-      hotkeyCancel.addEventListener('click', () => { void cancelMic('hotkey'); });
+      hotkeyCancel.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void cancelMic('hotkey');
+      });
+    }
+    if (hotkeyStatus) {
+      hotkeyStatus.addEventListener('click', () => {
+        if (micBusy && micSource === 'hotkey') void stopMic('hotkey');
+      });
     }
 
     return { handleHotkey, startMic, stopMic, cancelMic, flashHint };
