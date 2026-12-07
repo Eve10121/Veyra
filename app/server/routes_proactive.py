@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlparse
 
+from services import push_relay
+
 from .http import json_reply, read_json
 
 
@@ -16,6 +18,9 @@ def register(router) -> None:
     router.get("/api/proactive")(get_proactive)
     router.post("/api/proactive")(set_proactive)
     router.get("/api/host/notice")(host_notice)
+    router.get("/api/push-relay")(get_push_relay)
+    router.post("/api/push-relay")(set_push_relay)
+    router.post("/api/push-relay/test")(test_push_relay)
 
 
 def _bridge(handler):
@@ -50,3 +55,20 @@ def host_notice(handler) -> None:
     except (TypeError, ValueError):
         since = 0
     json_reply(handler, bridge.tray_notice(since))
+
+
+def get_push_relay(handler) -> None:
+    json_reply(handler, push_relay.describe())
+
+
+def set_push_relay(handler) -> None:
+    ok, error, view = push_relay.configure(read_json(handler))
+    if not ok:
+        json_reply(handler, {"ok": False, "error": error, "config": view}, 400)
+        return
+    json_reply(handler, {"ok": True, "config": view})
+
+
+def test_push_relay(handler) -> None:
+    result = push_relay.send_test()
+    json_reply(handler, result, 200 if result.get("ok") else 400)

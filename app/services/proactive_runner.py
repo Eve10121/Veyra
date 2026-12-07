@@ -12,6 +12,7 @@ from typing import Callable
 from agent_core.engine.context import Stimulus
 from services import memory_recall
 from services import proactive_web
+from services import push_relay
 from services import session_mode
 from services import session_repair
 from services import usage as usage_service
@@ -384,6 +385,7 @@ class ProactiveRunner:
         with self._tray_lock:
             self._tray_seq += 1
             self._tray_notice = {"id": self._tray_seq, "text": line[:120], "source": source}
+        push_relay.notify_async(line, source=source)
 
     def tray_notice(self, since: int = 0) -> dict:
         """宿主每 3 秒问一次：id 比它手里的大，就是一条新通知。"""

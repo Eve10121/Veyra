@@ -43,6 +43,32 @@
           '<span class="status" id="remoteStatus"></span>' +
         '</div>' +
         '<p class="muted" id="remoteHint" style="margin-top:12px">外网建议装 Tailscale：电脑和手机登录同一账号。</p>' +
+        '<div class="hb-section" style="margin-top:16px">' +
+          '<details class="mm-fold" id="pushRelayFold">' +
+            '<summary><span>手机离线推送转发（可选）</span><span class="mm-fold-tip">穿透安卓杀后台 / 支持 iOS Bark</span></summary>' +
+            '<div class="mm-fold-body" style="margin-top:10px">' +
+              '<label class="check-inline" style="margin-bottom:8px;display:flex;align-items:center;gap:8px">' +
+                '<input type="checkbox" id="pushRelayOn" /> 开启外部推送转发（主动发言 / 定时简报 / 游戏日常战报）' +
+              '</label>' +
+              '<div class="form-grid">' +
+                '<label>推送通道<select id="pushRelayProvider">' +
+                  '<option value="ntfy">ntfy（自建或公开主题）</option>' +
+                  '<option value="bark">Bark（iOS 原生推送）</option>' +
+                  '<option value="webhook">通用 Webhook（JSON POST）</option>' +
+                '</select></label>' +
+                '<label>标题前缀<input id="pushRelayPrefix" type="text" maxlength="32" value="Veyra" placeholder="Veyra" /></label>' +
+                '<label class="span-2">推送地址<input id="pushRelayUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://ntfy.sh/你的私密主题名" /></label>' +
+                '<label class="span-2">Bearer 令牌（可选）<input id="pushRelayToken" type="password" autocomplete="off" placeholder="不需要鉴权可留空；已保存时留空保持不变" /></label>' +
+              '</div>' +
+              '<div class="form-actions" style="margin-top:10px">' +
+                '<button type="button" id="pushRelaySave">保存推送配置</button>' +
+                '<button type="button" id="pushRelayTest">发送测试推送</button>' +
+                '<span class="status" id="pushRelayStatus"></span>' +
+              '</div>' +
+              '<p class="mm-note">完全可选。发 SSE 的同时异步顺手推一条摘要出去，不阻塞对话。</p>' +
+            '</div>' +
+          '</details>' +
+        '</div>' +
         '</div>' +
         pane('look') +
         '<div class="hb-section">' +
@@ -526,6 +552,99 @@
         remoteStatus.textContent = '已复制';
       };
       refreshRemote();
+
+      // —— 手机离线推送转发（ntfy / Bark / Webhook）——
+      const pushOn = document.getElementById('pushRelayOn');
+      const pushProvider = document.getElementById('pushRelayProvider');
+      const pushPrefix = document.getElementById('pushRelayPrefix');
+      const pushUrl = document.getElementById('pushRelayUrl');
+      const pushToken = document.getElementById('pushRelayToken');
+      const pushSave = document.getElementById('pushRelaySave');
+      const pushTest = document.getElementById('pushRelayTest');
+      const pushStatus = document.getElementById('pushRelayStatus');
+      const pushPlaceholders = {
+        ntfy: 'https://ntfy.sh/你的私密主题名',
+        bark: 'https://api.day.app/你的设备Key',
+        webhook: 'https://example.com/webhook',
+      };
+      const syncPushPlaceholder = () => {
+        if (!pushProvider || !pushUrl) return;
+        pushUrl.placeholder = pushPlaceholders[pushProvider.value] || pushPlaceholders.ntfy;
+      };
+      if (pushProvider) pushProvider.onchange = syncPushPlaceholder;
+
+      async function loadPushRelay() {
+        if (!pushOn) return;
+        try {
+          const resp = await fetch('/api/push-relay');
+          if (!resp.ok) return;
+          const d = await resp.json();
+          pushOn.checked = Boolean(d.enabled);
+          if (pushProvider && d.provider) pushProvider.value = d.provider;
+          if (pushPrefix) pushPrefix.value = d.title_prefix || 'Veyra';
+          if (pushUrl) pushUrl.value = d.url || '';
+          if (pushToken) {
+            pushToken.value = '';
+            pushToken.placeholder = d.has_token
+              ? '已保存令牌（留空保持不变，填新值可覆盖）'
+              : '不需要鉴权可留空';
+          }
+          syncPushPlaceholder();
+        } catch (_) { /* 读取失败不阻塞其他设置 */ }
+      }
+      if (pushSave) {
+        pushSave.onclick = async () => {
+          pushStatus.className = 'status';
+          pushStatus.textContent = '保存中…';
+          try {
+            const resp = await fetch('/api/push-relay', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                enabled: Boolean(pushOn && pushOn.checked),
+                provider: pushProvider ? pushProvider.value : 'ntfy',
+                url: pushUrl ? pushUrl.value.trim() : '',
+                title_prefix: pushPrefix ? pushPrefix.value.trim() : 'Veyra',
+                token: pushToken ? pushToken.value.trim() : '',
+              }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              pushStatus.className = 'status bad';
+              pushStatus.textContent = data.error || '保存失败';
+              return;
+            }
+            pushStatus.className = 'status good';
+            pushStatus.textContent = '已保存';
+            if (pushToken) pushToken.value = '';
+            loadPushRelay();
+          } catch (err) {
+            pushStatus.className = 'status bad';
+            pushStatus.textContent = '保存失败：' + String(err.message || err);
+          }
+        };
+      }
+      if (pushTest) {
+        pushTest.onclick = async () => {
+          pushStatus.className = 'status';
+          pushStatus.textContent = '发送测试中…';
+          try {
+            const resp = await fetch('/api/push-relay/test', { method: 'POST' });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !data.ok) {
+              pushStatus.className = 'status bad';
+              pushStatus.textContent = data.error || '测试发送失败';
+              return;
+            }
+            pushStatus.className = 'status good';
+            pushStatus.textContent = '测试推送已发出（HTTP ' + (data.status || 200) + '）';
+          } catch (err) {
+            pushStatus.className = 'status bad';
+            pushStatus.textContent = '测试失败：' + String(err.message || err);
+          }
+        };
+      }
+      loadPushRelay();
 
       try {
         const d = await (await fetch('/api/ui')).json();

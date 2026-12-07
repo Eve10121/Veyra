@@ -775,6 +775,9 @@ class Bridge:
         self.emit(reply_payload)
         # 桌宠不是网页，收不到 SSE；把要显示的话存下来等它轮询
         self.publish_pet_bubble(reply.text or "")
+        elapsed_sec = float(getattr(reply, "elapsed", 0.0) or 0.0)
+        if (source or elapsed_sec >= 30.0) and (reply.text or "").strip():
+            self.set_tray_notice(reply.text or "", source=source or "任务完成")
         self.agent.memory.schedule_summary(conversation)
         if not source and conversation.key != DESKTOP_KEY:
             quick_fn = getattr(self.agent.memory, "schedule_quick_facts", None)
