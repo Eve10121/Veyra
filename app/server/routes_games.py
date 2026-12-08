@@ -260,6 +260,11 @@ def game_item_action(handler) -> None:
         json_reply(handler, {"ok": ok, "message": message}, 200 if ok else 400)
         return
 
+    if method == "POST" and action == "setup":
+        ok, message = game_queue.launch_setup(game_id)
+        json_reply(handler, {"ok": ok, "message": message}, 200 if ok else 400)
+        return
+
     if method == "POST" and action == "update":
         payload = read_json(handler)
         source_pref = str(payload.get("source") or "auto").strip().lower()

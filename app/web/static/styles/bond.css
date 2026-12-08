@@ -23,8 +23,9 @@
   cursor: grab;
   touch-action: none;      /* 拖动时别让页面跟着滚（2026-11-30） */
   user-select: none;
+  transform-origin: center center;
   transition:
-    transform 160ms var(--ease-spring),
+    transform 240ms var(--ease-spring),
     box-shadow 160ms var(--ease-smooth),
     background 160ms var(--ease-smooth),
     color 160ms var(--ease-smooth);
@@ -60,7 +61,7 @@
   transition:
     left 220ms var(--ease-spring),
     top 220ms var(--ease-spring),
-    transform 160ms var(--ease-spring),
+    transform 240ms var(--ease-spring),
     box-shadow 160ms var(--ease-smooth),
     background 160ms var(--ease-smooth),
     color 160ms var(--ease-smooth);
@@ -68,6 +69,13 @@
 /* 环形展开/收起期间让球盖在花瓣之上，花瓣视觉上从球背后长出并缩回球后 */
 .bond-ball.is-ring-host {
   z-index: 121;
+  transform: scale(var(--ring-ball-scale, 1.25));
+}
+.bond-ball.is-ring-host:hover {
+  transform: scale(calc(var(--ring-ball-scale, 1.25) * 1.05));
+}
+.bond-ball.is-ring-host:active {
+  transform: scale(calc(var(--ring-ball-scale, 1.25) * 0.95));
 }
 /* 拖动（2026-11-30）：缩在边上时露个小箭头；按下时手型变成抓取 */
 .bond-ball:active {
@@ -382,13 +390,15 @@
 }
 .bond-pop.is-ring .bond-petal {
   position: absolute;
-  width: 176px;
+  width: var(--petal-w, 220px);
   /* 四片必须一模一样宽：子内容（计数徽章、长条目）无论怎么变都撑不开它 */
-  min-width: 176px;
-  max-width: 176px;
+  min-width: var(--petal-w, 220px);
+  max-width: var(--petal-w, 220px);
+  min-height: var(--petal-h, 65px);
+  border-radius: var(--petal-radius, 18px);
   /* 环里不做绽开缩放：动画的 fill-mode 会锁住 transform，把定位和尺寸都带偏 */
   animation: none;
-  margin: -22px 0 0 -88px;
+  margin: calc(var(--petal-h, 65px) * -0.5) 0 0 calc(var(--petal-w, 220px) * -0.5);
   pointer-events: auto;
   transition:
     background 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
@@ -432,19 +442,20 @@
   animation-delay: calc(var(--fold, 0) * 45ms);
 }
 .bond-pop.is-ring .bond-petal-head {
-  padding: 14px 16px 13px;
-  gap: 10px;
+  flex: 1;
+  padding: var(--petal-pad-y, 15px) var(--petal-pad-x, 19px);
+  gap: clamp(8px, calc(var(--petal-font, 18px) * 0.55), 14px);
 }
 .bond-pop.is-ring .bond-petal-icon {
-  font-size: 17px;
+  font-size: var(--petal-icon, 20px);
 }
 .bond-pop.is-ring .bond-petal-name {
-  font-size: 16px;
+  font-size: var(--petal-font, 18px);
 }
 .bond-pop.is-ring .bond-petal-count {
-  font-size: 12px;
-  min-width: 22px;
-  padding: 2px 8px;
+  font-size: var(--petal-count, 13px);
+  min-width: calc(var(--petal-count, 13px) * 1.75);
+  padding: clamp(2px, calc(var(--petal-count, 13px) * 0.16), 4px) clamp(7px, calc(var(--petal-count, 13px) * 0.6), 12px);
 }
 .bond-pop.is-ring .bond-petal-body {
   display: none;

@@ -894,27 +894,6 @@
     width: 40px;
     height: 40px;
   }
-  .bond-pop.is-ring .bond-petal {
-    width: 128px;
-    min-width: 128px;
-    max-width: 128px;
-    margin: -21px 0 0 -64px;
-  }
-  .bond-pop.is-ring .bond-petal-head {
-    padding: 11px 12px 10px;
-    gap: 6px;
-  }
-  .bond-pop.is-ring .bond-petal-icon {
-    font-size: 15px;
-  }
-  .bond-pop.is-ring .bond-petal-name {
-    font-size: 14px;
-  }
-  .bond-pop.is-ring .bond-petal-count {
-    font-size: 11px;
-    min-width: 20px;
-    padding: 2px 6px;
-  }
   .panel .hb-tabs {
     display: flex;
     width: 100%;

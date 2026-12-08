@@ -9,6 +9,7 @@ r"""多游戏一键安装与自动更新服务。
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import fnmatch
 import logging
 import os
@@ -20,8 +21,8 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlencode
+from typing import Any, Callable
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from agent_core import proxy as net_proxy
@@ -34,13 +35,20 @@ logger = logging.getLogger("game_installer")
 UA = "Veyra-GameInstaller/1.0"
 GITHUB_LATEST_API = "https://api.github.com/repos/{repo}/releases/latest"
 MIRRORCHYAN_LATEST_API = "https://mirrorchyan.com/api/resources/{resource_id}/latest"
+GITHUB_MIRRORS: tuple[str, ...] = (
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+)
+CHUNK_WORKERS = 6
+MULTIPART_MIN_SIZE = 4 * 1024 * 1024
+READ_CHUNK_SIZE = 256 * 1024
 
 PRESERVE_DIRS = frozenset({"config", "configs", "user", "users", "data", "profiles", "cache"})
 PRESERVE_FILES = frozenset({"config.yaml", "config.yml", "config.json", "settings.json", "gui.json"})
 
 _state_lock = threading.RLock()
 _cancel_event = threading.Event()
-_active_response: Any = None
+_active_responses: set[Any] = set()
 _state: dict[str, Any] = {
     "state": "idle",  # idle | checking | downloading | extracting | done | cancelled | failed
     "game_id": "",
@@ -50,12 +58,44 @@ _state: dict[str, Any] = {
     "asset_name": "",
     "downloaded": 0,
     "total": 0,
+    "speed_bps": 0,
     "percent": 0,
     "message": "",
     "error": "",
     "target": "",
 }
 _update_cache: dict[str, dict[str, Any]] = {}
+
+
+def _fmt_size(num: float) -> str:
+    val = max(0.0, float(num or 0))
+    for unit in ("B", "KB", "MB", "GB"):
+        if val < 1024.0 or unit == "GB":
+            return f"{val:.0f} {unit}" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return f"{val:.1f} GB"
+
+
+def _fmt_speed(bps: float) -> str:
+    val = max(0.0, float(bps or 0))
+    if val >= 1024 * 1024:
+        return f"{val / (1024 * 1024):.1f} MB/s"
+    if val >= 1024:
+        return f"{val / 1024:.0f} KB/s"
+    return f"{val:.0f} B/s"
+
+
+def _build_download_candidates(url: str, *, has_proxy: bool) -> list[tuple[str, str]]:
+    """构造下载候选地址：GitHub 资源在无代理时优先尝试加速镜像，有代理时优先直走代理并在失败后回退镜像。"""
+    if not url.startswith("https://github.com/"):
+        return [("直连", url)]
+    mirrors = [
+        (f"镜像 {urlsplit(prefix).hostname or 'mirror'}", prefix + url)
+        for prefix in GITHUB_MIRRORS
+    ]
+    if has_proxy:
+        return [("GitHub", url), *mirrors]
+    return [*mirrors, ("GitHub 直连", url)]
 
 
 def status() -> dict[str, Any]:
@@ -283,19 +323,35 @@ def find_7z_executable() -> Path | None:
     return None
 
 
-def safe_extract_zip(archive: Path, dest: Path) -> None:
-    """安全解压 .zip，拦截任何 Zip-Slip 路径穿越条目。"""
+def safe_extract_zip(
+    archive: Path,
+    dest: Path,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> None:
+    """安全解压 .zip，拦截任何 Zip-Slip 路径穿越条目，并支持按文件回调进度。"""
     dest_root = dest.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive, "r") as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        for info in infos:
             member_path = Path(info.filename)
             if member_path.is_absolute() or ".." in member_path.parts:
                 raise RuntimeError(f"压缩包包含非法路径（Zip-Slip 拦截）：{info.filename}")
             target = (dest_root / member_path).resolve()
             if target != dest_root and dest_root not in target.parents:
                 raise RuntimeError(f"压缩包路径越界（Zip-Slip 拦截）：{info.filename}")
-        zf.extractall(dest_root)
+        total = len(infos)
+        last_report = 0.0
+        for idx, info in enumerate(infos, start=1):
+            if _cancel_event.is_set():
+                raise InterruptedError("已取消解压")
+            zf.extract(info, dest_root)
+            if on_progress is not None:
+                now = time.monotonic()
+                if idx == total or (idx % 40 == 0 and now - last_report >= 0.2):
+                    last_report = now
+                    on_progress(idx, total)
 
 
 def safe_extract_7z(archive: Path, dest: Path) -> None:
@@ -343,19 +399,51 @@ def _is_preserved(rel_path: Path) -> bool:
     return False
 
 
+def _move_or_copy(src: Path, dest: Path) -> None:
+    try:
+        os.replace(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
 def apply_extracted_directory(src_root: Path, target_dir: Path) -> None:
-    """把解压产物写入托管目录；若目标已存在，保留其中的用户配置文件与配置目录。"""
+    """把解压产物写入托管目录；优先同盘原子移动，目标已存在时保留用户配置文件与目录。"""
+    if not target_dir.exists():
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(src_root, target_dir)
+            return
+        except OSError:
+            pass
+
     target_dir.mkdir(parents=True, exist_ok=True)
-    for item in src_root.rglob("*"):
-        rel = item.relative_to(src_root)
-        dest = target_dir / rel
-        if item.is_dir():
-            dest.mkdir(parents=True, exist_ok=True)
-            continue
-        if dest.exists() and _is_preserved(rel):
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(item, dest)
+    for dirpath, dirnames, filenames in os.walk(src_root, topdown=True):
+        cur_src = Path(dirpath)
+        rel_dir = cur_src.relative_to(src_root)
+        keep_dirs: list[str] = []
+        for dname in dirnames:
+            sub_src = cur_src / dname
+            sub_rel = rel_dir / dname if rel_dir != Path(".") else Path(dname)
+            sub_dest = target_dir / sub_rel
+            if not sub_dest.exists() and not _is_preserved(sub_rel):
+                sub_dest.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.replace(sub_src, sub_dest)
+                    continue
+                except OSError:
+                    pass
+            sub_dest.mkdir(parents=True, exist_ok=True)
+            keep_dirs.append(dname)
+        dirnames[:] = keep_dirs
+
+        for fname in filenames:
+            file_src = cur_src / fname
+            file_rel = rel_dir / fname if rel_dir != Path(".") else Path(fname)
+            file_dest = target_dir / file_rel
+            if file_dest.exists() and _is_preserved(file_rel):
+                continue
+            file_dest.parent.mkdir(parents=True, exist_ok=True)
+            _move_or_copy(file_src, file_dest)
 
 
 def extract_archive_to_target(
@@ -363,13 +451,19 @@ def extract_archive_to_target(
     target_dir: Path,
     *,
     strip_top_dir: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> None:
-    """根据扩展名安全解压并应用到托管目标目录。"""
-    with tempfile.TemporaryDirectory(prefix="veyra-game-ext-") as td:
-        stage = Path(td)
+    """根据扩展名在目标盘同级临时目录安全解压并快速应用到托管目标目录。"""
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=f".veyra-ext-{target_dir.name}-",
+        dir=str(target_dir.parent),
+    ) as td:
+        stage = Path(td) / "payload"
+        stage.mkdir(parents=True, exist_ok=True)
         lower = archive.name.lower()
         if lower.endswith(".zip"):
-            safe_extract_zip(archive, stage)
+            safe_extract_zip(archive, stage, on_progress=on_progress)
         elif lower.endswith(".7z"):
             safe_extract_7z(archive, stage)
         else:
@@ -378,48 +472,245 @@ def extract_archive_to_target(
         apply_extracted_directory(content_root, target_dir)
 
 
+def _register_response(resp: Any) -> None:
+    with _state_lock:
+        _active_responses.add(resp)
+
+
+def _unregister_response(resp: Any) -> None:
+    with _state_lock:
+        _active_responses.discard(resp)
+
+
+def _probe_range(
+    url: str,
+    *,
+    kwargs: dict[str, Any],
+    headers: dict[str, str],
+) -> tuple[bool, int, str]:
+    """探测目标地址是否支持 Range 分片下载，返回 (是否支持分片, 总字节数, 最终跳转地址)。"""
+    probe_headers = {**headers, "Range": "bytes=0-0"}
+    with httpx.Client(timeout=httpx.Timeout(15.0, read=20.0), follow_redirects=True, **kwargs) as client:
+        with client.stream("GET", url, headers=probe_headers) as resp:
+            _register_response(resp)
+            try:
+                resp.raise_for_status()
+                final_url = str(resp.url)
+                if resp.status_code == 206:
+                    cr = str(resp.headers.get("Content-Range") or "")
+                    m = re.search(r"/(\d+)$", cr)
+                    if m:
+                        return True, int(m.group(1)), final_url
+                total = int(resp.headers.get("Content-Length") or 0)
+                return False, total, final_url
+            finally:
+                _unregister_response(resp)
+
+
+def _make_progress_updater(dest_name: str, total: int, label: str) -> Callable[[int, bool], None]:
+    lock = threading.Lock()
+    state = {
+        "done": 0,
+        "last_t": time.monotonic(),
+        "last_bytes": 0,
+        "speed": 0.0,
+    }
+    tag = f" · {label}" if label and label not in ("GitHub", "直连") else ""
+
+    def _update(delta: int, force: bool = False) -> None:
+        with lock:
+            state["done"] += delta
+            now = time.monotonic()
+            dt = now - state["last_t"]
+            if not force and dt < 0.25:
+                return
+            if dt > 0:
+                inst = (state["done"] - state["last_bytes"]) / dt
+                state["speed"] = inst if state["speed"] <= 0 else state["speed"] * 0.65 + inst * 0.35
+                state["last_t"] = now
+                state["last_bytes"] = state["done"]
+            done = state["done"]
+            speed = state["speed"]
+        pct = min(100, int(done * 100 / total)) if total > 0 else 0
+        size_part = f"{_fmt_size(done)}/{_fmt_size(total)}" if total > 0 else _fmt_size(done)
+        speed_part = f" · {_fmt_speed(speed)}" if speed > 0 else ""
+        _set_state(
+            downloaded=done,
+            total=total,
+            speed_bps=int(speed),
+            percent=pct,
+            message=f"正在下载 {dest_name}（{pct}% · {size_part}{speed_part}{tag}）",
+        )
+
+    return _update
+
+
+def _download_multipart(
+    url: str,
+    dest: Path,
+    total: int,
+    *,
+    kwargs: dict[str, Any],
+    headers: dict[str, str],
+    label: str,
+    workers: int = CHUNK_WORKERS,
+) -> None:
+    """多线程 HTTP Range 分片并发下载，支持分片断点重试与即时取消。"""
+    n_workers = max(2, min(workers, total // (2 * 1024 * 1024)))
+    part_size = (total + n_workers - 1) // n_workers
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    while pos < total:
+        end = min(total - 1, pos + part_size - 1)
+        ranges.append((pos, end))
+        pos = end + 1
+
+    with open(dest, "wb") as f:
+        f.truncate(total)
+
+    _set_state(state="downloading", downloaded=0, total=total, speed_bps=0, percent=0)
+    report = _make_progress_updater(dest.name, total, label)
+
+    def _fetch_part(start: int, end: int) -> None:
+        cur = start
+        last_err: Exception | None = None
+        for attempt in range(3):
+            if _cancel_event.is_set():
+                raise InterruptedError("已取消下载")
+            try:
+                part_headers = {**headers, "Range": f"bytes={cur}-{end}"}
+                with httpx.Client(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True, **kwargs) as client:
+                    with client.stream("GET", url, headers=part_headers) as resp:
+                        _register_response(resp)
+                        try:
+                            resp.raise_for_status()
+                            if resp.status_code != 206:
+                                raise RuntimeError(f"分片请求返回非 206 状态码（{resp.status_code}）")
+                            with open(dest, "r+b") as out:
+                                out.seek(cur)
+                                for chunk in resp.iter_bytes(READ_CHUNK_SIZE):
+                                    if _cancel_event.is_set():
+                                        raise InterruptedError("已取消下载")
+                                    if not chunk:
+                                        continue
+                                    remaining = end - cur + 1
+                                    if len(chunk) > remaining:
+                                        chunk = chunk[:remaining]
+                                    out.write(chunk)
+                                    cur += len(chunk)
+                                    report(len(chunk), False)
+                                    if cur > end:
+                                        break
+                        finally:
+                            _unregister_response(resp)
+                if cur > end:
+                    return
+                raise RuntimeError(f"分片提前结束（{cur - start}/{end - start + 1}）")
+            except InterruptedError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                if attempt < 2 and not _cancel_event.is_set():
+                    time.sleep(0.8 * (attempt + 1))
+        raise RuntimeError(f"分片下载失败：{last_err}")
+
+    with ThreadPoolExecutor(max_workers=len(ranges), thread_name_prefix="game-dl") as pool:
+        futures = [pool.submit(_fetch_part, s, e) for s, e in ranges]
+        first_err: Exception | None = None
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
+
+    report(0, True)
+
+
+def _download_single_stream(
+    url: str,
+    dest: Path,
+    expected_size: int,
+    *,
+    kwargs: dict[str, Any],
+    headers: dict[str, str],
+    label: str,
+) -> None:
+    with httpx.Client(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True, **kwargs) as client:
+        with client.stream("GET", url, headers=headers) as resp:
+            _register_response(resp)
+            try:
+                resp.raise_for_status()
+                total = int(resp.headers.get("Content-Length") or expected_size or 0)
+                _set_state(state="downloading", downloaded=0, total=total, speed_bps=0, percent=0)
+                report = _make_progress_updater(dest.name, total, label)
+                with open(dest, "wb") as out:
+                    for chunk in resp.iter_bytes(READ_CHUNK_SIZE):
+                        if _cancel_event.is_set():
+                            raise InterruptedError("已取消下载")
+                        if not chunk:
+                            continue
+                        out.write(chunk)
+                        report(len(chunk), False)
+                report(0, True)
+            finally:
+                _unregister_response(resp)
+
+
 def _download_file(url: str, dest: Path, expected_size: int, *, data_dir: Path | None = None) -> None:
-    global _active_response
     kwargs = _proxy_kwargs(url, data_dir=data_dir)
     headers = {"User-Agent": UA}
+    candidates = _build_download_candidates(url, has_proxy=bool(kwargs.get("proxy")))
     last_err: Exception | None = None
-    for attempt in range(2):
+
+    for label, candidate_url in candidates:
         if _cancel_event.is_set():
             raise InterruptedError("已取消下载")
-        done = 0
-        try:
-            with httpx.Client(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True, **kwargs) as client:
-                with client.stream("GET", url, headers=headers) as resp:
-                    resp.raise_for_status()
-                    with _state_lock:
-                        _active_response = resp
-                    total = int(resp.headers.get("Content-Length") or expected_size or 0)
-                    _set_state(state="downloading", downloaded=0, total=total, percent=0)
-                    with open(dest, "wb") as out:
-                        for chunk in resp.iter_bytes(256 * 1024):
-                            if _cancel_event.is_set():
-                                raise InterruptedError("已取消下载")
-                            if not chunk:
-                                continue
-                            out.write(chunk)
-                            done += len(chunk)
-                            pct = int(done * 100 / total) if total > 0 else 0
-                            _set_state(
-                                downloaded=done,
-                                total=total,
-                                percent=min(100, pct),
-                                message=f"正在下载 {dest.name}（{pct}%）",
-                            )
-            return
-        except InterruptedError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            last_err = exc
-            if attempt == 0 and not _cancel_event.is_set():
-                time.sleep(1.0)
-        finally:
-            with _state_lock:
-                _active_response = None
+        cand_kwargs = _proxy_kwargs(candidate_url, data_dir=data_dir)
+        for attempt in range(2):
+            if _cancel_event.is_set():
+                raise InterruptedError("已取消下载")
+            try:
+                supports_range, probed_total, final_url = _probe_range(
+                    candidate_url,
+                    kwargs=cand_kwargs,
+                    headers=headers,
+                )
+                total = probed_total or expected_size
+                if supports_range and total >= MULTIPART_MIN_SIZE:
+                    final_kwargs = _proxy_kwargs(final_url, data_dir=data_dir)
+                    try:
+                        _download_multipart(
+                            final_url,
+                            dest,
+                            total,
+                            kwargs=final_kwargs,
+                            headers=headers,
+                            label=label,
+                        )
+                        return
+                    except InterruptedError:
+                        raise
+                    except Exception as mp_exc:  # noqa: BLE001
+                        logger.info("多线程分片下载失败，回退单连接（%s）：%s", label, mp_exc)
+                _download_single_stream(
+                    candidate_url,
+                    dest,
+                    total,
+                    kwargs=cand_kwargs,
+                    headers=headers,
+                    label=label,
+                )
+                return
+            except InterruptedError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                logger.info("下载候选 %s 第 %d 次失败：%s", label, attempt + 1, exc)
+                if attempt == 0 and not _cancel_event.is_set():
+                    time.sleep(0.8)
     raise RuntimeError(f"下载失败：{last_err}")
 
 
@@ -428,8 +719,8 @@ def cancel() -> tuple[bool, str]:
         if _state["state"] not in ("checking", "downloading", "extracting"):
             return False, "当前没有进行中的安装或更新任务。"
         _cancel_event.set()
-        resp = _active_response
-    if resp is not None:
+        resps = list(_active_responses)
+    for resp in resps:
         try:
             resp.close()
         except Exception:  # noqa: BLE001
@@ -470,6 +761,7 @@ def start_install(
                 "asset_name": "",
                 "downloaded": 0,
                 "total": 0,
+                "speed_bps": 0,
                 "percent": 0,
                 "message": f"正在查询 {manifest['name']} 最新版本…",
                 "error": "",
@@ -503,11 +795,20 @@ def start_install(
             _download_file(info["url"], archive_path, int(info.get("size") or 0), data_dir=data_dir)
             if _cancel_event.is_set():
                 raise InterruptedError("已取消下载")
-            _set_state(state="extracting", percent=100, message=f"正在安全解压 {info['name']}…")
+            _set_state(state="extracting", speed_bps=0, percent=0, message=f"正在安全解压 {info['name']}…")
+
+            def _on_extract(done_files: int, total_files: int) -> None:
+                pct = min(100, int(done_files * 100 / total_files)) if total_files > 0 else 100
+                _set_state(
+                    percent=pct,
+                    message=f"正在解压 {info['name']}（{pct}% · {done_files}/{total_files} 个文件）",
+                )
+
             extract_archive_to_target(
                 archive_path,
                 target_dir,
                 strip_top_dir=bool(info.get("strip_top_dir", False)),
+                on_progress=_on_extract,
             )
             game_queue.add_game(
                 gid,
@@ -527,17 +828,29 @@ def start_install(
                     "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "error": "",
                 }
+            ver_label = info["version"] or "最新版"
+            if game_queue.needs_setup(manifest, target_dir):
+                done_msg = (
+                    f"{manifest['name']} 下载解压完成（{ver_label}）。"
+                    "下一步：请点卡片上的「初始化环境」完成首次部署，再点「启动 GUI」配置游戏路径。"
+                )
+            else:
+                done_msg = (
+                    f"{manifest['name']} 安装/更新完成（{ver_label}）。"
+                    "首次使用请先点卡片上的「启动 GUI」配置游戏路径与日常项。"
+                )
             _set_state(
                 state="done",
+                speed_bps=0,
                 percent=100,
                 target=str(target_dir),
-                message=f"{manifest['name']} 安装/更新完成（{info['version'] or '最新版'}）。",
+                message=done_msg,
             )
         except InterruptedError:
-            _set_state(state="cancelled", message="已取消下载。", error="")
+            _set_state(state="cancelled", speed_bps=0, message="已取消下载。", error="")
         except Exception as exc:  # noqa: BLE001
             logger.warning("游戏安装/更新失败（%s）：%s", gid, exc)
-            _set_state(state="failed", error=str(exc), message=f"安装失败：{exc}")
+            _set_state(state="failed", speed_bps=0, error=str(exc), message=f"安装失败：{exc}")
         finally:
             if archive_path is not None:
                 try:

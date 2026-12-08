@@ -30,7 +30,7 @@ jobs:
       - name: Install runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install httpx python-docx
+          pip install "httpx[socks]" python-docx
 
       - name: Fetch WebView2 SDK assemblies for C# compile check
         if: runner.os == 'Windows'

@@ -855,3 +855,175 @@ def test_pick_meaningful_line_extracts_error_and_skips_separators():
         ok=True,
     )
     assert ok_line == "All daily tasks done"
+
+
+def test_installer_download_candidates_mirror_order():
+    from services import game_installer
+
+    gh_url = "https://github.com/org/repo/releases/download/v1.0/pkg.zip"
+    with_proxy = game_installer._build_download_candidates(gh_url, has_proxy=True)
+    assert with_proxy[0][1] == gh_url
+    assert len(with_proxy) == 1 + len(game_installer.GITHUB_MIRRORS)
+
+    no_proxy = game_installer._build_download_candidates(gh_url, has_proxy=False)
+    assert no_proxy[-1][1] == gh_url
+    assert no_proxy[0][1].endswith(gh_url) and no_proxy[0][1] != gh_url
+
+    mc_url = "https://cdn.mirrorchyan.com/pkg.zip"
+    assert game_installer._build_download_candidates(mc_url, has_proxy=False) == [("直连", mc_url)]
+
+
+def test_installer_multipart_range_download_and_extract_progress():
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import zipfile
+    from services import game_installer
+
+    payload = (b"VeyraChunkTest-0123456789ABCDEF" * 160_000)  # ~5 MB
+    expected_sha = hashlib.sha256(payload).hexdigest()
+
+    class RangeHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                start_s, end_s = rng[6:].split("-", 1)
+                start = int(start_s)
+                end = int(end_s) if end_s else len(payload) - 1
+                chunk = payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, _fmt, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            dest = tmp_path / "pkg.bin"
+            game_installer._cancel_event.clear()
+            game_installer._download_file(f"http://127.0.0.1:{port}/pkg.bin", dest, len(payload))
+            assert dest.is_file()
+            assert dest.stat().st_size == len(payload)
+            assert hashlib.sha256(dest.read_bytes()).hexdigest() == expected_sha
+            st = game_installer.status()
+            assert st["percent"] == 100
+            assert "MB" in st["message"]
+
+            # 验证同盘快速解压与进度回调
+            pkg = tmp_path / "fast.zip"
+            with zipfile.ZipFile(pkg, "w") as zf:
+                for i in range(60):
+                    zf.writestr(f"top/sub/file_{i}.txt", f"data-{i}")
+            seen_progress: list[tuple[int, int]] = []
+            target = tmp_path / "installed" / "demo"
+            game_installer.extract_archive_to_target(
+                pkg,
+                target,
+                strip_top_dir=True,
+                on_progress=lambda d, tot: seen_progress.append((d, tot)),
+            )
+            assert (target / "sub" / "file_59.txt").read_text(encoding="utf-8") == "data-59"
+            assert seen_progress and seen_progress[-1] == (60, 60)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_prepare_child_env_isolates_temp_inside_game_dir():
+    with tempfile.TemporaryDirectory() as td:
+        game_dir = Path(td) / "zzz-od"
+        game_dir.mkdir()
+        env = game_queue._prepare_child_env(game_dir, game_dir / "OneDragon-Launcher.exe")
+        expected_tmp = str(game_dir / ".veyra_tmp")
+        assert (game_dir / ".veyra_tmp").is_dir()
+        assert env["TEMP"] == expected_tmp
+        assert env["TMP"] == expected_tmp
+
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "C:\\fake"}):
+            py_env = game_queue._prepare_child_env(game_dir, game_dir / "python.exe")
+            assert "PYTHONPATH" not in py_env
+            assert py_env["TEMP"] == expected_tmp
+            assert py_env["PYTHONNOUSERSITE"] == "1"
+
+
+def test_needs_setup_blocks_run_and_diagnoses_common_errors():
+    import threading
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        cat_dir = tmp_path / "catalog"
+        state_file = tmp_path / "games_state.json"
+        game_dir = tmp_path / "zzz-od"
+        game_dir.mkdir()
+        (game_dir / "OneDragon-Launcher.exe").write_text("fake", encoding="utf-8")
+        (game_dir / "OneDragon-Installer.exe").write_text("fake", encoding="utf-8")
+
+        cat_dir.mkdir(parents=True)
+        manifest = {
+            "id": "zzz-od",
+            "name": "绝区零（一条龙）",
+            "cli_exe": "OneDragon-Launcher.exe",
+            "gui_exe": "OneDragon-Launcher.exe",
+            "setup_exe": "OneDragon-Installer.exe",
+            "setup_ready_check": ".venv",
+            "setup_hint": "请先初始化环境",
+        }
+        (cat_dir / "zzz-od.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+        ok, _, _ = game_queue.add_game(
+            "zzz-od", mode="link", path=str(game_dir), state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok
+
+        assert game_queue.needs_setup(manifest, game_dir) is True
+
+        # 未初始化时直接跑日常会被清晰拦截
+        res = game_queue.GenericGameRunner().run(manifest, game_dir, cancel_event=threading.Event())
+        assert res.ok is False
+        assert res.error == "needs_setup"
+        assert "初始化环境" in res.summary
+
+        # 面板条目应显示待初始化状态
+        mgr = game_queue.GameQueueManager(catalog_dir=cat_dir, state_file=state_file)
+        items = mgr.manager_items()
+        zzz_item = next(it for it in items if it["id"] == "zzz-od")
+        assert zzz_item["status"] == "needs_setup"
+        assert zzz_item["needs_setup"] is True
+        assert zzz_item["has_setup"] is True
+
+        # launch_setup 应以独立 TEMP 拉起安装器
+        with mock.patch.object(game_queue.subprocess, "Popen") as mock_popen:
+            ok_s, msg_s = game_queue.launch_setup("zzz-od", state_file=state_file, catalog_dir=cat_dir)
+            assert ok_s is True
+            assert "初始化安装器" in msg_s
+            assert mock_popen.call_count == 1
+            called_env = mock_popen.call_args.kwargs["env"]
+            assert Path(called_env["TEMP"]).resolve() == (game_dir / ".veyra_tmp").resolve()
+
+        # 创建 .venv 后不再需要初始化
+        (game_dir / ".venv").mkdir()
+        assert game_queue.needs_setup(manifest, game_dir) is False
+
+        # 常见错误翻译
+        d1 = game_queue._diagnose_failure(
+            ["[PYI-11960:ERROR] Could not create temporary directory!"], 4294967295, manifest, game_dir
+        )
+        assert d1 is not None and "安全中心排除项" in d1
+
+        d2 = game_queue._diagnose_failure(
+            ["ERROR | 获取 UV 路径失败，请运行安装程序。"], 1, manifest, game_dir
+        )
+        assert d2 is not None and "初始化环境" in d2

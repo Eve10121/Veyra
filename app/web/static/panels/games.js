@@ -36,6 +36,7 @@
       done: { text: '今日已完成', cls: 'good' },
       pending: { text: '待执行', cls: 'idle' },
       failed: { text: '上次失败', cls: 'bad' },
+      needs_setup: { text: '待初始化', cls: 'warn' },
       not_installed: { text: '未安装', cls: 'warn' },
     };
 
@@ -521,7 +522,11 @@
             installBox.innerHTML =
               '<div class="game-drawer-head">' +
                 '<strong>' + escapeHtml((inst.game_name || inst.game_id || '游戏') + ' · ' + (inst.message || inst.state)) + '</strong>' +
-                (activeInst ? '<button type="button" class="danger" id="gameInstallCancel">取消下载</button>' : '') +
+                (activeInst
+                  ? '<button type="button" class="danger" id="gameInstallCancel">' +
+                    (inst.state === 'extracting' ? '取消解压' : '取消下载') +
+                    '</button>'
+                  : '') +
               '</div>' +
               (activeInst
                 ? '<div class="game-progress-bar game-install-bar"><div class="game-progress-fill" style="width:' + pctVal + '%"></div></div>'
@@ -672,6 +677,11 @@
             hint.append(link);
             hint.append(document.createTextNode(' 下载，或检查绑定目录。'));
             text.append(hint);
+          } else if (item.needs_setup) {
+            const setupHint = document.createElement('div');
+            setupHint.className = 'game-install-hint';
+            setupHint.textContent = item.setup_hint || '首次使用需先点击「初始化环境」完成环境部署，再点击「启动 GUI」配置游戏路径。';
+            text.append(setupHint);
           }
 
           top.append(text);
@@ -694,9 +704,24 @@
             };
             actions.append(stopBtn);
           } else {
+            if (item.needs_setup && item.has_setup) {
+              const setupBtn = document.createElement('button');
+              setupBtn.type = 'button';
+              setupBtn.className = 'primary';
+              setupBtn.textContent = '初始化环境';
+              setupBtn.onclick = async () => {
+                setupBtn.disabled = true;
+                const res = await gamesRequest('/api/games/' + encodeURIComponent(item.id) + '/setup', {});
+                if (res && res.message) setMeta(res.message);
+                setupBtn.disabled = false;
+              };
+              actions.append(setupBtn);
+            }
             const runBtn = document.createElement('button');
             runBtn.type = 'button';
-            runBtn.className = 'primary';
+            if (!(item.needs_setup && item.has_setup)) {
+              runBtn.className = 'primary';
+            }
             runBtn.textContent = '单跑日常';
             runBtn.onclick = async () => {
               runBtn.disabled = true;

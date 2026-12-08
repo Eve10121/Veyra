@@ -1,4 +1,4 @@
-"""模型网络代理工具：支持跟随系统代理、直连与自定义 HTTP/HTTPS 代理。
+"""模型网络代理工具：支持跟随系统代理、直连与自定义 HTTP/HTTPS/SOCKS5 代理。
 
 背景：Windows 的系统代理绕过列表（ProxyOverride）经常含 `[::1]` 或 `<local>`，
 httpx 默认的 `trust_env=True` 解析时可能直接抛 InvalidURL；另一方面，固定写死
@@ -10,12 +10,20 @@ httpx 默认的 `trust_env=True` 解析时可能直接抛 InvalidURL；另一方
 
 from __future__ import annotations
 
+import importlib.util
 import urllib.request
 from urllib.parse import urlsplit
 
 MODES = ("system", "direct", "custom")
 DEFAULT_MODE = "system"
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_HTTP_SCHEMES = ("http://", "https://")
+_SOCKS_SCHEMES = ("socks5://", "socks5h://", "socks4://")
+
+
+def socks_supported() -> bool:
+    """检查当前运行环境是否安装了 socksio，避免 httpx 构造 SOCKS 代理时抛 ImportError。"""
+    return importlib.util.find_spec("socksio") is not None
 
 
 def normalize_mode(value: str | None) -> str:
@@ -30,8 +38,12 @@ def validate_proxy_url(value: str | None) -> tuple[str, str]:
         return "", ""
     if len(text) > 256 or any(ch.isspace() for ch in text):
         return "", "代理地址不能含空格（最长 256 字）"
-    if not text.lower().startswith(("http://", "https://")):
-        return "", "仅支持 http:// 或 https:// 代理地址（例如 http://127.0.0.1:7897）"
+    lower = text.lower()
+    if lower.startswith(_SOCKS_SCHEMES):
+        if not socks_supported():
+            return "", "当前环境未安装 socksio，暂仅支持 http:// 或 https:// 代理地址"
+    elif not lower.startswith(_HTTP_SCHEMES):
+        return "", "仅支持 http://、https:// 或 socks5:// 代理地址（例如 http://127.0.0.1:7897）"
     try:
         parsed = urlsplit(text)
     except ValueError:
@@ -83,9 +95,12 @@ def _clean_proxy_candidate(raw: str | None) -> str | None:
         return None
     if "://" not in text:
         text = "http://" + text
-    if not text.lower().startswith(("http://", "https://")):
-        return None
-    return text
+    lower = text.lower()
+    if lower.startswith(_HTTP_SCHEMES):
+        return text
+    if lower.startswith(_SOCKS_SCHEMES) and socks_supported():
+        return text
+    return None
 
 
 def system_proxy_for(target_url: str, *, getproxies_fn=None) -> str | None:
@@ -102,7 +117,7 @@ def system_proxy_for(target_url: str, *, getproxies_fn=None) -> str | None:
         return None
     if _matches_no_proxy(host, str(proxies.get("no") or "")):
         return None
-    for key in (scheme, "https", "http", "all"):
+    for key in (scheme, "https", "http", "all", "socks"):
         candidate = _clean_proxy_candidate(proxies.get(key))
         if candidate:
             return candidate

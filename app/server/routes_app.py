@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
+import tempfile
 import threading
 from urllib.parse import parse_qs, urlparse
 
@@ -190,6 +191,7 @@ def _spawn_restarter() -> bool:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-EncodedCommand", encoded],
+            cwd=tempfile.gettempdir(),
             # 不能用 DETACHED_PROCESS：这台机器上 powershell.exe 带着它会「退出码 0、
             # 但一行脚本都没执行」（2026-11-22 实测，三种写法全这样）。
             # CREATE_NO_WINDOW 同样不开窗，而且父进程退出后子进程照活。

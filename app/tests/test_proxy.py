@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import config_overlay
 from agent_core import proxy as net_proxy
 from services import onboarding
@@ -53,12 +55,15 @@ def test_system_mode_respects_valid_no_proxy_and_loopback():
     assert net_proxy.resolve_proxy("https://api.openai.com/v1", getproxies_fn=fake_get) == "http://127.0.0.1:7897"
 
 
-def test_system_mode_skips_socks_proxy_safely():
+def test_system_mode_handles_socks_proxy_with_and_without_socksio():
     fake_get = lambda: {"all": "socks5://127.0.0.1:1080", "https": "127.0.0.1:7897"}
     assert net_proxy.resolve_proxy("https://api.openai.com/v1", getproxies_fn=fake_get) == "http://127.0.0.1:7897"
 
     only_socks = lambda: {"all": "socks5://127.0.0.1:1080"}
-    assert net_proxy.resolve_proxy("https://api.openai.com/v1", getproxies_fn=only_socks) is None
+    with mock.patch.object(net_proxy, "socks_supported", return_value=True):
+        assert net_proxy.resolve_proxy("https://api.openai.com/v1", getproxies_fn=only_socks) == "socks5://127.0.0.1:1080"
+    with mock.patch.object(net_proxy, "socks_supported", return_value=False):
+        assert net_proxy.resolve_proxy("https://api.openai.com/v1", getproxies_fn=only_socks) is None
 
 
 def test_custom_mode_uses_proxy_url_and_validates_scheme():
@@ -70,8 +75,16 @@ def test_custom_mode_uses_proxy_url_and_validates_scheme():
     assert got == "http://127.0.0.1:7897"
     assert net_proxy.resolve_proxy("http://127.0.0.1:11434/v1", mode="custom", proxy_url="http://127.0.0.1:7897") is None
 
-    clean_url, err = net_proxy.validate_proxy_url("socks5://127.0.0.1:7897")
-    assert clean_url == "" and err
+    with mock.patch.object(net_proxy, "socks_supported", return_value=True):
+        clean_url, err = net_proxy.validate_proxy_url("socks5://127.0.0.1:7897/")
+        assert clean_url == "socks5://127.0.0.1:7897" and err == ""
+
+    with mock.patch.object(net_proxy, "socks_supported", return_value=False):
+        clean_url, err = net_proxy.validate_proxy_url("socks5://127.0.0.1:7897")
+        assert clean_url == "" and err
+
+    bad_url, bad_err = net_proxy.validate_proxy_url("ftp://127.0.0.1:7897")
+    assert bad_url == "" and bad_err
 
 
 def test_httpx_kwargs_always_disables_trust_env():

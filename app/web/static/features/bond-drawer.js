@@ -54,15 +54,67 @@
       };
     }
 
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
     function ringMetrics() {
+      const sr = stageRect();
       if (window.innerWidth <= 600) {
-        return { w: 128, h: 42, gapX: 8, gapY: 34, margin: 10, compact: true };
+        const ballScale = 1;
+        const ballSize = ball.offsetWidth || 44;
+        const gapX = 8;
+        const margin = 8;
+        const maxMobileW = Math.floor((sr.width - ballSize - gapX * 2 - margin * 2) / 2);
+        const w = Math.max(112, Math.min(Math.round(sr.width * 0.36), maxMobileW, 180));
+        const h = Math.round(clamp(w * 0.33, 42, 54));
+        const gapY = Math.round(h * 0.65);
+        return {
+          w,
+          h,
+          gapX,
+          gapY,
+          margin,
+          compact: true,
+          ballSize,
+          ballScale,
+          font: 14,
+          icon: 16,
+          count: 11.5,
+          padY: 10,
+          padX: 12,
+          radius: Math.round(clamp(h * 0.28, 14, 18)),
+        };
       }
-      return { w: 176, h: 52, gapX: 12, gapY: 36, margin: 12, compact: false };
+      const rawW = clamp(sr.width * 0.21, 200, 248);
+      const maxFitW = Math.floor((sr.width - 110) / 2);
+      const w = Math.round(Math.max(156, Math.min(rawW, maxFitW)));
+      const h = Math.round(w * 0.295);
+      const gapX = Math.round(clamp(w * 0.075, 15, 20));
+      const gapY = Math.round(h * 0.68);
+      const fontScale = clamp(w / 220, 0.92, 1.12);
+      const ballScale = clamp(1.25 * fontScale, 1.15, 1.32);
+      const ballSize = Math.round(44 * ballScale);
+      return {
+        w,
+        h,
+        gapX,
+        gapY,
+        margin: 12,
+        compact: false,
+        ballSize,
+        ballScale,
+        font: Math.round(17.5 * fontScale),
+        icon: Math.round(19.5 * fontScale),
+        count: Math.round(13 * fontScale),
+        padY: Math.round(15 * fontScale),
+        padX: Math.round(19 * fontScale),
+        radius: Math.round(clamp(h * 0.28, 16, 20)),
+      };
     }
 
     function ringOffset(m) {
-      const ballW = ball.offsetWidth || 44;
+      const ballW = m.ballSize || ball.offsetWidth || 44;
       return {
         dx: m.w / 2 + ballW / 2 + m.gapX,   // 花瓣中心到球心的水平距离
         dy: m.h / 2 + m.gapY / 2,           // 花瓣中心到球心的垂直距离
@@ -198,6 +250,15 @@
       const { dx, dy } = ringOffset(metrics);
       activeRingCenter = { cx, cy };
       pop.classList.add('is-ring');
+      pop.style.setProperty('--petal-w', `${metrics.w}px`);
+      pop.style.setProperty('--petal-h', `${metrics.h}px`);
+      pop.style.setProperty('--petal-radius', `${metrics.radius}px`);
+      pop.style.setProperty('--petal-font', `${metrics.font}px`);
+      pop.style.setProperty('--petal-icon', `${metrics.icon}px`);
+      pop.style.setProperty('--petal-count', `${metrics.count}px`);
+      pop.style.setProperty('--petal-pad-y', `${metrics.padY}px`);
+      pop.style.setProperty('--petal-pad-x', `${metrics.padX}px`);
+      ball.style.setProperty('--ring-ball-scale', metrics.ballScale.toFixed(3));
       body.querySelectorAll('.bond-petal').forEach((el) => {
         const name = el.querySelector('.bond-petal-name').textContent;
         const slot = RING_SLOTS[name];
@@ -224,7 +285,16 @@
     function clearRing() {
       activeRingCenter = null;
       pop.classList.remove('is-ring', 'is-staging', 'is-bloomed', 'is-closing');
+      pop.style.removeProperty('--petal-w');
+      pop.style.removeProperty('--petal-h');
+      pop.style.removeProperty('--petal-radius');
+      pop.style.removeProperty('--petal-font');
+      pop.style.removeProperty('--petal-icon');
+      pop.style.removeProperty('--petal-count');
+      pop.style.removeProperty('--petal-pad-y');
+      pop.style.removeProperty('--petal-pad-x');
       ball.classList.remove('is-ring-host');
+      ball.style.removeProperty('--ring-ball-scale');
       body.querySelectorAll('.bond-petal').forEach((el) => {
         el.style.left = '';
         el.style.top = '';
@@ -484,6 +554,7 @@
       pop.classList.remove('open', 'is-closing', 'is-staging', 'is-bloomed');
       pop.setAttribute('aria-hidden', 'true');
       ball.classList.remove('is-open', 'is-ring-host');
+      ball.style.removeProperty('--ring-ball-scale');
       ball.setAttribute('aria-expanded', 'false');
       restoreBall(Boolean(keepPosition));
     }
@@ -523,6 +594,7 @@
       ball.setAttribute('aria-expanded', 'true');
       if (plan) {
         ball.classList.add('is-ring-host');
+        ball.style.setProperty('--ring-ball-scale', m.ballScale.toFixed(3));
         centerBall(plan.cx, plan.cy, reduced);
         pop.classList.add('is-ring', 'is-staging');
         activeRingCenter = { cx: plan.cx, cy: plan.cy };
@@ -716,33 +788,15 @@
     window.addEventListener('resize', () => {
       if (open && pop.classList.contains('is-ring')) {
         const m = ringMetrics();
-        if (savedReturnPos) {
-          const { cx, cy } = viewportRingCenter(m);
-          if (ringFitsAt(cx, cy, m)) {
-            centerBall(cx, cy, true);
-            applyRing(cx, cy, m);
-            placeDetail();
-          } else {
-            clearRing();
-            restoreBall(false);
-            place();
-          }
+        const { cx, cy } = viewportRingCenter(m);
+        if (ringFitsAt(cx, cy, m)) {
+          centerBall(cx, cy, true);
+          applyRing(cx, cy, m);
+          placeDetail();
         } else {
-          if (ball.style.left) {
-            const r = ball.getBoundingClientRect();
-            placeBallAt({ x: r.left, y: r.top });
-          } else {
-            placeBall();
-          }
-          const plan = resolveRingCenter(m);
-          if (plan) {
-            centerBall(plan.cx, plan.cy, true);
-            applyRing(plan.cx, plan.cy, m);
-            placeDetail();
-          } else {
-            clearRing();
-            place();
-          }
+          clearRing();
+          restoreBall(false);
+          place();
         }
         return;
       }

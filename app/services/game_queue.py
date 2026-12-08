@@ -123,6 +123,9 @@ def load_catalog(catalog_dir: Path | None = None) -> list[dict[str, Any]]:
         item["sources"] = list(data.get("sources") or [])
         item["cli_args"] = [str(a) for a in (data.get("cli_args") or [])]
         item["cli_cwd"] = str(data.get("cli_cwd") or "").strip()
+        item["setup_exe"] = str(data.get("setup_exe") or "").strip()
+        item["setup_ready_check"] = str(data.get("setup_ready_check") or "").strip()
+        item["setup_hint"] = str(data.get("setup_hint") or "").strip()
         item["game_processes"] = [str(p) for p in (data.get("game_processes") or [])]
         raw_emu = data.get("emulator")
         if isinstance(raw_emu, bool):
@@ -678,6 +681,51 @@ def _is_entry_installed(manifest: dict[str, Any], entry: dict[str, Any], ext_map
     return False
 
 
+def needs_setup(manifest: dict[str, Any], install_dir: Path | str | None) -> bool:
+    """检查已安装的游戏脚本是否仍需执行首次环境初始化（例如一条龙的 .venv）。"""
+    check = str(manifest.get("setup_ready_check") or "").strip()
+    if not check or not install_dir:
+        return False
+    root = Path(install_dir)
+    if not root.is_dir():
+        return False
+    return not (root / check).exists()
+
+
+def launch_setup(
+    game_id: str,
+    *,
+    state_file: Path | None = None,
+    catalog_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """启动游戏脚本自带的首次环境初始化安装器，并注入独立 TEMP/TMP 目录。"""
+    cat = catalog_map(catalog_dir)
+    state = load_state(state_file=state_file, catalog_dir=catalog_dir)
+    gid = resolve_game_id(game_id, _all_manifests(state, cat))
+    entry = state["games"].get(gid) or {}
+    manifest = _manifest_for_entry(gid, entry, cat)
+    if not gid or manifest is None:
+        return False, f"未找到游戏：{game_id}"
+    setup_exe = str(manifest.get("setup_exe") or "").strip()
+    if not setup_exe:
+        return False, f"{manifest['name']} 未声明独立的初始化安装器。"
+    folder_str = str(entry.get("path") or "").strip()
+    if not folder_str:
+        return False, f"尚未配置 {manifest['name']} 的本地目录。"
+    exe_path = Path(folder_str) / setup_exe
+    if not exe_path.is_file():
+        return False, f"找不到初始化安装器：{exe_path}"
+    try:
+        subprocess.Popen(
+            [str(exe_path)],
+            cwd=str(exe_path.parent),
+            env=_prepare_child_env(Path(folder_str), exe_path),
+        )
+    except OSError as exc:
+        return False, f"启动初始化安装器失败：{exc}"
+    return True, f"已启动 {manifest['name']} 初始化安装器，请按向导完成环境部署。"
+
+
 def launch_gui(
     game_id: str,
     *,
@@ -721,7 +769,11 @@ def launch_gui(
             if rc <= 32:
                 return False, f"启动失败或已取消提权（返回码 {rc}）。"
         else:
-            subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
+            subprocess.Popen(
+                [str(exe_path)],
+                cwd=str(exe_path.parent),
+                env=_prepare_child_env(Path(folder_str), exe_path),
+            )
     except OSError as exc:
         return False, f"启动失败：{exc}"
     return True, f"已启动 {manifest['name']} 图形界面。"
@@ -910,6 +962,48 @@ def _run_extension_adapter(manifest: dict[str, Any]) -> RunResult:
     )
 
 
+def _prepare_child_env(install_dir: Path, exe_path: Path) -> dict[str, str]:
+    """为游戏子进程准备独立 TEMP/TMP 目录，避免 PyInstaller 等程序受系统 Temp 拦截或权限异常影响。"""
+    proc_env = os.environ.copy()
+    tmp_dir = install_dir / ".veyra_tmp"
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        if tmp_dir.is_dir():
+            tmp_str = str(tmp_dir)
+            proc_env["TEMP"] = tmp_str
+            proc_env["TMP"] = tmp_str
+    except OSError:
+        pass
+    if exe_path.name.lower() in ("python.exe", "pythonw.exe"):
+        for var in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "PYTHONUSERBASE", "PYTHONSTARTUP"):
+            proc_env.pop(var, None)
+        proc_env["PYTHONNOUSERSITE"] = "1"
+        proc_env["PYTHONIOENCODING"] = "utf-8"
+        proc_env["PYTHONUNBUFFERED"] = "1"
+    return proc_env
+
+
+def _diagnose_failure(
+    tail: list[str],
+    code: int,
+    manifest: dict[str, Any],
+    install_dir: Path,
+) -> str | None:
+    """将常见晦涩错误翻译成面向首次用户的可执行排查提示。"""
+    blob = "\n".join(tail)
+    low = blob.lower()
+    if "could not create temporary directory" in low:
+        return (
+            f"启动器创建临时目录失败（常见于 Windows 安全中心拦截加壳程序）："
+            f"请将 {install_dir} 加入安全中心排除项后重试。"
+        )
+    if "获取 uv 路径失败" in low or "请运行安装程序" in blob or ("uv" in low and "安装程序" in blob):
+        setup_name = str(manifest.get("setup_exe") or "").strip()
+        btn = f"「初始化环境」（{setup_name}）" if setup_name else "「初始化环境」"
+        return f"脚本运行环境尚未初始化：请先点击游戏卡片上的{btn}完成环境部署，再跑日常。"
+    return None
+
+
 class GenericGameRunner:
     """通用 CLI 执行器：抢占 game_lock、实时抓日志、支持超时与强停。"""
 
@@ -950,6 +1044,15 @@ class GenericGameRunner:
                 tail_logs=[],
                 error="cli_exe_not_found",
             )
+        if needs_setup(manifest, install_dir):
+            setup_name = str(manifest.get("setup_exe") or "安装程序").strip()
+            return RunResult(
+                ok=False,
+                exit_code=-1,
+                summary=f"尚未完成首次环境初始化：请先点击游戏卡片上的「初始化环境」（{setup_name}）完成部署，再跑日常。",
+                tail_logs=[],
+                error="needs_setup",
+            )
 
         ok_lock, reason = game_lock.claim(lock_name, f"game_queue:{gid}")
         if not ok_lock:
@@ -976,14 +1079,7 @@ class GenericGameRunner:
             if cand_cwd.is_dir():
                 run_cwd = cand_cwd
 
-        proc_env: dict[str, str] | None = None
-        if exe_path.name.lower() in ("python.exe", "pythonw.exe"):
-            proc_env = os.environ.copy()
-            for var in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "PYTHONUSERBASE", "PYTHONSTARTUP"):
-                proc_env.pop(var, None)
-            proc_env["PYTHONNOUSERSITE"] = "1"
-            proc_env["PYTHONIOENCODING"] = "utf-8"
-            proc_env["PYTHONUNBUFFERED"] = "1"
+        proc_env = _prepare_child_env(install_dir, exe_path)
 
         encoding = str(manifest.get("encoding") or "utf-8")
         limit_s = float(timeout_s if timeout_s is not None else int(manifest.get("timeout_min") or 45) * 60)
@@ -1086,11 +1182,13 @@ class GenericGameRunner:
                     summary=f"执行成功（退出码 0）：{last_line}",
                     tail_logs=tail,
                 )
+            diag = _diagnose_failure(tail, code, manifest, install_dir)
             err_line = _pick_meaningful_line(tail, ok=False)
+            summary = diag or f"执行失败（退出码 {code}）{('：' + err_line) if err_line else ''}"
             return RunResult(
                 ok=False,
                 exit_code=code,
-                summary=f"执行失败（退出码 {code}）{('：' + err_line) if err_line else ''}",
+                summary=summary,
                 tail_logs=tail,
                 error=f"exit_code_{code}",
             )
@@ -1524,6 +1622,7 @@ class GameQueueManager:
             adapter = manifest.get("extension_adapter") or ""
             ext = ext_map.get(adapter) if adapter else None
             installed = _is_entry_installed(manifest, entry, ext_map)
+            item_needs_setup = installed and needs_setup(manifest, entry.get("path"))
             is_running = (q_running and q_current == gid) or (
                 lock_alive and lock_holder == str(manifest.get("lock_game") or gid)
             )
@@ -1534,6 +1633,8 @@ class GameQueueManager:
                 status_badge = "running"
             elif not installed:
                 status_badge = "not_installed"
+            elif item_needs_setup:
+                status_badge = "needs_setup"
             elif done_today:
                 status_badge = "done"
             elif last_report and not last_report.get("ok"):
@@ -1593,6 +1694,9 @@ class GameQueueManager:
                     "requires_admin": manifest["requires_admin"],
                     "extension_adapter": adapter,
                     "has_gui": bool(manifest.get("gui_exe")),
+                    "has_setup": bool(manifest.get("setup_exe")),
+                    "needs_setup": item_needs_setup,
+                    "setup_hint": str(manifest.get("setup_hint") or ""),
                     "installed": installed,
                     "enabled": enabled,
                     "error": error,

@@ -77,8 +77,20 @@ def _proxy_kwargs(target_url: str) -> dict:
 
 _INSTALLER_UPDATE_SCRIPT = """
 $ErrorActionPreference = 'Continue'
-$log = '{{log}}'
-function W($m) { "$(Get-Date -Format 'HH:mm:ss.fff') $m" | Add-Content -LiteralPath $log -Encoding UTF8 }
+Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())
+$finalLog = '{{log}}'
+$tmpLog = Join-Path ([System.IO.Path]::GetTempPath()) ("veyra-update-" + [System.Guid]::NewGuid().ToString('N') + ".log")
+function W($m) { "$(Get-Date -Format 'HH:mm:ss.fff') $m" | Add-Content -LiteralPath $tmpLog -Encoding UTF8 }
+function FlushLog() {
+    try {
+        if (Test-Path -LiteralPath $tmpLog) {
+            $parent = Split-Path -Parent $finalLog
+            if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Get-Content -LiteralPath $tmpLog -Encoding UTF8 | Add-Content -LiteralPath $finalLog -Encoding UTF8
+            Remove-Item -LiteralPath $tmpLog -Force -ErrorAction SilentlyContinue
+        }
+    } catch { }
+}
 W "installer updater start (old pid={{pid}}, target={{cwd}})"
 $old = {{pid}}
 $deadline = (Get-Date).AddSeconds(30)
@@ -86,16 +98,17 @@ while ((Get-Date) -lt $deadline) {
     if (-not (Get-Process -Id $old -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 300
 }
-Get-CimInstance Win32_Process -Filter "Name='Veyra.exe'" | ForEach-Object {
+$rootLow = '{{cwd}}'.TrimEnd('\\').ToLower() + '\\'
+Get-CimInstance Win32_Process -Filter "Name='Veyra.exe' OR Name='python.exe' OR Name='pythonw.exe'" | ForEach-Object {
     $exe = ''
     if ($_.ExecutablePath) { $exe = $_.ExecutablePath.ToLower() }
-    if ($exe.EndsWith('runtime\\webview\\veyra.exe')) {
+    if ($exe.EndsWith('runtime\\webview\\veyra.exe') -or $exe.StartsWith($rootLow)) {
         try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { }
     }
 }
 Start-Sleep -Milliseconds 600
 $setup = '{{pkg}}'
-$dirArg = '/DIR={{cwd}}'
+$dirArg = '/DIR="' + '{{cwd}}' + '"'
 W "running setup: $setup $dirArg"
 try {
     $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', $dirArg) -Wait -PassThru
@@ -119,17 +132,38 @@ for ($try = 1; $try -le 3; $try++) {
             $c.Connect('127.0.0.1', 8765)
             $c.Close()
             W "up after update launch #$try"
+            FlushLog
             exit
         } catch { }
     }
 }
 W "relaunch finished without health check"
+FlushLog
 """
 
 _PORTABLE_UPDATE_SCRIPT = """
 $ErrorActionPreference = 'Continue'
-$log = '{{log}}'
-function W($m) { "$(Get-Date -Format 'HH:mm:ss.fff') $m" | Add-Content -LiteralPath $log -Encoding UTF8 }
+Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())
+$finalLog = '{{log}}'
+$tmpLog = Join-Path ([System.IO.Path]::GetTempPath()) ("veyra-update-" + [System.Guid]::NewGuid().ToString('N') + ".log")
+function W($m) { "$(Get-Date -Format 'HH:mm:ss.fff') $m" | Add-Content -LiteralPath $tmpLog -Encoding UTF8 }
+function FlushLog() {
+    try {
+        if (Test-Path -LiteralPath $tmpLog) {
+            $parent = Split-Path -Parent $finalLog
+            if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Get-Content -LiteralPath $tmpLog -Encoding UTF8 | Add-Content -LiteralPath $finalLog -Encoding UTF8
+            Remove-Item -LiteralPath $tmpLog -Force -ErrorAction SilentlyContinue
+        }
+    } catch { }
+}
+function MergeDir($src, $dst) {
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    & robocopy $src $dst /E /IS /IT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy failed ($LASTEXITCODE): $src -> $dst"
+    }
+}
 W "portable updater start (old pid={{pid}}, target={{cwd}})"
 $old = {{pid}}
 $deadline = (Get-Date).AddSeconds(30)
@@ -137,10 +171,11 @@ while ((Get-Date) -lt $deadline) {
     if (-not (Get-Process -Id $old -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 300
 }
-Get-CimInstance Win32_Process -Filter "Name='Veyra.exe'" | ForEach-Object {
+$rootLow = '{{cwd}}'.TrimEnd('\\').ToLower() + '\\'
+Get-CimInstance Win32_Process -Filter "Name='Veyra.exe' OR Name='python.exe' OR Name='pythonw.exe'" | ForEach-Object {
     $exe = ''
     if ($_.ExecutablePath) { $exe = $_.ExecutablePath.ToLower() }
-    if ($exe.EndsWith('runtime\\webview\\veyra.exe')) {
+    if ($exe.EndsWith('runtime\\webview\\veyra.exe') -or $exe.StartsWith($rootLow)) {
         try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { }
     }
 }
@@ -155,15 +190,16 @@ try {
         if ($_.Name -eq 'data') {
             $extSrc = Join-Path $_.FullName 'extensions'
             if (Test-Path -LiteralPath $extSrc) {
-                $extDst = Join-Path $dst 'data\\extensions'
-                New-Item -ItemType Directory -Force -Path $extDst | Out-Null
-                Get-ChildItem -LiteralPath $extSrc -Force | ForEach-Object {
-                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $extDst $_.Name) -Recurse -Force
-                }
+                MergeDir $extSrc (Join-Path $dst 'data\\extensions')
             }
             return
         }
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dst $_.Name) -Recurse -Force
+        $target = Join-Path $dst $_.Name
+        if ($_.PSIsContainer) {
+            MergeDir $_.FullName $target
+        } else {
+            Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+        }
     }
     W "portable files updated"
 } catch {
@@ -187,11 +223,13 @@ for ($try = 1; $try -le 3; $try++) {
             $c.Connect('127.0.0.1', 8765)
             $c.Close()
             W "up after portable update #$try"
+            FlushLog
             exit
         } catch { }
     }
 }
 W "portable relaunch finished without health check"
+FlushLog
 """
 
 
@@ -587,6 +625,7 @@ def apply_update() -> tuple[bool, str]:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-EncodedCommand", encoded],
+            cwd=tempfile.gettempdir(),
             creationflags=0x08000000 | 0x00000200,  # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

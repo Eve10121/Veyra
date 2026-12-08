@@ -283,7 +283,7 @@ def test_build_apply_script_contains_safety_flags():
         12345,
     )
     assert "/VERYSILENT" in inst_script
-    assert "/DIR=C:\\Users\\alice\\AppData\\Local\\Veyra" in inst_script
+    assert "'/DIR=\"' + 'C:\\Users\\alice\\AppData\\Local\\Veyra' + '\"'" in inst_script
     assert "old pid=12345" in inst_script
 
     port_script = app_update._build_apply_script(
