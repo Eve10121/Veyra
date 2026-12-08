@@ -833,10 +833,29 @@ if ('serviceWorker' in navigator) {
     chatBottomPending = true;
   }
 
+  // 2026-12-08：窗口标题随当前面板变化；候选列表与后端 idle_watchdog.MAIN_WINDOW_TITLES 对齐，
+  // 保持明确枚举，绝不放宽成通用前缀，避免和「Veyra · 桌宠」撞标题。
+  const PANEL_TITLES = {
+    chat: 'Veyra · 本地对话',
+    start: 'Veyra · 开始',
+    habits: 'Veyra · 习惯',
+    appearance: 'Veyra · 外观',
+    models: 'Veyra · 形象',
+    voice: 'Veyra · 语音',
+    usage: 'Veyra · 用量',
+    persona: 'Veyra · 人格',
+    memory: 'Veyra · 记忆',
+    extensions: 'Veyra · 扩展',
+    games: 'Veyra · 游戏',
+    settings: 'Veyra · 设置',
+    sessions: 'Veyra · 会话',
+  };
+
   function setPanel(name, options = {}) {
     if (mobileBack) mobileBack.notePanel(name, Boolean(options && options.fromBack));
     stopGamesPoll();
     panelEl.dataset.panel = name;
+    document.title = PANEL_TITLES[name] || 'Veyra · 本地对话';
     document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.panel === name);
     });

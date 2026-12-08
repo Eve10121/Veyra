@@ -41,6 +41,50 @@ body {
   border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 
+/* 2026-12-08：对话顶栏头像状态点（在线 / 思考中 / 打盹） */
+.avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.avatar-presence {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #22c55e;
+  border: 2px solid var(--panel);
+  pointer-events: none;
+  transition: background 0.25s ease, opacity 0.25s ease, box-shadow 0.25s ease;
+}
+body.is-idle .avatar-presence {
+  background: #f59e0b;
+  opacity: 0.82;
+}
+body:has(#log .row.streaming, #log .row.typing) .avatar-presence {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+  animation: veyra-pulse-soft 1.6s var(--ease-smooth) infinite;
+}
+
+/* 2026-12-08：对话区柔和主题氛围光晕（铺在 .app 上，不碰 #log 的纹理与自选背景） */
+.app:has(#log:not([hidden])) {
+  background-image: radial-gradient(
+    ellipse 72% 48% at 50% -6%,
+    color-mix(in srgb, var(--accent) 6%, transparent) 0%,
+    transparent 74%
+  );
+}
+:root[data-mode="dark"] .app:has(#log:not([hidden])) {
+  background-image: radial-gradient(
+    ellipse 72% 48% at 50% -6%,
+    color-mix(in srgb, var(--accent) 11%, transparent) 0%,
+    transparent 74%
+  );
+}
+
 .rail-item {
   padding: 8px 11px;
   border-radius: 10px;
@@ -170,10 +214,10 @@ footer {
 }
 .composer:focus-within {
   background: color-mix(in srgb, var(--card-bg) 95%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
   box-shadow:
-    0 14px 36px rgba(15, 23, 42, 0.11),
-    0 0 0 3.5px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 12px 32px rgba(15, 23, 42, 0.1),
+    0 0 0 2.5px color-mix(in srgb, var(--accent) 12%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 :root[data-mode="dark"] .composer {
@@ -187,10 +231,10 @@ footer {
 }
 :root[data-mode="dark"] .composer:focus-within {
   background: color-mix(in srgb, var(--card-bg) 94%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
   box-shadow:
-    0 16px 42px rgba(0, 0, 0, 0.5),
-    0 0 0 3.5px color-mix(in srgb, var(--accent) 24%, transparent),
+    0 14px 38px rgba(0, 0, 0, 0.48),
+    0 0 0 2.5px color-mix(in srgb, var(--accent) 18%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
@@ -239,13 +283,10 @@ footer {
   display: none;
 }
 
-/* 设置类面板统一限宽 840px 并居中，增加呼吸留白 */
-#panel[data-panel="start"],
-#panel[data-panel="habits"],
-#panel[data-panel="appearance"],
-#panel[data-panel="voice"],
-#panel[data-panel="usage"],
-#panel[data-panel="settings"] {
+/* 所有面板统一限宽 840px 并居中，增加呼吸留白。
+   2026-12-08：原来只列了 6 个设置类面板，记忆 / 扩展 / 游戏 / 人格 / 形象
+   还是 1120px 左对齐，切页时大标题会左右跳。改成全部面板共用一套。 */
+#panel[data-panel] {
   max-width: 840px;
   margin-left: auto;
   margin-right: auto;
@@ -346,12 +387,7 @@ footer {
 
 /* ── 17.5 响应式兜底（平板与手机 412px） ─────────────────────────── */
 @media (max-width: 820px) {
-  #panel[data-panel="start"],
-  #panel[data-panel="habits"],
-  #panel[data-panel="appearance"],
-  #panel[data-panel="voice"],
-  #panel[data-panel="usage"],
-  #panel[data-panel="settings"] {
+  #panel[data-panel] {
     padding: 24px 16px 48px;
   }
   .panel > label,

@@ -530,11 +530,30 @@
         }
       }
 
+      // 各服务商单色矢量图标（2026-12-08：替换字母占位方块，未命中时退回 meta.mark）
+      const PROVIDER_ICONS = {
+        deepseek: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.8 11.2c-.8-3.4-3.7-5.7-7.4-5.7-3.4 0-6.2 2.1-7.2 5.2-.9-.4-1.8-.3-2.5.3-.5.4-.7 1.1-.4 1.7.4.8 1.4 1.2 2.4 1.1.8 2.9 3.6 4.7 7.2 4.7 4.4 0 8.1-3.1 8.1-7 0-.1 0-.2-.2-.3zm-5.6 1.1a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4z"/></svg>',
+        qwen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><polygon points="12 3 20 7.5 20 16.5 12 21 4 16.5 4 7.5"/><path d="M12 8.5 15.5 10.5 15.5 14.5 12 16.5 8.5 14.5 8.5 10.5Z" fill="currentColor" stroke="none"/></svg>',
+        kimi: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.2 4.2a7.8 7.8 0 1 0 5.6 13.1 6.4 6.4 0 0 1-5.6-13.1z"/><path d="M18 4l.7 1.8L20.5 6.5l-1.8.7L18 9l-.7-1.8-1.8-.7 1.8-.7z"/></svg>',
+        glm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14l-14 12h14"/><circle cx="19" cy="6" r="1.4" fill="currentColor" stroke="none"/></svg>',
+        doubao: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4C7.3 4 4 7.1 4 11.2c0 2.2 1 4.1 2.7 5.4l-.8 3.2 3.3-1.4c.9.3 1.8.4 2.8.4 4.7 0 8-3.1 8-7.6C20 7.1 16.7 4 12 4zm-2.4 8a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6zm4.8 0a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6z"/></svg>',
+        minimax: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 16V8.5l4.2 5 4.3-6 4.3 6 4.2-5V16"/></svg>',
+        stepfun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18h5v-4h5v-4h6"/><path d="M16 4l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="currentColor" stroke="none"/></svg>',
+        qianfan: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.5 4 5.5 16h7V4zm1.8 3.5V16h4.7l-4.7-8.5zM4 17.8c1.5 1.4 4.5 2.2 8 2.2s6.5-.8 8-2.2H4z"/></svg>',
+        openrouter: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="18" cy="6.5" r="2.2" fill="currentColor" stroke="none"/><circle cx="18" cy="17.5" r="2.2" fill="currentColor" stroke="none"/><path d="M8.2 11.2 16 7.3M8.2 12.8 16 16.7"/></svg>',
+        opencode: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 7 3.5 12 8 17"/><polyline points="16 7 20.5 12 16 17"/><line x1="13.5" y1="6" x2="10.5" y2="18"/></svg>',
+        openai: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 4.2a3.8 3.8 0 0 1 6.4 2.7l-3.2 5.5M18.7 8.1a3.8 3.8 0 0 1-1.9 6.7H10.4M18.7 15.9a3.8 3.8 0 0 1-6.7 1.9l-3.2-5.5M12 19.8a3.8 3.8 0 0 1-6.4-2.7l3.2-5.5M5.3 15.9a3.8 3.8 0 0 1 1.9-6.7h6.4M5.3 8.1A3.8 3.8 0 0 1 12 6.2l3.2 5.5"/></svg>',
+        gemini: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5C12.8 8.1 15.9 11.2 21.5 12c-5.6.8-8.7 3.9-9.5 9.5-.8-5.6-3.9-8.7-9.5-9.5 5.6-.8 8.7-3.9 9.5-9.5z"/></svg>',
+        xai: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.5 4h3.2l5 6.8L17.4 4H20l-6 8.2L20.2 20H17l-5.2-7.1L6.7 20H4.1l6.2-8.5L4.5 4z"/></svg>',
+        custom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="var(--panel)"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2.2" fill="var(--panel)"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="11" cy="17" r="2.2" fill="var(--panel)"/></svg>',
+      };
+
       function paintChips() {
         chips.innerHTML = providers.map((provider) => {
           const meta = metaOf(provider);
+          const icon = PROVIDER_ICONS[provider.id] || escapeHtml(meta.mark);
           return `<button type="button" class="provider-chip${selected === provider.id ? ' on' : ''}" data-id="${provider.id}" style="--mark:${meta.tone}">` +
-            `<span class="provider-mark">${meta.mark}</span><span>${escapeHtml(meta.short)}</span></button>`;
+            `<span class="provider-mark">${icon}</span><span>${escapeHtml(meta.short)}</span></button>`;
         }).join('');
         chips.querySelectorAll('.provider-chip').forEach((btn) => {
           btn.onclick = () => {

@@ -249,7 +249,7 @@
           botNameEl.textContent = meta.title || meta.bot;
           // 模型名不再显示在顶栏（顶栏只留名字 + 条数），想知道是什么模型就悬停在名字上
           botNameEl.title = meta.model ? '模型：' + meta.model : '';
-          document.title = 'Veyra · 本地对话';
+          if (!document.title) document.title = 'Veyra · 本地对话';
         }
         if (state.avatarKey !== prevAvatarKey && typeof state.onBondSessionChange === 'function') {
           state.onBondSessionChange(state.avatarKey);

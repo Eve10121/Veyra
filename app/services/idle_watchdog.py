@@ -146,17 +146,33 @@ def focus_window(titles: str | list[str], attempts: int = 6) -> bool:
     return False
 
 
+# 主窗口可能出现的全部标题（顺序保持「Veyra · 本地对话」在第一位，供首次开窗当默认标题）。
+# 2026-12-08：随面板切换同步标题；仍用明确枚举而不放宽成「Veyra · 」，
+# 避免把「Veyra · 桌宠」或普通浏览器标签页误认成主窗口。
+MAIN_WINDOW_TITLES: tuple[str, ...] = (
+    "Veyra · 本地对话",
+    "Veyra · 开始",
+    "Veyra · 习惯",
+    "Veyra · 外观",
+    "Veyra · 形象",
+    "Veyra · 语音",
+    "Veyra · 用量",
+    "Veyra · 人格",
+    "Veyra · 记忆",
+    "Veyra · 扩展",
+    "Veyra · 游戏",
+    "Veyra · 设置",
+    "Veyra · 会话",
+)
+
+
 def window_titles(settings: Settings) -> list[str]:
-    """找窗口用的标题候选：页面加载后 JS 会把 title 固定写成「Veyra · 本地对话」。
+    """找主窗口用的标题候选列表（与前端 app.js 的 PANEL_TITLES 对齐）。
 
-    2026-11-03 改名：窗口标题不再含人设名，统一写成「Veyra · 本地对话」，
-    所以这里也不能再用 `bot_name(settings)` 拼——两边对不上就找不到自己的窗口了。
-
-    注意：这里**绝不能用光秃秃的机器人名字**。匹配是子串匹配，
-    一个标题为「某角色名 · 表情橱窗 …」的普通 Chrome 标签页就会被当成我们的窗口，
-    于是重复双击时只会把那个标签页叫到前面，然后自己退出——看起来就是「打不开」。
+    注意：绝不能用光秃秃的机器人名字或「Veyra · 」前缀——匹配是前缀匹配，
+    「Veyra · 桌宠」或普通 Chrome 标签页可能会被误认成主窗口。
     """
-    return ["Veyra · 本地对话"]
+    return list(MAIN_WINDOW_TITLES)
 
 
 def open_app_window(

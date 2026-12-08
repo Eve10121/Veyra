@@ -94,6 +94,8 @@
         addDrawer.innerHTML = '<p class="muted">正在加载游戏清单…</p>';
         let catalog = [];
         let mcInfo = { configured: false, masked: '' };
+        let managedDefault = '';
+        let workspaceRoot = '';
         try {
           const [catRes, mcRes] = await Promise.all([
             gamesRequest('/api/games/catalog'),
@@ -101,6 +103,8 @@
           ]);
           catalog = catRes.items || [];
           mcInfo = { configured: Boolean(mcRes.configured), masked: mcRes.masked || '' };
+          managedDefault = catRes.managed_dir || '';
+          workspaceRoot = (catRes.workspace || '').toLowerCase();
         } catch (err) {
           addDrawer.innerHTML = '<p class="muted">加载清单失败：' + escapeHtml(String(err)) + '</p>';
           return;
@@ -113,31 +117,37 @@
 
         addDrawer.innerHTML =
           '<div class="game-drawer-head">' +
-            '<strong>添加游戏（在线安装 / 绑定目录 / 自定义脚本）</strong>' +
+            '<strong>添加游戏</strong>' +
             '<button type="button" id="gameAddClose">关闭</button>' +
           '</div>' +
           '<div class="game-add-form">' +
             '<label>添加方式' +
               '<select id="gameAddMode">' +
-                '<option value="install">在线自动安装（托管到 data/games/installed）</option>' +
-                '<option value="link">绑定内置游戏的本地目录（永不删文件）</option>' +
-                '<option value="custom">自定义本地脚本（任意游戏/脚本，填目录与入口）</option>' +
+                '<option value="install">在线自动安装</option>' +
+                '<option value="link">绑定本地目录</option>' +
+                '<option value="custom">自定义本地脚本</option>' +
               '</select>' +
             '</label>' +
-            '<label id="gameAddSelectWrap">选择游戏（内置 ' + catalog.length + ' 款）' +
+            '<label id="gameAddSelectWrap">选择游戏' +
               '<select id="gameAddSelect">' + optionsHtml + '</select>' +
+            '</label>' +
+            '<label id="gameAddDirWrap" hidden>安装目录' +
+              '<div class="game-mc-row">' +
+                '<input type="text" id="gameAddDir" placeholder="例如 D:\\Games\\Veyra" />' +
+                '<button type="button" id="gameAddDirPick">选择…</button>' +
+              '</div>' +
             '</label>' +
             '<div id="gameAddCustomWrap" class="game-add-form" hidden>' +
               '<label>游戏名称' +
                 '<input type="text" id="gameAddCustomName" placeholder="例如 蔚蓝档案（BAAS）或 尘白禁区（SAA）" />' +
               '</label>' +
-              '<label>命令行入口文件名（位于下方目录内）' +
+              '<label>命令行入口文件名' +
                 '<input type="text" id="gameAddCustomCli" placeholder="例如 run.cmd 或 script.exe" />' +
               '</label>' +
-              '<label>命令行参数（可选）' +
+              '<label>命令行参数' +
                 '<input type="text" id="gameAddCustomArgs" placeholder="例如 --daily" />' +
               '</label>' +
-              '<label>图形界面程序名（可选，留空不显示启动 GUI）' +
+              '<label>图形界面程序名' +
                 '<input type="text" id="gameAddCustomGui" placeholder="例如 launcher.exe" />' +
               '</label>' +
               '<label class="game-switch">' +
@@ -177,6 +187,9 @@
         const modeSel = document.getElementById('gameAddMode');
         const pathWrap = document.getElementById('gameAddPathWrap');
         const pathInput = document.getElementById('gameAddPath');
+        const dirWrap = document.getElementById('gameAddDirWrap');
+        const dirInput = document.getElementById('gameAddDir');
+        const dirPickBtn = document.getElementById('gameAddDirPick');
         const queueChk = document.getElementById('gameAddInQueue');
         const hint = document.getElementById('gameAddHint');
         const closeBtn = document.getElementById('gameAddClose');
@@ -184,36 +197,92 @@
         const mcInput = document.getElementById('gameMcCdk');
         const mcSave = document.getElementById('gameMcSave');
         const mcHint = document.getElementById('gameMcHint');
+        const mcBox = addDrawer.querySelector('.game-mc-box');
+
+        const LAST_DIR_KEY = 'veyra_game_install_dir';
+        let savedInstallDir = '';
+        try {
+          savedInstallDir = (window.localStorage && localStorage.getItem(LAST_DIR_KEY)) || '';
+        } catch (_err) {}
+        function rememberInstallDir(val) {
+          const cleaned = String(val || '').trim();
+          if (!cleaned) return;
+          savedInstallDir = cleaned;
+          try {
+            if (window.localStorage) localStorage.setItem(LAST_DIR_KEY, cleaned);
+          } catch (_err) {}
+        }
 
         function updateModeUi() {
           const mode = modeSel.value;
+          const isInstall = mode === 'install';
           const isCustom = mode === 'custom';
           const needPath = mode === 'link' || isCustom;
-          selWrap.hidden = isCustom;
+          selWrap.hidden = !isInstall;
           customWrap.hidden = !isCustom;
           pathWrap.hidden = !needPath;
-          submitBtn.textContent = mode === 'install'
+          dirWrap.hidden = !isInstall;
+          if (isInstall && !dirInput.value.trim()) dirInput.value = savedInstallDir || managedDefault;
+          if (mcBox) mcBox.hidden = !isInstall;
+          submitBtn.textContent = isInstall
             ? '开始在线安装'
             : (isCustom ? '添加自定义脚本' : '确认绑定');
           updateHint();
         }
 
         function updateHint() {
-          if (modeSel.value === 'custom') {
-            hint.textContent = '自定义脚本移除时只删配置记录，绝不删除本地磁盘文件。';
+          if (modeSel.value !== 'install') {
+            hint.textContent = '';
+            hint.hidden = true;
             return;
           }
-          const cur = catalog.find((c) => c.id === sel.value);
-          if (!cur) return;
-          const parts = [];
-          if (cur.cli_exe) parts.push('命令行入口：' + cur.cli_exe);
-          if (cur.requires_admin) parts.push('需管理员权限');
-          if (cur.homepage) parts.push('主页：' + cur.homepage);
-          hint.textContent = parts.join(' · ');
+          const dirVal = dirInput.value.trim().toLowerCase();
+          const inWorkspace = Boolean(workspaceRoot) && (
+            dirVal === workspaceRoot ||
+            dirVal.startsWith(workspaceRoot + '\\') ||
+            dirVal.startsWith(workspaceRoot + '/')
+          );
+          if (inWorkspace) {
+            hint.textContent = '⚠ 该目录在工作区内，部分脚本可能无法正常写入日志或更新，建议换到工作区外。';
+            hint.hidden = false;
+          } else {
+            hint.textContent = '';
+            hint.hidden = true;
+          }
         }
         modeSel.onchange = updateModeUi;
         sel.onchange = updateHint;
+        dirInput.oninput = () => {
+          rememberInstallDir(dirInput.value);
+          updateHint();
+        };
         updateModeUi();
+
+        dirPickBtn.onclick = async () => {
+          const original = dirPickBtn.textContent;
+          dirPickBtn.disabled = true;
+          dirPickBtn.textContent = '选择中…';
+          try {
+            const res = await gamesRequest('/api/games/pick-dir', {
+              title: '选择游戏安装目录',
+              initial_dir: dirInput.value.trim(),
+            });
+            if (res && res.path) {
+              dirInput.value = res.path;
+              rememberInstallDir(res.path);
+              updateHint();
+            } else if (res && res.ok === false) {
+              hint.textContent = (res.error || '没能打开文件夹选择框') + '；也可以直接手填路径。';
+              hint.hidden = false;
+            }
+          } catch (err) {
+            hint.textContent = '打开文件夹选择框失败：' + String(err) + '；也可以直接手填路径。';
+            hint.hidden = false;
+          } finally {
+            dirPickBtn.disabled = false;
+            dirPickBtn.textContent = original;
+          }
+        };
 
         mcSave.onclick = async () => {
           mcSave.disabled = true;
@@ -248,15 +317,17 @@
                 in_queue: queueChk.checked,
               }
             : {
-                id: sel.value,
+                id: mode === 'install' ? sel.value : '',
                 mode: mode,
                 path: mode === 'link' ? pathInput.value.trim() : '',
+                dir: mode === 'install' ? dirInput.value.trim() : '',
                 in_queue: queueChk.checked,
               };
           try {
             const res = await gamesRequest('/api/games/add', body);
             if (!res || !res.ok) {
               hint.textContent = '操作失败：' + (res && (res.error || res.message) ? (res.error || res.message) : '请检查参数');
+              hint.hidden = false;
               submitBtn.disabled = false;
               return;
             }
@@ -266,6 +337,7 @@
             await paint();
           } catch (err) {
             hint.textContent = '请求出错：' + String(err);
+            hint.hidden = false;
             submitBtn.disabled = false;
           }
         };
@@ -309,7 +381,7 @@
 
         const body = document.getElementById('gameReportsBody');
         if (!items.length) {
-          body.innerHTML = '<p class="muted">最近 7 天暂无运行战报。</p>';
+          body.innerHTML = '<p class="muted">最近 7 天还没有跑过日常。</p>';
           return;
         }
         items.forEach((rep) => {
@@ -556,7 +628,7 @@
         }
 
         if (!managerItems.length) {
-          list.innerHTML = '<p class="muted">还没有添加游戏。点右上角「+ 添加游戏」绑定本地脚本目录，或启用 MAA / M7A 扩展。</p>';
+          list.innerHTML = '<p class="muted">还没有交给我的游戏，点上面的「+ 添加游戏」绑定本地脚本目录，或启用 MAA / M7A 扩展。</p>';
           return;
         }
 
@@ -719,9 +791,7 @@
             }
             const runBtn = document.createElement('button');
             runBtn.type = 'button';
-            if (!(item.needs_setup && item.has_setup)) {
-              runBtn.className = 'primary';
-            }
+            // 顶部「开始队列」已是本页唯一主按钮；卡片里的单跑改成次要样式（2026-12-08）。
             runBtn.textContent = '单跑日常';
             runBtn.onclick = async () => {
               runBtn.disabled = true;

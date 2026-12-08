@@ -159,10 +159,19 @@
               '<div class="mm-card-title"><h3>一键预设模板</h3><span class="mm-pill">点击填入或微调</span></div>' +
               '<div class="mm-card-actions"><button type="button" id="scRefresh">刷新</button></div>' +
             '</div>' +
-            '<div class="form-actions" id="scPresets" style="margin-bottom:12px">' +
-              '<button type="button" data-preset="morning-briefing">早安简报（每天 08:30）</button>' +
-              '<button type="button" data-preset="evening-review">晚间复盘（每天 22:00）</button>' +
-              '<button type="button" data-preset="weekly-digest">每周信息追踪（周一 09:00）</button>' +
+            '<div class="sc-preset-grid" id="scPresets">' +
+              '<button type="button" class="sc-preset-card" data-preset="morning-briefing">' +
+                '<span class="sc-preset-top"><b>早安简报</b><span class="sc-preset-time">每天 08:30</span></span>' +
+                '<span class="sc-preset-desc">汇总天气、未完成待办与约定</span>' +
+              '</button>' +
+              '<button type="button" class="sc-preset-card" data-preset="evening-review">' +
+                '<span class="sc-preset-top"><b>晚间复盘</b><span class="sc-preset-time">每天 22:00</span></span>' +
+                '<span class="sc-preset-desc">回顾今日进展，整理明日提醒</span>' +
+              '</button>' +
+              '<button type="button" class="sc-preset-card" data-preset="weekly-digest">' +
+                '<span class="sc-preset-top"><b>每周信息追踪</b><span class="sc-preset-time">周一 09:00</span></span>' +
+                '<span class="sc-preset-desc">按关键词梳理一周动态</span>' +
+              '</button>' +
             '</div>' +
           '</div>' +
           '<div class="hb-section">' +
@@ -181,19 +190,31 @@
                 '<option value="interval">每隔 N 分钟</option>' +
                 '<option value="once">单次定点</option>' +
               '</select></label>' +
-              '<label id="scAtWrap">时间（HH:MM）<input type="text" id="scAt" value="08:30" placeholder="08:30" /></label>' +
-              '<label id="scDaysWrap" hidden>星期几（1=周一…7=周日，逗号分隔）<input type="text" id="scDays" value="1" placeholder="1,3,5" /></label>' +
+              '<label id="scAtWrap">执行时间<input type="time" class="sc-native-input" id="scAt" value="08:30" /></label>' +
+              '<div id="scDaysWrap" class="sc-days-field span-2" hidden>' +
+                '<span class="sc-field-label">重复星期</span>' +
+                '<div class="sc-day-pills" id="scDayPills" role="group" aria-label="选择星期">' +
+                  '<button type="button" class="sc-day-pill is-on" data-day="1" aria-pressed="true">一</button>' +
+                  '<button type="button" class="sc-day-pill" data-day="2" aria-pressed="false">二</button>' +
+                  '<button type="button" class="sc-day-pill" data-day="3" aria-pressed="false">三</button>' +
+                  '<button type="button" class="sc-day-pill" data-day="4" aria-pressed="false">四</button>' +
+                  '<button type="button" class="sc-day-pill" data-day="5" aria-pressed="false">五</button>' +
+                  '<button type="button" class="sc-day-pill" data-day="6" aria-pressed="false">六</button>' +
+                  '<button type="button" class="sc-day-pill" data-day="7" aria-pressed="false">日</button>' +
+                '</div>' +
+                '<input type="hidden" id="scDays" value="1" />' +
+              '</div>' +
               '<label id="scIntWrap" hidden>间隔分钟（最少 15）<input type="number" id="scInterval" min="15" max="10080" value="60" /></label>' +
-              '<label id="scOnceWrap" hidden>定点时间（YYYY-MM-DD HH:MM）<input type="text" id="scRunAt" placeholder="2026-12-07 09:00" /></label>' +
+              '<label id="scOnceWrap" hidden>定点时间<input type="datetime-local" class="sc-native-input" id="scRunAt" /></label>' +
               '<label>错过补跑策略<select id="scMisfire"><option value="run_once_within_2h">2 小时内补跑 1 次</option><option value="skip">关机错过直接跳过</option></select></label>' +
             '</div>' +
-            '<div id="scSourcesWrap" style="margin-top:10px">' +
-              '<div class="muted" style="margin-bottom:6px">简报素材来源（单源失败自动容错跳过）：</div>' +
-              '<div style="display:flex;flex-wrap:wrap;gap:12px">' +
-                '<label class="check-inline"><input type="checkbox" class="sc-src" value="weather" checked /> 今日天气</label>' +
-                '<label class="check-inline"><input type="checkbox" class="sc-src" value="todo" checked /> 未完成待办</label>' +
-                '<label class="check-inline"><input type="checkbox" class="sc-src" value="profile_promises" checked /> 长期档案约定</label>' +
-                '<label class="check-inline"><input type="checkbox" class="sc-src" value="kb_recent" /> 本地知识库</label>' +
+            '<div id="scSourcesWrap" class="sc-sources-wrap">' +
+              '<div class="sc-field-label">简报素材来源<span class="sc-field-hint">单源失败自动跳过</span></div>' +
+              '<div class="sc-chip-row">' +
+                '<label class="sc-chip"><input type="checkbox" class="sc-src" value="weather" checked /><span>今日天气</span></label>' +
+                '<label class="sc-chip"><input type="checkbox" class="sc-src" value="todo" checked /><span>未完成待办</span></label>' +
+                '<label class="sc-chip"><input type="checkbox" class="sc-src" value="profile_promises" checked /><span>长期档案约定</span></label>' +
+                '<label class="sc-chip"><input type="checkbox" class="sc-src" value="kb_recent" /><span>本地知识库</span></label>' +
               '</div>' +
               '<label style="display:block;margin-top:8px">附带网页搜索关键词（可选，每行一条，最多 2 条）<textarea id="scWebQ" rows="2" placeholder="留空则不联网搜索"></textarea></label>' +
             '</div>' +
@@ -257,6 +278,28 @@
       if (scTypeEl) scTypeEl.onchange = syncScFields;
       syncScFields();
 
+      const syncDayPillsFromInput = () => {
+        const raw = (document.getElementById('scDays').value || '').split(',').map((s) => s.trim()).filter(Boolean);
+        const active = new Set(raw);
+        panelEl.querySelectorAll('#scDayPills .sc-day-pill').forEach((btn) => {
+          const on = active.has(btn.getAttribute('data-day'));
+          btn.classList.toggle('is-on', on);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+      };
+      panelEl.querySelectorAll('#scDayPills .sc-day-pill').forEach((btn) => {
+        btn.onclick = () => {
+          const on = !btn.classList.contains('is-on');
+          btn.classList.toggle('is-on', on);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+          const picked = Array.from(panelEl.querySelectorAll('#scDayPills .sc-day-pill.is-on'))
+            .map((b) => b.getAttribute('data-day'))
+            .filter(Boolean);
+          document.getElementById('scDays').value = picked.join(',');
+        };
+      });
+      syncDayPillsFromInput();
+
       const fillScForm = (task, isPreset) => {
         document.getElementById('scId').value = isPreset ? '' : (task.id || '');
         document.getElementById('scName').value = task.name || '';
@@ -265,8 +308,10 @@
         document.getElementById('scKind').value = sched.kind || 'daily';
         document.getElementById('scAt').value = sched.at || '08:30';
         document.getElementById('scDays').value = (sched.days || []).join(',');
+        syncDayPillsFromInput();
         document.getElementById('scInterval').value = sched.interval_minutes || 60;
-        document.getElementById('scRunAt').value = sched.run_at || '';
+        const rawRunAt = (sched.run_at || '').trim();
+        document.getElementById('scRunAt').value = rawRunAt ? rawRunAt.replace(' ', 'T').slice(0, 16) : '';
         document.getElementById('scType').value = act.type || 'briefing';
         document.getElementById('scPrompt').value = act.prompt || '';
         document.getElementById('scWebQ').value = (act.web_queries || []).join('\n');
@@ -318,7 +363,7 @@
               at: (document.getElementById('scAt').value || '').trim(),
               days: (document.getElementById('scDays').value || '').trim(),
               interval_minutes: Number(document.getElementById('scInterval').value || 0),
-              run_at: (document.getElementById('scRunAt').value || '').trim(),
+              run_at: (document.getElementById('scRunAt').value || '').trim().replace('T', ' '),
             },
             action: {
               type: document.getElementById('scType').value,

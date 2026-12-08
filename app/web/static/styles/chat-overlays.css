@@ -177,13 +177,21 @@
   background: var(--panel);
   color: var(--text-soft);
 }
-/* 「游戏」卡片里的任务参数（details 折叠） */
+/* 「游戏」卡片里的任务参数（details 折叠）
+   2026-12-08：去掉灰底和外框，只留一条上分隔线，避免白卡里再套灰盒。 */
 .panel .game-config {
   margin-top: 12px;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel-2);
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.panel .game-config[open],
+.panel .ext-config-box[open] {
+  padding-bottom: 4px;
+  background: transparent;
 }
 .panel .game-config > summary {
   cursor: pointer;
@@ -196,13 +204,15 @@
   margin-top: 10px;
 }
 
-/* 「扩展」卡片里的设置：同样做成通栏内嵌面板 */
+/* 「扩展」卡片里的设置：同上，只用分隔线分区 */
 .panel .ext-config-box {
   margin-top: 12px;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel-2);
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .panel .ext-config-box > summary {
   cursor: pointer;
@@ -241,15 +251,26 @@ header button.mode-chip::after {
   opacity: 0.6;
   transform: translateY(-1px);
 }
+/* 2026-12-08：对话模式胶囊改为跟随主题色，不再写死青绿，避免和靛蓝等主题冲突 */
 header button.mode-chip[data-mode="chat"] {
-  color: #0f766e;
-  border-color: rgba(13, 148, 136, 0.35);
-  background: rgba(13, 148, 136, 0.08);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 header button.mode-chip[data-mode="chat"]:hover {
-  color: #0f766e;
-  border-color: rgba(13, 148, 136, 0.55);
-  background: rgba(13, 148, 136, 0.14);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+:root[data-mode="dark"] header button.mode-chip[data-mode="chat"] {
+  color: var(--accent-bright);
+  border-color: color-mix(in srgb, var(--accent-bright) 34%, transparent);
+  background: color-mix(in srgb, var(--accent-bright) 12%, transparent);
+}
+:root[data-mode="dark"] header button.mode-chip[data-mode="chat"]:hover {
+  color: var(--accent-bright);
+  border-color: color-mix(in srgb, var(--accent-bright) 54%, transparent);
+  background: color-mix(in srgb, var(--accent-bright) 20%, transparent);
 }
 header button.mode-chip[data-mode="work"] {
   color: #b45309;
@@ -260,6 +281,11 @@ header button.mode-chip[data-mode="work"]:hover {
   color: #92400e;
   border-color: rgba(245, 158, 11, 0.6);
   background: rgba(245, 158, 11, 0.16);
+}
+:root[data-mode="dark"] header button.mode-chip[data-mode="work"] {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(251, 191, 36, 0.12);
 }
 
 .mode-menu {

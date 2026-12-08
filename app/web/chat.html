@@ -50,7 +50,10 @@
       <button id="railOpen" class="rail-open" type="button" aria-label="打开侧边栏" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
       </button>
-      <div class="avatar" id="avatar">🐟</div>
+      <div class="avatar-wrap">
+        <div class="avatar" id="avatar">🐟</div>
+        <span class="avatar-presence" aria-hidden="true"></span>
+      </div>
       <div class="who">
         <h1 id="botName"></h1>
         <p><span id="turns">0 条对话</span></p>

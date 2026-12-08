@@ -30,10 +30,11 @@
   min-height: 34px;
   padding: 0 14px;
   border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  color: var(--text-soft);
-  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  background: var(--card-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: var(--text);
+  font-weight: 500;
 }
 .panel button.cache-toggle:hover {
   background: var(--panel-hover);
@@ -273,18 +274,30 @@
   font-size: 13px;
   padding: 0 30px 0 10px;
 }
+/* 2026-12-08：保存栏不再独占一张白卡。平时透明、跟在内容后面；
+   有未保存改动（按钮带 .is-dirty）时才贴底悬浮，并浮起一张卡片提醒。
+   没有改动时也贴底的话，透明按钮会压在长卡片的边框上。 */
 .hb-save {
   max-width: 720px;
   margin: 14px 0 0;
   padding: 12px 18px;
   border-radius: 14px;
-  border: 1px solid var(--line-subtle);
-  background: var(--panel-solid);
-  box-shadow: var(--shadow-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  transition: background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.hb-save:has(button.is-dirty) {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  border-color: var(--line-subtle);
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-card);
 }
 .hb-save[hidden] {
   display: none;
@@ -815,9 +828,9 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line-subtle);
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-subtle);
 }
 .mm-card-head {
   display: flex;
@@ -868,7 +881,34 @@
   margin-bottom: 8px;
 }
 .mm-sum-editor {
-  min-height: 150px;
+  min-height: 120px;
+  max-height: 320px;
+}
+.mm-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0;
+}
+.mm-skel i {
+  display: block;
+  height: 14px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text) 6%, transparent) 0%,
+    color-mix(in srgb, var(--text) 12%, transparent) 50%,
+    color-mix(in srgb, var(--text) 6%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  animation: mm-skel-wave 1.3s ease-in-out infinite;
+}
+.mm-skel i:nth-child(1) { width: 72%; }
+.mm-skel i:nth-child(2) { width: 92%; }
+.mm-skel i:nth-child(3) { width: 54%; }
+@keyframes mm-skel-wave {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
 }
 .mm-card-foot {
   display: flex;
@@ -879,7 +919,7 @@
 }
 .mm-note {
   margin: 10px 0 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
   color: var(--muted);
 }
@@ -888,6 +928,26 @@
 }
 .panel .mm-fold {
   margin: 0;
+  /* 2026-12-08：折叠段不再自带灰底、外框和内阴影（来自通用 .panel details），
+     底色交给外层白卡；单独放在 hb-section 里的用分隔线分区。 */
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.panel .mm-fold[open] {
+  padding: 0;
+  background: transparent;
+}
+.panel .hb-section > .mm-fold {
+  border-top: 1px solid var(--line-subtle);
+}
+.panel .hb-section > .mm-fold > summary {
+  padding: 14px 2px;
+}
+.panel .hb-section > .mm-fold > .mm-fold-body {
+  padding: 4px 2px 8px;
 }
 .panel .mm-fold > summary {
   display: flex;
@@ -1056,6 +1116,16 @@
 }
 .ext-manifest-fold {
   margin-top: 8px;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.ext-manifest-fold[open] {
+  padding-bottom: 4px;
+  background: transparent;
 }
 .ext-manifest-fold > summary {
   cursor: pointer;
@@ -1218,22 +1288,34 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+/* 2026-12-08：状态指示改成圆点加文字，不再像输入框 */
 .game-status-pill {
   display: inline-flex;
   align-items: center;
+  gap: 7px;
   height: 28px;
-  padding: 0 12px;
+  padding: 0 4px;
   border-radius: 999px;
-  font-size: 12px;
-  color: var(--muted);
-  background: var(--panel);
-  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--text-soft);
+  background: transparent;
+  border: 0;
+}
+.game-status-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+  flex: none;
 }
 .game-status-pill.is-running {
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
   font-weight: 500;
+}
+.game-status-pill.is-running::before {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 /* 会话列表页：标题与新建同行、头像圆角、按钮对齐与整卡可点 */
@@ -1517,14 +1599,27 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--mark) 12%, var(--panel));
   color: var(--mark);
   font-size: 12px;
   font-weight: 700;
   line-height: 1;
+}
+.provider-mark svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+:root[data-mode="dark"] .provider-chip[data-id="kimi"] .provider-mark,
+:root[data-mode="dark"] .provider-chip[data-id="openrouter"] .provider-mark,
+:root[data-mode="dark"] .provider-chip[data-id="opencode"] .provider-mark,
+:root[data-mode="dark"] .provider-chip[data-id="openai"] .provider-mark,
+:root[data-mode="dark"] .provider-chip[data-id="xai"] .provider-mark {
+  background: color-mix(in srgb, var(--text) 12%, var(--panel));
+  color: var(--text);
 }
 .start-field {
   display: flex;
@@ -1654,7 +1749,7 @@
   width: 140px;
   height: 6px;
   border-radius: 999px;
-  background: var(--line);
+  background: color-mix(in srgb, var(--text) 14%, transparent);
   overflow: hidden;
 }
 .game-progress-fill {
@@ -1699,6 +1794,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.game-add-form[hidden],
+.game-add-form [hidden] {
+  display: none !important;
 }
 .game-add-form label {
   display: flex;
@@ -1775,4 +1874,176 @@
 }
 .game-update-dot {
   font-size: 11px;
+}
+
+/* —— 定时任务表单改版（2026-12-08） —— */
+.form-grid > [hidden],
+.hb-section > [hidden] {
+  display: none !important;
+}
+
+.sc-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.panel .sc-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  min-height: 0;
+  text-align: left;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-input);
+  box-shadow: none;
+}
+.panel .sc-preset-card:hover {
+  background: var(--card-bg);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.sc-preset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  font-size: 13px;
+}
+.sc-preset-top b {
+  font-weight: 600;
+  color: var(--text);
+}
+.sc-preset-time {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.sc-preset-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.panel input.sc-native-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--line) 76%, var(--text) 12%);
+  background-color: var(--surface-input);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+.panel input.sc-native-input:focus {
+  outline: none;
+  background-color: var(--card-bg);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.sc-days-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sc-field-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-soft);
+}
+.sc-field-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.sc-day-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.panel .sc-day-pill {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid var(--line-strong);
+  background: var(--card-bg);
+  color: var(--text-soft);
+  box-shadow: none;
+}
+.panel .sc-day-pill.is-on {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent, #ffffff);
+}
+
+.sc-sources-wrap {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sc-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.panel .sc-chip {
+  position: relative;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.panel .sc-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.panel .sc-chip input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+.panel .sc-chip:has(input:checked) {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent, #ffffff);
+}
+.panel .sc-chip:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .sc-preset-grid {
+    grid-template-columns: 1fr;
+  }
 }

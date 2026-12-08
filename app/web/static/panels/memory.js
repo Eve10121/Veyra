@@ -17,27 +17,27 @@
         '</div>' +
         '<div id="mPaneSession">' +
           '<div class="form-card mm-card">' +
+            '<div class="mm-sess-bar">' +
+              '<label class="ps-sess-wrap"><span>当前查看对话</span><select id="mPick" title="选一个对话，看它的记忆"></select></label>' +
+              '<span class="mm-pill" id="mBodyHint">读取中…</span>' +
+            '</div>' +
             '<div class="mm-search-row">' +
               '<input type="text" id="mQ" class="mm-search-input" placeholder="搜索全部对话与记忆笔记关键词…" />' +
               '<button type="button" class="primary" id="mGo">搜索</button>' +
               '<button type="button" id="mQClear" hidden>清空</button>' +
             '</div>' +
             '<div class="mem-body mm-results" id="mResults"></div>' +
-            '<div class="mm-sess-bar">' +
-              '<label class="ps-sess-wrap"><span>当前查看对话</span><select id="mPick" title="选一个对话，看它的记忆"></select></label>' +
-              '<span class="mm-pill" id="mBodyHint">读取中…</span>' +
-            '</div>' +
           '</div>' +
           '<div class="form-card mm-card">' +
             '<div class="mm-card-head">' +
               '<div class="mm-card-title"><h3>长期档案</h3><span class="mm-pill" id="mProfHint"></span></div>' +
               '<div class="mm-card-actions">' +
-                '<button type="button" class="primary" id="mProfAdd">新增一条</button>' +
-                '<button type="button" id="mProfSave">保存</button>' +
+                '<button type="button" id="mProfAdd">新增一条</button>' +
+                '<button type="button" class="primary" id="mProfSave">保存</button>' +
               '</div>' +
             '</div>' +
             '<div class="mm-status-line"><span class="status" id="mProfStatus"></span></div>' +
-            '<div class="mem-list" id="mProfList"><p class="muted">读取中…</p></div>' +
+            '<div class="mem-list" id="mProfList"><div class="mm-skel" aria-label="读取中"><i></i><i></i><i></i></div></div>' +
             '<p class="mm-note">每轮自动带入系统提示，不会被摘要压缩覆盖；钉住的条目模型不会自动改写。</p>' +
           '</div>' +
           '<div class="form-card mm-card">' +
@@ -768,6 +768,8 @@
       };
       document.getElementById('mProfSave').onclick = () => saveProfileItems();
 
+      const mSumArea = document.getElementById('mSumEditText');
+      if (mSumArea) mSumArea.addEventListener('input', () => fitSummaryEditor(mSumArea));
       // —— 改摘要（会被下次压缩重写，所以只算"可改"）——
       document.getElementById('mSumEditSave').onclick = async () => {
         const status = document.getElementById('mSumEditStatus');
@@ -921,11 +923,18 @@
       }
     }
 
+    function fitSummaryEditor(area) {
+      if (!area) return;
+      area.style.height = 'auto';
+      area.style.height = Math.min(320, Math.max(120, area.scrollHeight + 4)) + 'px';
+    }
+
     function paintSummaryEditor(key, text) {
       const area = document.getElementById('mSumEditText');
       if (!area) return;
       area.value = text || '';
       area.dataset.key = key || '';
+      fitSummaryEditor(area);
       const hint = document.getElementById('mSumEditHint');
       if (hint) hint.textContent = `${(text || '').length} 字`;
     }
