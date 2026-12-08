@@ -49,6 +49,7 @@ PRESERVE_FILES = frozenset({"config.yaml", "config.yml", "config.json", "setting
 _state_lock = threading.RLock()
 _cancel_event = threading.Event()
 _active_responses: set[Any] = set()
+_active_extract_proc: Any = None
 _state: dict[str, Any] = {
     "state": "idle",  # idle | checking | downloading | extracting | done | cancelled | failed
     "game_id": "",
@@ -354,27 +355,159 @@ def safe_extract_zip(
                     on_progress(idx, total)
 
 
-def safe_extract_7z(archive: Path, dest: Path) -> None:
-    """调用 7z.exe / 7zr.exe 解压 .7z。"""
-    exe = find_7z_executable()
-    if exe is None:
+def find_7z_extractors() -> list[tuple[str, Path]]:
+    """按优先级探测可用的 .7z 解压工具：7-Zip → WinRAR → Bandizip → 系统 tar（bsdtar）。"""
+    found: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+
+    def _add(kind: str, path: Path | str | None) -> None:
+        if not path:
+            return
+        p = Path(path)
+        if not p.is_file():
+            return
+        key = str(p).lower()
+        if key in seen:
+            return
+        seen.add(key)
+        found.append((kind, p))
+
+    exe_7z = find_7z_executable()
+    if exe_7z is not None:
+        _add("7z", exe_7z)
+
+    pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    pf86 = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+
+    _add("winrar", shutil.which("WinRAR"))
+    _add("winrar", pf / "WinRAR" / "WinRAR.exe")
+    _add("winrar", pf86 / "WinRAR" / "WinRAR.exe")
+
+    _add("bandizip", shutil.which("bz"))
+    _add("bandizip", pf / "Bandizip" / "bz.exe")
+    _add("bandizip", pf86 / "Bandizip" / "bz.exe")
+
+    _add("tar", shutil.which("tar"))
+    return found
+
+
+def _build_7z_command(kind: str, exe: Path, archive: Path, dest: Path) -> list[str]:
+    if kind == "7z":
+        return [str(exe), "x", "-y", f"-o{dest}", str(archive)]
+    if kind == "winrar":
+        dest_dir = str(dest).rstrip("\\/") + os.sep
+        return [str(exe), "x", "-ibck", "-y", str(archive), dest_dir]
+    if kind == "bandizip":
+        return [str(exe), "x", "-y", f"-o:{dest}", str(archive)]
+    if kind == "tar":
+        return [str(exe), "-xf", str(archive), "-C", str(dest)]
+    raise RuntimeError(f"不支持的解压器类型：{kind}")
+
+
+def _scan_dir_stats(root: Path) -> tuple[int, int]:
+    """快速统计目录内已解压的文件数量与总字节数（忽略写入中的瞬态错误）。"""
+    files = 0
+    total_bytes = 0
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            files += 1
+                            total_bytes += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return files, total_bytes
+
+
+def safe_extract_7z(
+    archive: Path,
+    dest: Path,
+    *,
+    on_7z_progress: Callable[[int, int], None] | None = None,
+) -> None:
+    """自动使用 7-Zip / WinRAR / Bandizip / 系统 tar 解压 .7z，支持实时进度轮询与取消终止。"""
+    global _active_extract_proc
+    extractors = find_7z_extractors()
+    if not extractors:
         raise RuntimeError(
-            "该游戏安装包为 .7z 格式，未检测到 7-Zip。请安装 7-Zip 或将 7zr.exe 放到 data/tools/7zr.exe 后重试。"
+            "该游戏安装包为 .7z 格式，未检测到 7-Zip / WinRAR / Bandizip / 系统 tar。"
+            "请安装 7-Zip 或 WinRAR，或将 7zr.exe 放到 data/tools/7zr.exe 后重试。"
         )
     dest.mkdir(parents=True, exist_ok=True)
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    proc = subprocess.run(
-        [str(exe), "x", "-y", f"-o{dest}", str(archive)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=creationflags,
-        timeout=600,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[:200]
-        raise RuntimeError(f"7z 解压失败（退出码 {proc.returncode}）：{detail}")
+    errors: list[str] = []
+    for kind, exe in extractors:
+        if _cancel_event.is_set():
+            raise InterruptedError("已取消解压")
+        cmd = _build_7z_command(kind, exe, archive, dest)
+        proc: Any = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+            )
+            with _state_lock:
+                _active_extract_proc = proc
+            deadline = time.monotonic() + 600.0
+            last_report = 0.0
+            while proc.poll() is None:
+                if _cancel_event.is_set():
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=3)
+                    except Exception:  # noqa: BLE001
+                        try:
+                            proc.kill()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    raise InterruptedError("已取消解压")
+                now = time.monotonic()
+                if now >= deadline:
+                    try:
+                        proc.kill()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    errors.append(f"{kind}（解压超时）")
+                    proc = None
+                    break
+                if on_7z_progress is not None and now - last_report >= 0.8:
+                    last_report = now
+                    files, nbytes = _scan_dir_stats(dest)
+                    on_7z_progress(files, nbytes)
+                time.sleep(0.35)
+            if proc is None:
+                continue
+            stdout, stderr = proc.communicate(timeout=5)
+            if proc.returncode == 0:
+                if on_7z_progress is not None:
+                    files, nbytes = _scan_dir_stats(dest)
+                    on_7z_progress(files, nbytes)
+                return
+            detail = (stderr or stdout or "").strip()[:160]
+            errors.append(f"{kind}（退出码 {proc.returncode}）：{detail}")
+        except InterruptedError:
+            raise
+        except OSError as exc:
+            errors.append(f"{kind}: {exc}")
+            continue
+        finally:
+            with _state_lock:
+                if _active_extract_proc is proc:
+                    _active_extract_proc = None
+    raise RuntimeError(f".7z 解压失败（已尝试 {len(extractors)} 个工具）：{'；'.join(errors)}")
 
 
 def _unwrap_top_dir(extracted_dir: Path, *, strip_top_dir: bool) -> Path:
@@ -452,6 +585,7 @@ def extract_archive_to_target(
     *,
     strip_top_dir: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
+    on_7z_progress: Callable[[int, int], None] | None = None,
 ) -> None:
     """根据扩展名在目标盘同级临时目录安全解压并快速应用到托管目标目录。"""
     target_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -465,7 +599,7 @@ def extract_archive_to_target(
         if lower.endswith(".zip"):
             safe_extract_zip(archive, stage, on_progress=on_progress)
         elif lower.endswith(".7z"):
-            safe_extract_7z(archive, stage)
+            safe_extract_7z(archive, stage, on_7z_progress=on_7z_progress)
         else:
             raise RuntimeError(f"暂不支持的压缩包格式：{archive.name}")
         content_root = _unwrap_top_dir(stage, strip_top_dir=strip_top_dir)
@@ -720,12 +854,18 @@ def cancel() -> tuple[bool, str]:
             return False, "当前没有进行中的安装或更新任务。"
         _cancel_event.set()
         resps = list(_active_responses)
+        ext_proc = _active_extract_proc
     for resp in resps:
         try:
             resp.close()
         except Exception:  # noqa: BLE001
             pass
-    return True, "已请求取消当前下载。"
+    if ext_proc is not None:
+        try:
+            ext_proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+    return True, "已请求取消当前安装任务。"
 
 
 def start_install(
@@ -770,7 +910,7 @@ def start_install(
         )
 
     def _worker() -> None:
-        base_managed = Path(managed_dir) if managed_dir is not None else game_queue.MANAGED_DIR
+        base_managed = game_queue.managed_root(managed_dir)
         target_dir = base_managed / gid
         cur_state = game_queue.load_state(state_file=state_file, catalog_dir=catalog_dir)
         cur_entry = cur_state["games"].get(gid) or {}
@@ -795,7 +935,8 @@ def start_install(
             _download_file(info["url"], archive_path, int(info.get("size") or 0), data_dir=data_dir)
             if _cancel_event.is_set():
                 raise InterruptedError("已取消下载")
-            _set_state(state="extracting", speed_bps=0, percent=0, message=f"正在安全解压 {info['name']}…")
+            archive_size = archive_path.stat().st_size if archive_path.is_file() else int(info.get("size") or 0)
+            _set_state(state="extracting", speed_bps=0, percent=5, message=f"正在安全解压 {info['name']}…")
 
             def _on_extract(done_files: int, total_files: int) -> None:
                 pct = min(100, int(done_files * 100 / total_files)) if total_files > 0 else 100
@@ -804,11 +945,20 @@ def start_install(
                     message=f"正在解压 {info['name']}（{pct}% · {done_files}/{total_files} 个文件）",
                 )
 
+            def _on_7z_extract(file_count: int, extracted_bytes: int) -> None:
+                est_total = max(archive_size * 3.5, 1.0)
+                pct = min(96, max(5, int(extracted_bytes * 100 / est_total))) if archive_size > 0 else 50
+                _set_state(
+                    percent=pct,
+                    message=f"正在解压 {info['name']}（已解压 {file_count} 个文件 · {_fmt_size(extracted_bytes)}）",
+                )
+
             extract_archive_to_target(
                 archive_path,
                 target_dir,
                 strip_top_dir=bool(info.get("strip_top_dir", False)),
                 on_progress=_on_extract,
+                on_7z_progress=_on_7z_extract,
             )
             game_queue.add_game(
                 gid,
@@ -816,6 +966,7 @@ def start_install(
                 path=str(target_dir),
                 in_queue=in_queue if not cur_entry else bool(cur_entry.get("in_queue", True)),
                 version=info["version"],
+                managed_dir=base_managed,
                 state_file=state_file,
                 catalog_dir=catalog_dir,
             )
@@ -879,6 +1030,12 @@ def start_update(
         return False, f"尚未添加游戏：{game_id}"
     if entry.get("mode") != "managed":
         return False, "仅托管安装的游戏支持应用内覆盖更新，本地绑定目录请自行更新以免覆盖您的文件。"
+    if managed_dir is None:
+        # 就地更新：目标根取已安装目录的父目录，这样旧版位置（data/games/installed）
+        # 和用户自定义目录都不会被“更新”到别处去。
+        stored = str(entry.get("path") or "").strip()
+        if stored:
+            managed_dir = Path(stored).parent
     return start_install(
         gid,
         source_pref=source_pref,

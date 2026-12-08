@@ -1157,3 +1157,98 @@ def test_launch_setup_uac_elevation_fallback():
         ):
             ok_fail, msg_fail = game_queue.launch_setup("zzz-od", state_file=state_file, catalog_dir=cat_dir)
             assert ok_fail is False and "提权" in msg_fail
+
+
+def test_link_mode_auto_detects_game_from_directory():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        cat_dir = tmp_path / "catalog"
+        cat_dir.mkdir()
+        state_file = tmp_path / "games_state.json"
+        _write_manifest(cat_dir, "okww", "鸣潮", cli_exe="ok-ww.exe")
+
+        game_dir = tmp_path / "ok-ww"
+        game_dir.mkdir()
+        (game_dir / "ok-ww.exe").write_text("fake", encoding="utf-8")
+
+        ok, _, entry = game_queue.add_game(
+            "", mode="link", path=str(game_dir), state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok is True and entry is not None
+        assert entry["id"] == "okww"
+
+        empty_dir = tmp_path / "unknown"
+        empty_dir.mkdir()
+        ok_bad, msg_bad, _ = game_queue.add_game(
+            "", mode="link", path=str(empty_dir), state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok_bad is False and "自定义本地脚本" in msg_bad
+
+
+def test_installer_7z_supports_winrar_and_tar_fallback():
+    from services import game_installer
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        archive = tmp_path / "pkg.7z"
+        archive.write_bytes(b"7z")
+        dest = tmp_path / "out"
+        fake_rar = tmp_path / "WinRAR.exe"
+        fake_tar = tmp_path / "tar.exe"
+        fake_rar.write_text("x", encoding="utf-8")
+        fake_tar.write_text("x", encoding="utf-8")
+
+        rar_cmd = game_installer._build_7z_command("winrar", fake_rar, archive, dest)
+        assert rar_cmd[:4] == [str(fake_rar), "x", "-ibck", "-y"]
+        assert rar_cmd[-1].endswith(os.sep)
+
+        tar_cmd = game_installer._build_7z_command("tar", fake_tar, archive, dest)
+        assert tar_cmd == [str(fake_tar), "-xf", str(archive), "-C", str(dest)]
+
+        called: list[list[str]] = []
+        progress_seen: list[tuple[int, int]] = []
+
+        class FakeProc:
+            def __init__(self, cmd):
+                self._cmd = cmd
+                self._polls = 0
+                self.returncode = 1 if cmd[0] == str(fake_rar) else 0
+
+            def poll(self):
+                self._polls += 1
+                if self._polls == 1 and self.returncode == 0:
+                    (dest / "hello.txt").write_text("extracted", encoding="utf-8")
+                    return None
+                return self.returncode
+
+            def communicate(self, timeout=None):
+                return ("", "rar err" if self.returncode else "")
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                pass
+
+        def fake_popen(cmd, **_kw):
+            called.append(cmd)
+            return FakeProc(cmd)
+
+        game_installer._cancel_event.clear()
+        with (
+            mock.patch.object(
+                game_installer,
+                "find_7z_extractors",
+                return_value=[("winrar", fake_rar), ("tar", fake_tar)],
+            ),
+            mock.patch.object(game_installer.subprocess, "Popen", side_effect=fake_popen),
+        ):
+            game_installer.safe_extract_7z(
+                archive,
+                dest,
+                on_7z_progress=lambda f, b: progress_seen.append((f, b)),
+            )
+            assert len(called) == 2
+            assert called[0][0] == str(fake_rar)
+            assert called[1][0] == str(fake_tar)
+            assert progress_seen and progress_seen[-1][0] == 1 and progress_seen[-1][1] == 9

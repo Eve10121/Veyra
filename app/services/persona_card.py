@@ -14,7 +14,6 @@ import base64
 import json
 import os
 import re
-import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +21,7 @@ from typing import Any
 
 import media
 from agent_core import images as img_mod
-from services import persona, ui_prefs, versions
+from services import folder_picker, persona, ui_prefs, versions
 
 SCHEMA = "veyra.persona.card.v1"
 MAX_CARD_BYTES = 2 * 1024 * 1024  # 2 MB
@@ -61,27 +60,7 @@ def _safe_filename(name: str) -> str:
 
 def pick_export_folder(title: str = "选择人设卡片导出文件夹") -> str:
     """在 Windows 上弹出原生文件夹选择框，返回用户选择的目录路径（取消返回空串）。"""
-    if os.name != "nt":
-        return ""
-    safe_title = str(title or "").replace("'", "''")
-    script = (
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        f"$d.Description = '{safe_title}'; "
-        "$d.ShowNewFolderButton = $true; "
-        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
-    )
-    try:
-        proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        return str(proc.stdout or "").strip()
-    except Exception:  # noqa: BLE001
-        return ""
+    return folder_picker.pick_folder(title)
 
 
 def save_card_to_dir(card: dict[str, Any], directory: str | Path, filename: str) -> Path:

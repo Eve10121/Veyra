@@ -2,9 +2,12 @@ r"""游戏面板 HTTP 路由：兼容旧版 `/api/games` 与 `/api/games/stop`�
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from urllib.parse import parse_qs, unquote
 
-from services import game_installer, game_queue, game_reports, games
+from paths import WORKSPACE
+from services import folder_picker, game_installer, game_queue, game_reports, games
 
 from .http import json_reply, read_json
 
@@ -15,6 +18,7 @@ def register(router) -> None:
     router.get("/api/games/catalog")(get_catalog)
     router.post("/api/games/scan")(scan_games)
     router.post("/api/games/add")(add_game)
+    router.post("/api/games/pick-dir")(pick_dir)
     router.post("/api/games/check-updates")(check_updates)
     router.get("/api/games/install-status")(install_status)
     router.post("/api/games/install-cancel")(cancel_install)
@@ -54,7 +58,50 @@ def stop_game(handler) -> None:
 
 
 def get_catalog(handler) -> None:
-    json_reply(handler, {"ok": True, "items": game_queue.QUEUE.catalog_view()})
+    json_reply(
+        handler,
+        {
+            "ok": True,
+            "items": game_queue.QUEUE.catalog_view(),
+            # 在线安装的默认根目录与“不建议装进工作区”的判定基准，交给前端预填与告警。
+            "managed_dir": str(game_queue.MANAGED_DIR),
+            "legacy_managed_dir": str(game_queue.LEGACY_MANAGED_DIR),
+            "workspace": str(WORKSPACE),
+        },
+    )
+
+
+def pick_dir(handler) -> None:
+    """弹宿主原生的文件夹选择框，返回绝对路径。
+
+    浏览器拿不到用户所选目录的真实路径（`<input type="file">` 只给文件名，
+    `showDirectoryPicker` 在 WebView2 里不可用），所以只能由宿主进程弹框。
+    """
+    try:
+        payload = read_json(handler)
+    except Exception:  # noqa: BLE001
+        payload = {}
+    title = str(payload.get("title") or "").strip() or "选择游戏安装目录"
+    initial_dir = str(payload.get("initial_dir") or "").strip()
+    status, chosen = folder_picker.pick_folder_status(title, initial_dir=initial_dir)
+    if status == "unsupported":
+        json_reply(
+            handler,
+            {"ok": False, "error": "当前系统不支持原生目录选择，请手动填写路径。"},
+            400,
+        )
+        return
+    if status == "failed":
+        json_reply(
+            handler,
+            {"ok": False, "error": "没能打开文件夹选择框（可能被安全软件拦截），请直接手动填写路径。"},
+            500,
+        )
+        return
+    if status == "cancelled" or not chosen:
+        json_reply(handler, {"ok": True, "cancelled": True, "path": ""})
+        return
+    json_reply(handler, {"ok": True, "cancelled": False, "path": chosen})
 
 
 def scan_games(handler) -> None:
@@ -99,10 +146,28 @@ def add_game(handler) -> None:
         return
     if mode == "install":
         source_pref = str(payload.get("source") or "auto").strip().lower()
+        managed_dir: Path | None = None
+        raw_dir = str(payload.get("dir") or payload.get("managed_dir") or "").strip()
+        if raw_dir:
+            candidate = Path(os.path.expandvars(os.path.expanduser(raw_dir)))
+            if not candidate.is_absolute():
+                json_reply(
+                    handler,
+                    {"ok": False, "error": "安装目录请填绝对路径，例如 D:\\Games\\Veyra。"},
+                    400,
+                )
+                return
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                json_reply(handler, {"ok": False, "error": f"无法创建安装目录：{exc}"}, 400)
+                return
+            managed_dir = candidate
         ok, message = game_installer.start_install(
             game_id,
             source_pref=source_pref,
             in_queue=bool(payload.get("in_queue", True)),
+            managed_dir=managed_dir,
         )
         json_reply(
             handler,

@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from paths import ASSETS_DIR, CONFIG_DIR, DATA_DIR
+from paths import ASSETS_DIR, CONFIG_DIR, DATA_DIR, GAMES_DIR
 from services import emulator_boot
 from services import extensions as ext_assets
 from services import game_lock
@@ -35,8 +35,35 @@ logger = logging.getLogger("game_queue")
 
 CATALOG_DIR: Path = ASSETS_DIR / "games"
 STATE_FILE: Path = CONFIG_DIR / "games_state.json"
-MANAGED_DIR: Path = DATA_DIR / "games" / "installed"
+# 托管安装根目录：用户本地应用数据，不放工作区（见 paths.GAMES_DIR 的说明）。
+MANAGED_DIR: Path = GAMES_DIR
+# 旧版默认位置，只为兼容已经装在这里的目录——识别、更新、删除都还要认它。
+LEGACY_MANAGED_DIR: Path = DATA_DIR / "games" / "installed"
 DEFAULT_RESET_HOUR = 5
+
+
+def managed_root(managed_dir: Path | str | None = None) -> Path:
+    """托管安装的根目录；未指定时用默认根。"""
+    return Path(managed_dir) if managed_dir else MANAGED_DIR
+
+
+def managed_roots(managed_dir: Path | str | None = None) -> list[Path]:
+    """所有可能装着托管程序的根目录，按优先级去重（含旧版位置）。"""
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for raw in (managed_dir, MANAGED_DIR, LEGACY_MANAGED_DIR):
+        if not raw:
+            continue
+        try:
+            resolved = Path(raw).expanduser().resolve()
+        except OSError:
+            continue
+        key = str(resolved).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(resolved)
+    return roots
 
 _state_lock = threading.RLock()
 
@@ -253,6 +280,32 @@ def load_state(*, state_file: Path | None = None, catalog_dir: Path | None = Non
         return _sync_extension_entries(raw, cat)
 
 
+def _detect_game_in_dir(target: Path, catalog: list[dict[str, Any]]) -> str | None:
+    """根据目录内可执行文件与目录名自动识别对应的内置游戏 ID。"""
+    import fnmatch
+
+    best_id: str | None = None
+    best_score = 0
+    folder_low = target.name.lower()
+    for m in catalog:
+        score = 0
+        cli = str(m.get("cli_exe") or "").strip()
+        gui = str(m.get("gui_exe") or "").strip()
+        if cli and (target / cli).is_file():
+            score += 3
+        if gui and gui != cli and (target / gui).is_file():
+            score += 2
+        for pat in m.get("detect_folders") or []:
+            leaf = str(pat).replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if leaf and fnmatch.fnmatch(folder_low, leaf):
+                score += 1
+                break
+        if score > best_score:
+            best_score = score
+            best_id = str(m["id"])
+    return best_id if best_score >= 2 else None
+
+
 def add_game(
     game_id: str,
     *,
@@ -260,15 +313,12 @@ def add_game(
     path: str = "",
     in_queue: bool = True,
     version: str = "",
+    managed_dir: Path | str | None = None,
     state_file: Path | None = None,
     catalog_dir: Path | None = None,
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """添加游戏到管家（支持 link 绑定本地目录，或 managed 托管目录）。"""
     cat = catalog_map(catalog_dir)
-    gid = resolve_game_id(game_id, list(cat.values()))
-    if not gid or gid not in cat:
-        return False, f"清单里没有这个游戏：{game_id}", None
-    manifest = cat[gid]
     norm_mode = str(mode or "link").strip().lower()
     if norm_mode not in ("link", "managed", "extension"):
         return False, f"不支持的安装模式：{mode}", None
@@ -282,8 +332,24 @@ def add_game(
         if not target.is_dir():
             return False, f"目录不存在：{target}", None
         resolved_path = str(target.resolve())
-    elif norm_mode == "managed":
-        target = MANAGED_DIR / gid
+        gid = resolve_game_id(game_id, list(cat.values())) if str(game_id or "").strip() else ""
+        if not gid:
+            detected = _detect_game_in_dir(target.resolve(), list(cat.values()))
+            if not detected:
+                return (
+                    False,
+                    "未在该目录内识别出内置游戏脚本，请检查目录路径，或改用「自定义本地脚本」手动填写入口。",
+                    None,
+                )
+            gid = detected
+    else:
+        gid = resolve_game_id(game_id, list(cat.values()))
+
+    if not gid or gid not in cat:
+        return False, f"清单里没有这个游戏：{game_id}", None
+    manifest = cat[gid]
+    if norm_mode == "managed":
+        target = managed_root(managed_dir) / gid
         resolved_path = str(target)
 
     with _state_lock:
@@ -495,8 +561,8 @@ def _detect_game_dir(
     managed_dir: Path | None = None,
 ) -> Path | None:
     gid = manifest["id"]
-    # 1. 先看托管目录与 manifest 明确声明的固定路径
-    direct_candidates: list[Path] = [(managed_dir or MANAGED_DIR) / gid]
+    # 1. 先看托管目录（默认根 + 旧版根）与 manifest 明确声明的固定路径
+    direct_candidates: list[Path] = [root / gid for root in managed_roots(managed_dir)]
     for raw in manifest.get("detect_paths") or []:
         expanded = os.path.expandvars(os.path.expanduser(str(raw)))
         if "%" not in expanded:
@@ -598,9 +664,11 @@ def remove_game(
 
     deleted_dir = False
     if delete_files and mode == "managed" and stored_path:
-        root = (Path(managed_dir) if managed_dir is not None else MANAGED_DIR).resolve()
         target = Path(stored_path).resolve()
-        if root in target.parents and target.is_dir():
+        allowed = [root for root in managed_roots(managed_dir) if target != root]
+        in_known_root = any(root in target.parents for root in allowed)
+        is_custom_game_subdir = target != target.parent and target.name.lower() == gid.lower()
+        if (in_known_root or is_custom_game_subdir) and target.is_dir():
             try:
                 shutil.rmtree(target)
                 deleted_dir = True
