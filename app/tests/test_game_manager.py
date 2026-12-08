@@ -1027,3 +1027,133 @@ def test_needs_setup_blocks_run_and_diagnoses_common_errors():
             ["ERROR | 获取 UV 路径失败，请运行安装程序。"], 1, manifest, game_dir
         )
         assert d2 is not None and "初始化环境" in d2
+
+
+def test_game_queue_run_force_param_and_skip_hint():
+    runtimes = game_tools.active_runtimes()
+    work_rt = next(rt for rt in runtimes if rt.name == "game_queue_work")
+    run_tool = next(t for t in work_rt.tools if t.name == "game_queue_run")
+    assert "force" in run_tool.parameters
+
+    calls: list[tuple[list[str] | None, bool]] = []
+
+    def fake_start(wanted=None, *, force=False, **_kw):
+        calls.append((wanted, force))
+        if not force:
+            return False, "以下游戏今日已完成，已跳过：绝区零（一条龙）。"
+        return True, "已启动 绝区零（一条龙）。"
+
+    with mock.patch.object(game_queue.QUEUE, "start", side_effect=fake_start):
+        r_skip = run_tool.handler(games="zzz-od", force=False)
+        assert "force=true" in r_skip
+        assert calls[-1] == (["zzz-od"], False)
+
+        r_bool = run_tool.handler(games="zzz-od", force=True)
+        assert "已启动" in r_bool
+        assert calls[-1] == (["zzz-od"], True)
+
+        r_str = run_tool.handler(games="zzz-od", force="true")
+        assert "已启动" in r_str
+        assert calls[-1] == (["zzz-od"], True)
+
+        r_one = run_tool.handler(games="zzz-od", force="1")
+        assert "已启动" in r_one
+        assert calls[-1] == (["zzz-od"], True)
+
+
+def test_generic_runner_rejects_fast_empty_exit_zero():
+    import threading
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        with mock.patch.object(game_lock, "LOCK_FILE", tmp_path / "game-auto.lock"):
+            game_dir = tmp_path / "silent_game"
+            game_dir.mkdir()
+            if os.name == "nt":
+                cli_name = "silent.cmd"
+                (game_dir / cli_name).write_text("@echo off\nexit /b 0\n", encoding="utf-8")
+            else:
+                cli_name = "silent.sh"
+                p = game_dir / cli_name
+                p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                p.chmod(0o755)
+
+            manifest = {
+                "id": "silent_game",
+                "name": "闪退测试",
+                "cli_exe": cli_name,
+                "cli_args": [],
+            }
+            res = game_queue.GenericGameRunner().run(
+                manifest, game_dir, cancel_event=threading.Event()
+            )
+            assert res.ok is False
+            assert res.exit_code == 0
+            assert res.error == "exited_too_fast"
+            assert "未标记为已完成" in res.summary
+
+
+def test_launch_setup_uac_elevation_fallback():
+    with tempfile.TemporaryDirectory() as td:
+        tmp_path = Path(td)
+        cat_dir = tmp_path / "catalog"
+        cat_dir.mkdir()
+        state_file = tmp_path / "games_state.json"
+        game_dir = tmp_path / "zzz-od"
+        game_dir.mkdir()
+        (game_dir / "OneDragon-Launcher.exe").write_text("fake", encoding="utf-8")
+        (game_dir / "OneDragon-Installer.exe").write_text("fake", encoding="utf-8")
+
+        manifest = {
+            "id": "zzz-od",
+            "name": "绝区零（一条龙）",
+            "cli_exe": "OneDragon-Launcher.exe",
+            "setup_exe": "OneDragon-Installer.exe",
+            "requires_admin": True,
+        }
+        (cat_dir / "zzz-od.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        ok, _, _ = game_queue.add_game(
+            "zzz-od", mode="link", path=str(game_dir), state_file=state_file, catalog_dir=cat_dir
+        )
+        assert ok
+
+        if os.name != "nt":
+            with mock.patch.object(game_queue.subprocess, "Popen") as mock_popen:
+                ok_s, _ = game_queue.launch_setup("zzz-od", state_file=state_file, catalog_dir=cat_dir)
+                assert ok_s is True and mock_popen.call_count == 1
+            return
+
+        import ctypes
+
+        shell_calls: list[tuple] = []
+
+        def fake_shell_ok(*args):
+            shell_calls.append(args)
+            return 42
+
+        with mock.patch.object(ctypes.windll.shell32, "ShellExecuteW", side_effect=fake_shell_ok):
+            ok_adm, msg_adm = game_queue.launch_setup("zzz-od", state_file=state_file, catalog_dir=cat_dir)
+            assert ok_adm is True and "初始化安装器" in msg_adm
+            assert len(shell_calls) == 1 and shell_calls[0][1] == "runas"
+
+        # requires_admin=False 但 Popen 抛 winerror=740 时回退提权
+        manifest["requires_admin"] = False
+        (cat_dir / "zzz-od.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        err_740 = OSError("elevation required")
+        err_740.winerror = 740
+        shell_calls.clear()
+        with (
+            mock.patch.object(game_queue.subprocess, "Popen", side_effect=err_740),
+            mock.patch.object(ctypes.windll.shell32, "ShellExecuteW", side_effect=fake_shell_ok),
+        ):
+            ok_fb, _ = game_queue.launch_setup("zzz-od", state_file=state_file, catalog_dir=cat_dir)
+            assert ok_fb is True
+            assert len(shell_calls) == 1 and shell_calls[0][1] == "runas"
+
+        # ShellExecuteW 返回 <= 32 时判失败
+        with (
+            mock.patch.object(game_queue.subprocess, "Popen", side_effect=err_740),
+            mock.patch.object(ctypes.windll.shell32, "ShellExecuteW", return_value=5),
+        ):
+            ok_fail, msg_fail = game_queue.launch_setup("zzz-od", state_file=state_file, catalog_dir=cat_dir)
+            assert ok_fail is False and "提权" in msg_fail

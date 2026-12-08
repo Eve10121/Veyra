@@ -715,13 +715,27 @@ def launch_setup(
     exe_path = Path(folder_str) / setup_exe
     if not exe_path.is_file():
         return False, f"找不到初始化安装器：{exe_path}"
+    def _launch_setup_elevated() -> tuple[bool, str]:
+        import ctypes
+
+        rc = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", str(exe_path), None, str(exe_path.parent), 1
+        )
+        if rc <= 32:
+            return False, f"启动初始化安装器失败或已取消提权（返回码 {rc}）。"
+        return True, f"已启动 {manifest['name']} 初始化安装器，请按向导完成环境部署。"
+
     try:
+        if os.name == "nt" and manifest.get("requires_admin"):
+            return _launch_setup_elevated()
         subprocess.Popen(
             [str(exe_path)],
             cwd=str(exe_path.parent),
             env=_prepare_child_env(Path(folder_str), exe_path),
         )
     except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 740:
+            return _launch_setup_elevated()
         return False, f"启动初始化安装器失败：{exc}"
     return True, f"已启动 {manifest['name']} 初始化安装器，请按向导完成环境部署。"
 
@@ -1112,6 +1126,7 @@ class GenericGameRunner:
                         error="emulator_boot_failed",
                     )
 
+            started = time.monotonic()
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(run_cwd),
@@ -1174,7 +1189,19 @@ class GenericGameRunner:
                     error="timeout",
                 )
             code = int(proc.returncode or 0)
+            elapsed_s = time.monotonic() - started
             if code == 0:
+                if elapsed_s < 8.0 and not any(line.strip() for line in tail):
+                    return RunResult(
+                        ok=False,
+                        exit_code=0,
+                        summary=(
+                            f"进程在 {elapsed_s:.1f}s 内退出且无日志输出，"
+                            "疑似启动器闪退、缺少首次初始化或需要管理员提权，未标记为已完成"
+                        ),
+                        tail_logs=tail,
+                        error="exited_too_fast",
+                    )
                 last_line = _pick_meaningful_line(tail, ok=True)
                 return RunResult(
                     ok=True,

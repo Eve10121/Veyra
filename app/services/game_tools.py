@@ -18,6 +18,7 @@ ENV_PROMPT_READ = (
 ENV_PROMPT_WORK = (
     "当主人要一次性清多个游戏的日常（如「把今天日常队列跑一遍」「帮我清方舟和鸣潮日常」），"
     "使用 `game_queue_run` 启动多游戏队列；要停止当前队列时使用 `game_queue_stop`。"
+    "跑整条日常队列时默认 `force=false` 跳过今日已完成；当主人明确点名跑某款已完成游戏或要求重跑时传 `force=true`。"
     "如果主人明确只提单个已装扩展的高阶能力（如查星铁面板、改 M7A 配置），继续用对应扩展工具。"
 )
 
@@ -38,6 +39,7 @@ def active_runtimes() -> list[ExtensionRuntime]:
                 "done": "今日已完成",
                 "pending": "待执行",
                 "failed": "上次失败",
+                "needs_setup": "待初始化",
                 "not_installed": "未安装",
             }
             for it in items:
@@ -58,11 +60,20 @@ def active_runtimes() -> list[ExtensionRuntime]:
                 )
         return "\n".join(lines)
 
-    def _run(games: str = "") -> str:
+    def _run(games: str = "", force: bool | str = False) -> str:
         raw = str(games or "").strip()
         wanted = [seg.strip() for seg in raw.replace("，", ",").split(",") if seg.strip()] if raw else None
-        ok, message = game_queue.QUEUE.start(wanted, force=False)
-        return message if ok else f"未能启动队列：{message}"
+        if isinstance(force, bool):
+            force_flag = force
+        else:
+            force_flag = str(force or "").strip().lower() in ("true", "1", "yes")
+        ok, message = game_queue.QUEUE.start(wanted, force=force_flag)
+        if ok:
+            return message
+        reply = f"未能启动队列：{message}"
+        if not force_flag and "已完成" in message:
+            reply += "（如需强制重跑，请传 force=true 再调用 game_queue_run）"
+        return reply
 
     def _stop() -> str:
         ok, message = game_queue.QUEUE.stop()
@@ -97,9 +108,14 @@ def active_runtimes() -> list[ExtensionRuntime]:
             ExtensionTool(
                 ext="game_queue",
                 name="game_queue_run",
-                description="启动全部或指定几款今日未完成的游戏日常队列。games 留空表示按队列顺序跑全部未完成游戏，也可传逗号分隔的游戏名或 ID（如 maa,okww）。",
+                description=(
+                    "启动全部或指定几款游戏日常队列。games 留空表示按队列顺序跑全部未完成游戏，"
+                    "也可传逗号分隔的游戏名或 ID（如 maa,okww）。跑整条日常队列默认 force=false 跳过今日已完成；"
+                    "当主人明确点名跑某款已完成游戏或要求重跑时传 force=true。"
+                ),
                 parameters={
                     "games": "可选：逗号分隔的游戏 ID 或名称（留空则运行队列中全部今日未完成的游戏）",
+                    "force": "可选：是否强制重跑今日已完成的游戏（true/false，默认 false；点名重跑某款已完成游戏时传 true）",
                 },
                 required=[],
                 handler=_run,
