@@ -19,7 +19,7 @@
     ]
   },
   "version": "1",
-  "description": "接三月七小助手（M7A）：星铁日常、清体力、周常，走它的 m7a.exe",
+  "description": "三月七小助手（M7A）：星铁日常、清体力与周常",
   "aliases": [
     "星铁",
     "崩铁",
@@ -32,32 +32,32 @@
   "features": [
     {
       "key": "feat_daily",
-      "label": "允许跑星铁日常（每日实训 / 清体力）",
+      "label": "允许跑星铁日常",
       "hint": "关掉之后 m7a_daily 会拒绝执行",
       "default": true
     },
     {
       "key": "feat_weekly",
-      "label": "允许跑周常（差分宇宙 / 模拟宇宙 / 混沌回忆等）",
+      "label": "允许跑周常",
       "hint": "这些一次可能跑一两个小时，默认关",
       "default": false
     },
     {
       "key": "feat_update",
-      "label": "允许做更新类操作（更新小助手 / 游戏 / 各组件）",
+      "label": "允许做更新类操作",
       "hint": "会下载并替换文件；更新小助手本体可能改变它的命令行行为，默认关",
       "default": false
     },
     {
       "key": "feat_config_write",
-      "label": "允许她改配置文件（config.yaml）",
+      "label": "允许她改配置文件",
       "hint": "一次只能改一个键、改前备份；路径/账号/令牌/定时/自启这类一律拒绝。默认关",
       "default": false
     }
   ],
   "config": {
     "m7a_dir": {
-      "label": "三月七小助手安装目录（里面要有 m7a.exe；留空会提示去填）",
+      "label": "三月七小助手安装目录",
       "type": "string",
       "default": ""
     },

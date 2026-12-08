@@ -12,16 +12,63 @@ import re
 from pathlib import Path
 from typing import Any
 
-from paths import CONFIG_DIR
+from paths import CONFIG_DIR, DATA_DIR
 
 from services import i18n_packs, live2d_models
 
 FILE = CONFIG_DIR / "ui.json"
+FONTS_DIR = DATA_DIR / "fonts"
+FONT_MIMES: dict[str, str] = {
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+}
+_FONT_LABELS: dict[str, str] = {
+    "LXGWWenKaiGBScreen": "霞鹜文楷屏幕阅读版",
+    "LXGWWenKaiScreen": "霞鹜文楷屏幕阅读版（通用）",
+    "LXGWWenKaiMonoGBScreen": "霞鹜文楷等宽屏幕版",
+    "LXGWWenKaiMonoScreen": "霞鹜文楷等宽屏幕版（通用）",
+}
+
+
+def discover_fonts(fonts_dir: Path | None = None) -> list[dict[str, str]]:
+    """扫描 data\\fonts 下的本地字体文件（不进仓库，用户放入即自动识别）。"""
+    root = fonts_dir or FONTS_DIR
+    if not root.is_dir():
+        return []
+    found: list[dict[str, str]] = []
+    for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not item.is_file():
+            continue
+        if item.suffix.lower() not in FONT_MIMES:
+            continue
+        found.append({
+            "file": item.name,
+            "label": _FONT_LABELS.get(item.stem, item.stem),
+        })
+    return found
+
+
+def resolve_font(filename: str, fonts_dir: Path | None = None) -> tuple[Path, str] | None:
+    """按单段文件名解析本地字体路径与 MIME，拒绝任何路径穿越。"""
+    name = (filename or "").strip()
+    if not name or "/" in name or "\\" in name or ".." in name or Path(name).name != name:
+        return None
+    mime = FONT_MIMES.get(Path(name).suffix.lower())
+    if not mime:
+        return None
+    root = (fonts_dir or FONTS_DIR).resolve()
+    target = (root / name).resolve()
+    if target.parent != root or not target.is_file():
+        return None
+    return target, mime
 
 DEFAULTS: dict[str, Any] = {
     # zh 是原文；en 走 app.js 的老字典；其余代码要装语言包（见 services\i18n_packs.py）
     "language": "zh",
     "font_size": "normal",  # small | normal | large
+    "font_family": "",      # 空 = 系统默认；非空 = data\fonts 下的单段字体文件名
     "voice_enabled": False,
     "voice_mode": "hold",  # hold | toggle
     "voice_auto_send": True,
@@ -248,6 +295,17 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
                 continue
             values[key] = text or live2d_models.STATIC
             continue
+        if key == "font_family":
+            name = str(raw).strip()
+            if not name:
+                values[key] = ""
+            elif "/" in name or "\\" in name or ".." in name or Path(name).name != name:
+                errors.append("font_family 只能是单段字体文件名")
+            elif Path(name).suffix.lower() not in FONT_MIMES:
+                errors.append("font_family 仅支持 ttf / otf / woff2 / woff")
+            else:
+                values[key] = name
+            continue
         if key == "language":
             # 语言代码由语言包目录决定（内置 app\i18n + 用户 data\i18n）；
             # 认不出来的代码不落盘，免得下次启动下拉框显示一个空值
@@ -327,6 +385,8 @@ def describe() -> dict:
         "ranges": {key: {"min": low, "max": high} for key, (low, high) in RANGES.items()},
         # 可选的桌宠形象（前端下拉直接用；静态图永远在里面当兜底）
         "models": live2d_models.discover(),
+        # data\fonts 下的本地字体（前端下拉直接用，不进仓库）
+        "fonts": discover_fonts(),
         # 桌宠窗口目前仅支持 Windows（WebView2 宿主），Linux / macOS 暂未上线
         "pet_supported": os.name == "nt",
         # 语言包：当前语言 + 装了哪些（label 是母语名，count 是已翻条数）

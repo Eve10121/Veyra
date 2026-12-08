@@ -57,7 +57,7 @@
             '<label class="start-field"><span>网络代理</span>' +
               '<select id="stProxyMode">' +
                 '<option value="system">跟随系统代理</option>' +
-                '<option value="direct">直连（不走代理）</option>' +
+                '<option value="direct">直连</option>' +
                 '<option value="custom">自定义代理</option>' +
               '</select>' +
             '</label>' +
@@ -266,7 +266,7 @@
                 (it.name && it.name.toLowerCase().includes(query)))
             : items.slice();
           visibleItems = allowFollowChat && !query
-            ? [{ id: '', name: '跟聊天模型一样（留空）', context: null, isFollow: true }, ...matched]
+            ? [{ id: '', name: '跟聊天模型一样', context: null, isFollow: true }, ...matched]
             : matched;
 
           menuEl.replaceChildren();

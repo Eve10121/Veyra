@@ -41,8 +41,8 @@
               '</div>' +
               '<div class="form-grid">' +
                 '<label class="span-2">识别后端<select id="asrBackend">' +
-                  '<option value="auto">自动（本地优先 / 云端兜底）</option>' +
-                  '<option value="cloud">云端转写（OpenAI 兼容，填 Key 即用）</option>' +
+                  '<option value="auto">自动</option>' +
+                  '<option value="cloud">云端转写</option>' +
                   '<option value="sensevoice">本地 SenseVoice 服务</option>' +
                   '<option value="local">浏览器离线 Whisper</option>' +
                 '</select></label>' +
@@ -50,14 +50,21 @@
               '<div id="asrCloudBox" style="margin-top:12px">' +
                 '<div class="form-grid">' +
                   '<label class="span-2">云端服务预设<select id="asrCloudPreset">' +
-                    '<option value="">自定义（保持当前地址与模型）</option>' +
+                    '<option value="">自定义</option>' +
                     '<option value="siliconflow">硅基流动 SiliconFlow（FunAudioLLM/SenseVoiceSmall）</option>' +
                     '<option value="groq">Groq（whisper-large-v3-turbo）</option>' +
                     '<option value="openai">OpenAI（whisper-1）</option>' +
                   '</select></label>' +
                   '<label class="span-2">云端 API 地址<input id="asrCloudBase" type="text" placeholder="https://api.siliconflow.cn/v1" /></label>' +
                   '<label>转写模型<input id="asrCloudModel" type="text" placeholder="FunAudioLLM/SenseVoiceSmall" /></label>' +
-                  '<label>识别语言<input id="asrCloudLang" type="text" placeholder="zh（留空自动检测）" /></label>' +
+                  '<label>识别语言<select id="asrCloudLang">' +
+                    '<option value="">自动检测</option>' +
+                    '<option value="zh">中文</option>' +
+                    '<option value="en">英语</option>' +
+                    '<option value="ja">日语</option>' +
+                    '<option value="ko">韩语</option>' +
+                    '<option value="yue">粤语</option>' +
+                  '</select></label>' +
                   '<label class="span-2">API Key<input id="asrCloudKey" type="password" autocomplete="off" placeholder="sk-…" /></label>' +
                 '</div>' +
               '</div>' +
@@ -68,8 +75,8 @@
                     '<option value="base">whisper-base（约 75MB，均衡）</option>' +
                     '<option value="small">whisper-small（约 240MB，中文更准）</option>' +
                   '</select></label>' +
-                  '<div style="display:flex;align-items:flex-end;gap:8px">' +
-                    '<button type="button" id="asrDownloadBtn">一键下载离线模型</button>' +
+                  '<div style="display:flex;align-items:flex-end;align-self:end;gap:8px">' +
+                    '<button type="button" id="asrDownloadBtn" style="min-height:40px">一键下载离线模型</button>' +
                   '</div>' +
                 '</div>' +
                 '<p class="muted" id="asrDownloadStatus" style="margin:6px 0 0"></p>' +
@@ -144,14 +151,14 @@
               '<div class="form-grid">' +
                 '<label class="span-2">合成服务<input id="ttsEndpoint" placeholder="http://127.0.0.1:9880" /></label>' +
                 '<label class="span-2">参考音频<input id="ttsRef" placeholder="D:\\参考音频\\试听\\0_参考音频.wav" /></label>' +
-                '<details class="span-2"><summary class="muted">本地服务（自动拉起）</summary>' +
+                '<details class="span-2"><summary class="muted">本地服务</summary>' +
                   '<div class="form-grid">' +
                     '<label class="check-inline span-2">' +
                       '<input type="checkbox" id="ttsAuto" /> 打开应用时自动拉起' +
                     '</label>' +
                     '<label class="span-2">GPT-SoVITS 目录<input id="ttsHome" placeholder="D:\\gpt-sovits\\GPT-SoVITS-main" /></label>' +
                     '<label class="span-2">它的 python.exe<input id="ttsPython" placeholder="D:\\gpt-sovits\\venv\\Scripts\\python.exe" /></label>' +
-                    '<label class="span-2">推理配置（模型）<input id="ttsYaml" list="ttsVariants" placeholder="tts_infer_v4.yaml" /></label>' +
+                    '<label class="span-2">推理配置<input id="ttsYaml" list="ttsVariants" placeholder="tts_infer_v4.yaml" /></label>' +
                   '</div>' +
                   '<datalist id="ttsVariants"></datalist>' +
                   '<p class="muted" id="ttsYamlInfo"></p>' +
@@ -170,7 +177,7 @@
               '<h3 class="hb-section-title">云端接口配置</h3>' +
               '<div class="form-grid">' +
                 '<label>接口风格<select id="ttsCloudStyle">' +
-                  '<option value="openai">OpenAI 兼容（/audio/speech）</option>' +
+                  '<option value="openai">OpenAI 兼容</option>' +
                   '<option value="qwen">千问AI平台（DashScope）</option>' +
                 '</select></label>' +
                 '<label>接口地址<input id="ttsCloudBase" placeholder="https://anyaigc.ai/v1" /></label>' +
@@ -295,7 +302,17 @@
           if (asrEl('asrBackend')) asrEl('asrBackend').value = cfg.backend || 'auto';
           if (asrEl('asrCloudBase')) asrEl('asrCloudBase').value = cfg.cloud_base_url || '';
           if (asrEl('asrCloudModel')) asrEl('asrCloudModel').value = cfg.cloud_model || '';
-          if (asrEl('asrCloudLang')) asrEl('asrCloudLang').value = cfg.cloud_language || '';
+          if (asrEl('asrCloudLang')) {
+            const langSel = asrEl('asrCloudLang');
+            const langVal = cfg.cloud_language || '';
+            if (langVal && !Array.from(langSel.options).some((o) => o.value === langVal)) {
+              const opt = document.createElement('option');
+              opt.value = langVal;
+              opt.textContent = langVal;
+              langSel.appendChild(opt);
+            }
+            langSel.value = langVal;
+          }
           if (asrEl('asrCloudKey')) {
             asrEl('asrCloudKey').value = '';
             asrEl('asrCloudKey').placeholder = cfg.cloud_api_key_set ? cfg.cloud_api_key : 'sk-…';

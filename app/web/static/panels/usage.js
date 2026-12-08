@@ -77,7 +77,7 @@
         panelEl.innerHTML =
           '<h2>用量</h2>' +
           '<p class="muted">还没有记录</p>' +
-          `<p class="muted">价格表：${data.prices_path || '(未生成)'}（内置，随仓库更新）</p>`;
+          `<p class="muted">价格表：${data.prices_path || '(未生成)'}</p>`;
         return;
       }
       const card = (label, item) =>
@@ -139,7 +139,7 @@
         `<div class="usage-bars">${bars}</div>` +
         '<h3 style="margin:18px 0 8px;font-size:14px">分模型</h3>' +
         `<div class="usage-models">${rows}</div>` +
-        `<p class="muted">价格表：${data.prices_path}（内置，随仓库更新）` +
+        `<p class="muted">价格表：${data.prices_path}` +
         (data.prices_override ? `；本机覆盖：${data.prices_override}` : '') +
         `；匹配：${data.prices_match === 'exact' ? '精确' : '前缀'}。${data.note || ''}</p>`;
 

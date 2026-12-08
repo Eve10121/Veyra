@@ -35,14 +35,14 @@
           '<div class="form-card">' +
             '<div class="mcp-grid">' +
               '<label>名称<input id="mcpName" type="text" placeholder="filesystem" autocomplete="off" /></label>' +
-              '<label>传输<select id="mcpTransport"><option value="stdio">stdio</option><option value="http">HTTP（Streamable）</option></select></label>' +
+              '<label>传输<select id="mcpTransport"><option value="stdio">stdio</option><option value="http">HTTP</option></select></label>' +
               '<label class="mcp-wide">命令<input id="mcpCommand" type="text" placeholder="npx" autocomplete="off" /></label>' +
-              '<label class="mcp-wide">参数（每行一个）<textarea id="mcpArgs" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;D:/Notes"></textarea></label>' +
-              '<label>工作目录（可选）<input id="mcpCwd" type="text" placeholder="留空 = 当前目录" /></label>' +
+              '<label class="mcp-wide">参数<textarea id="mcpArgs" rows="3" placeholder="每行一个参数，例如：&#10;-y&#10;@modelcontextprotocol/server-filesystem&#10;D:/Notes"></textarea></label>' +
+              '<label>工作目录<input id="mcpCwd" type="text" placeholder="可选，留空为当前目录" /></label>' +
               '<label>超时（秒）<input id="mcpTimeout" type="number" min="1" max="600" value="60" /></label>' +
-              '<label>URL（HTTP 用）<input id="mcpUrl" type="text" placeholder="https://example.com/mcp" /></label>' +
-              '<label>风险级别<select id="mcpRisk"><option value="safe">safe</option><option value="confirm" selected>confirm（执行前询问）</option></select></label>' +
-              '<label class="check-inline mcp-wide"><input type="checkbox" id="mcpChatSafe" /> 对话模式也允许（只读工具通常可以）</label>' +
+              '<label>URL<input id="mcpUrl" type="text" placeholder="HTTP 模式填写，如 https://example.com/mcp" /></label>' +
+              '<label>风险级别<select id="mcpRisk"><option value="safe">safe</option><option value="confirm" selected>确认后执行</option></select></label>' +
+              '<label class="check-inline mcp-wide"><input type="checkbox" id="mcpChatSafe" /> 对话模式也允许</label>' +
               '<label class="mcp-wide">环境变量 JSON<textarea id="mcpEnv" rows="2" placeholder="{&quot;TOKEN&quot;: &quot;${MCP_TOKEN}&quot;}" ></textarea></label>' +
               '<label class="mcp-wide">Headers JSON<textarea id="mcpHeaders" rows="2" placeholder="{&quot;Authorization&quot;: &quot;Bearer ${MCP_TOKEN}&quot;}" ></textarea></label>' +
             '</div>' +

@@ -905,9 +905,7 @@
             box.className = 'game-config';
             if (openConfig.has(item.id)) box.open = true;
             const summary = document.createElement('summary');
-            summary.textContent = item.ext_name === 'maa'
-              ? '任务参数（留空跟随 MAA 设置）'
-              : '任务参数（留空使用默认设置）';
+            summary.textContent = '任务参数';
             box.append(summary);
             const grid = document.createElement('div');
             grid.className = 'ext-config';

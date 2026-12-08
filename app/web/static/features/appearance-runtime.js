@@ -120,6 +120,28 @@
       else if (darkQuery.addListener) darkQuery.addListener(onChange);
     }
 
+    const DEFAULT_FONT_SANS = '"Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
+
+    function applyCustomFont(filename) {
+      const name = String(filename || '').trim();
+      const root = document.documentElement;
+      let tag = document.getElementById('veyraCustomFont');
+      if (!name) {
+        if (tag) tag.remove();
+        root.style.removeProperty('--font-sans');
+        return;
+      }
+      if (!tag) {
+        tag = document.createElement('style');
+        tag.id = 'veyraCustomFont';
+        document.head.appendChild(tag);
+      }
+      const url = '/api/fonts/' + encodeURIComponent(name);
+      const css = `@font-face { font-family: "VeyraCustomFont"; src: url("${url}"); font-display: swap; }`;
+      if (tag.textContent !== css) tag.textContent = css;
+      root.style.setProperty('--font-sans', '"VeyraCustomFont", ' + DEFAULT_FONT_SANS);
+    }
+
     function applyUi(prefs) {
       const values = (prefs && prefs.values) || {};
       // 语言下拉的选项来自装了哪些语言包（后端扫描目录后给）
@@ -128,11 +150,15 @@
       }
       lastUiValues = Object.assign({}, values);
       applyAppearance(values);
+      applyCustomFont(values.font_family || '');
       const dict = I18N[values.language === 'en' ? 'en' : 'zh'];
-      // 字号：用 zoom 整体缩放（Chromium/WebView2 支持），比逐个改 px 稳
-      const scale = { small: '0.9', normal: '1', large: '1.1' }[values.font_size] || '1';
+      // 字号（2026-12-08）：不再用 zoom 整页缩放，只通过 --font-scale 与 data-font-size 缩放文字
+      const sizeKey = { small: 'small', normal: 'normal', large: 'large' }[values.font_size] || 'normal';
+      const scale = { small: '0.9', normal: '1', large: '1.12' }[sizeKey];
+      document.documentElement.dataset.fontSize = sizeKey;
+      document.documentElement.style.setProperty('--font-scale', scale);
       const shell = document.querySelector('.shell');
-      if (shell) shell.style.zoom = scale;
+      if (shell) shell.style.zoom = '';
       document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
         if (dict[btn.dataset.panel]) btn.textContent = dict[btn.dataset.panel];
       });

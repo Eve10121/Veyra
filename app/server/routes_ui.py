@@ -3,10 +3,11 @@ r"""界面偏好路由：GET /api/ui（读）、POST /api/ui（保存）。"""
 from __future__ import annotations
 
 import os
+from urllib.parse import unquote
 
 from services import i18n_packs, ui_prefs
 
-from .http import json_reply, read_json
+from .http import json_reply, read_json, send_bytes
 
 
 def register(router) -> None:
@@ -18,6 +19,8 @@ def register(router) -> None:
     router.post("/api/cache/clear")(clear_cache)
     # 语言包：/api/i18n/ja → data\i18n 或 app\i18n 下的 ja.json（合并后的）
     router.prefix("/api/i18n/")(get_i18n_pack)
+    # 本地自定义字体：/api/fonts/<name>.ttf → data\fonts\<name>.ttf
+    router.prefix("/api/fonts/")(get_font)
 
 
 def get_ui(handler) -> None:
@@ -32,6 +35,18 @@ def get_i18n_pack(handler) -> None:
         json_reply(handler, {"error": "没有这个语言包"}, 404)
         return
     json_reply(handler, pack)
+
+
+def get_font(handler) -> None:
+    """提供 data\\fonts 下的本地字体文件（强缓存，单段文件名防穿越）。"""
+    raw = handler.path.split("?", 1)[0][len("/api/fonts/"):].strip().strip("/")
+    name = unquote(raw)
+    hit = ui_prefs.resolve_font(name)
+    if not hit:
+        json_reply(handler, {"error": "没有这个字体文件"}, 404)
+        return
+    path, mime = hit
+    send_bytes(handler, path.read_bytes(), mime, cache="public, max-age=31536000, immutable")
 
 
 def _bridge(handler):

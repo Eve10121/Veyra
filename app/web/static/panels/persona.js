@@ -47,8 +47,8 @@
               '</div>' +
               '<textarea id="pCardText" readonly rows="6" style="width:100%;margin:6px 0"></textarea>' +
               '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0">' +
-                '<label class="check-inline"><input type="radio" name="pCardMode" value="new" checked /> 新建独立人格（推荐，不碰现有对话与记忆）</label>' +
-                '<label class="check-inline"><input type="radio" name="pCardMode" value="overwrite" /> 覆盖当前人格（自动生成版本快照可回滚）</label>' +
+                '<label class="check-inline"><input type="radio" name="pCardMode" value="new" checked /> 新建独立人格</label>' +
+                '<label class="check-inline"><input type="radio" name="pCardMode" value="overwrite" /> 覆盖当前人格</label>' +
                 '<label class="check-inline"><input type="checkbox" id="pCardApp" /> 同步应用主题外观</label>' +
               '</div>' +
               '<div class="form-actions">' +

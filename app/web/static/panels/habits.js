@@ -31,7 +31,7 @@
           '<label class="check-inline span-2">' +
             '<input type="checkbox" id="remoteOn" /> 允许手机/平板连进来' +
           '</label>' +
-          '<label class="span-2">手机地址（可自己改）' +
+          '<label class="span-2">手机地址' +
             '<input id="remoteUrl" list="remoteUrlList" spellcheck="false" placeholder="开启后这里显示；探测不对就手动填" />' +
             '<datalist id="remoteUrlList"></datalist>' +
           '</label>' +
@@ -45,10 +45,10 @@
         '<p class="muted" id="remoteHint" style="margin-top:12px">外网建议装 Tailscale：电脑和手机登录同一账号。</p>' +
         '<div class="hb-section" style="margin-top:16px">' +
           '<details class="mm-fold" id="pushRelayFold">' +
-            '<summary><span>手机离线推送转发（可选）</span><span class="mm-fold-tip">穿透安卓杀后台 / 支持 iOS Bark</span></summary>' +
+            '<summary><span>手机离线推送转发</span><span class="mm-fold-tip">穿透安卓杀后台 / 支持 iOS Bark</span></summary>' +
             '<div class="mm-fold-body" style="margin-top:10px">' +
               '<label class="check-inline" style="margin-bottom:8px;display:flex;align-items:center;gap:8px">' +
-                '<input type="checkbox" id="pushRelayOn" /> 开启外部推送转发（主动发言 / 定时简报 / 游戏日常战报）' +
+                '<input type="checkbox" id="pushRelayOn" /> 开启外部推送转发' +
               '</label>' +
               '<div class="form-grid">' +
                 '<label>推送通道<select id="pushRelayProvider">' +
@@ -58,7 +58,7 @@
                 '</select></label>' +
                 '<label>标题前缀<input id="pushRelayPrefix" type="text" maxlength="32" value="Veyra" placeholder="Veyra" /></label>' +
                 '<label class="span-2">推送地址<input id="pushRelayUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://ntfy.sh/你的私密主题名" /></label>' +
-                '<label class="span-2">Bearer 令牌（可选）<input id="pushRelayToken" type="password" autocomplete="off" placeholder="不需要鉴权可留空；已保存时留空保持不变" /></label>' +
+                '<label class="span-2">Bearer 令牌<input id="pushRelayToken" type="password" autocomplete="off" placeholder="不需要鉴权可留空；已保存时留空保持不变" /></label>' +
               '</div>' +
               '<div class="form-actions" style="margin-top:10px">' +
                 '<button type="button" id="pushRelaySave">保存推送配置</button>' +
@@ -76,6 +76,7 @@
           '<div class="form-grid">' +
             '<label>界面语言<select id="hbLang">' + i18nOptionsHtml() + '</select></label>' +
             '<label>字号<select id="hbSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option></select></label>' +
+            '<label>字体<select id="hbFont"><option value="">系统默认</option></select></label>' +
           '</div>' +
         '</div>' +
         '<div class="hb-section">' +
@@ -119,18 +120,18 @@
         '</div>' +
         '<div class="hb-section" id="hbCtxSection" hidden>' +
           '<details class="mm-fold" id="hbCtxFold">' +
-            '<summary><span>桌宠情境感知（Windows）</span><span class="mm-fold-tip">仅本地识别软件类型，不截图、不上传窗口内容</span></summary>' +
+            '<summary><span>桌宠情境感知</span><span class="mm-fold-tip">仅本地识别软件类型，不截图、不上传窗口内容</span></summary>' +
             '<div class="mm-fold-body" style="margin-top:10px">' +
               '<label class="check-inline" style="margin-bottom:8px;display:flex;align-items:center;gap:8px">' +
-                '<input type="checkbox" id="hbCtxOn" /> 开启桌宠轻量情境感知（久坐提醒 / 深夜关心 / 兴趣应用彩蛋）' +
+                '<input type="checkbox" id="hbCtxOn" /> 开启桌宠情境感知' +
               '</label>' +
               '<div class="form-grid">' +
-                '<label>久坐提醒阈值（45～180 分钟）<input type="number" id="hbCtxFocus" min="45" max="180" step="5" value="90" /></label>' +
-                '<label>深夜关心时间（HH:MM）<input type="text" id="hbCtxNight" value="23:30" placeholder="23:30" /></label>' +
-                '<label class="span-2">兴趣应用白名单（可选，逗号分隔进程名，如 genshinimpact,starrail）<input type="text" id="hbCtxApps" placeholder="留空则不启用应用彩蛋" autocomplete="off" spellcheck="false" /></label>' +
+                '<label>久坐提醒阈值（分钟）<input type="number" id="hbCtxFocus" min="45" max="180" step="5" value="90" /></label>' +
+                '<label>深夜关心时间<input type="text" id="hbCtxNight" value="23:30" placeholder="23:30" /></label>' +
+                '<label class="span-2">兴趣应用白名单<input type="text" id="hbCtxApps" placeholder="逗号分隔进程名，如 genshinimpact,starrail，留空不启用" autocomplete="off" spellcheck="false" /></label>' +
               '</div>' +
               '<label class="check-inline" style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
-                '<input type="checkbox" id="hbCtxLlm" /> 使用人设润色气泡（默认关闭，走零 Token 本地文案池）' +
+                '<input type="checkbox" id="hbCtxLlm" /> 使用人设润色气泡' +
               '</label>' +
               '<p class="mm-note">仅在桌宠窗口运行且非全屏、非勿扰时轻声冒泡；自动跳过密码管理器、网银与无痕窗口，全局 45 分钟冷却、每日最多 4 条。</p>' +
             '</div>' +
@@ -150,8 +151,9 @@
         '</div>' +
         '<label class="check-inline" style="display:flex;flex-direction:row;align-items:center;gap:10px;margin-top:12px">' +
           '<input type="checkbox" id="hbToolConfirm" /> ' +
-          '<span>执行高危工具前先问我（关程序 / 游戏脚本 / 写文件 / 桌面键鼠等）</span>' +
+          '<span>执行高危工具前先问我</span>' +
         '</label>' +
+        '<p class="mm-note" style="margin-top:4px">包括关闭程序、运行游戏脚本、写文件与桌面键鼠操作。</p>' +
         '</div>' +
         pane('schedules') +
           '<div class="hb-section">' +
@@ -181,7 +183,7 @@
             '<input type="hidden" id="scId" value="" />' +
             '<div class="form-grid">' +
               '<label>任务名称<input type="text" id="scName" placeholder="例如：每日早安简报" autocomplete="off" /></label>' +
-              '<label>执行模式<select id="scType"><option value="briefing">结构化简报（省 Token）</option><option value="agent_prompt">自由智能体指令</option></select></label>' +
+              '<label>执行模式<select id="scType"><option value="briefing">结构化简报</option><option value="agent_prompt">自由智能体指令</option></select></label>' +
               '<label>周期<select id="scKind">' +
                 '<option value="daily">每天</option>' +
                 '<option value="weekdays">工作日（周一～周五）</option>' +
@@ -216,12 +218,12 @@
                 '<label class="sc-chip"><input type="checkbox" class="sc-src" value="profile_promises" checked /><span>长期档案约定</span></label>' +
                 '<label class="sc-chip"><input type="checkbox" class="sc-src" value="kb_recent" /><span>本地知识库</span></label>' +
               '</div>' +
-              '<label style="display:block;margin-top:8px">附带网页搜索关键词（可选，每行一条，最多 2 条）<textarea id="scWebQ" rows="2" placeholder="留空则不联网搜索"></textarea></label>' +
+              '<label style="display:block;margin-top:8px">附带网页搜索关键词<textarea id="scWebQ" rows="2" placeholder="可选，每行一条，最多 2 条，留空不联网搜索"></textarea></label>' +
             '</div>' +
             '<label style="display:block;margin-top:8px">整理口吻 / 执行指令<textarea id="scPrompt" rows="3" placeholder="例如：用自然简短的口吻整理成早安简报，重点提醒今天要做的事。"></textarea></label>' +
             '<div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:8px">' +
               '<label class="check-inline"><input type="checkbox" id="scQuiet" checked /> 遵守勿扰时段</label>' +
-              '<label class="check-inline"><input type="checkbox" id="scWork" /> 允许调用工作工具（电脑操作/游戏脚本，默认关）</label>' +
+              '<label class="check-inline"><input type="checkbox" id="scWork" /> 允许调用工作工具</label>' +
             '</div>' +
             '<div class="form-actions" style="margin-top:10px">' +
               '<button type="button" class="primary" id="scSave">保存任务</button>' +
@@ -320,7 +322,7 @@
         document.getElementById('scWork').checked = !!task.allow_work_tools;
         const srcs = new Set(act.sources || []);
         panelEl.querySelectorAll('.sc-src').forEach((cb) => { cb.checked = srcs.has(cb.value); });
-        document.getElementById('scFormTitle').textContent = isPreset ? '从模板新建任务（可直接保存或微调）' : `编辑任务：${task.name || task.id}`;
+        document.getElementById('scFormTitle').textContent = isPreset ? '从模板新建任务' : `编辑任务：${task.name || task.id}`;
         syncScFields();
       };
 
@@ -771,6 +773,25 @@
       }
 
         document.getElementById('hbSize').value = d.values.font_size;
+        const fontSel = document.getElementById('hbFont');
+        if (fontSel) {
+          const fonts = Array.isArray(d.fonts) ? d.fonts : [];
+          fontSel.innerHTML = '<option value="">系统默认</option>';
+          fonts.forEach((f) => {
+            const opt = document.createElement('option');
+            opt.value = f.file;
+            opt.textContent = f.label || f.file;
+            fontSel.appendChild(opt);
+          });
+          const curFont = d.values.font_family || '';
+          if (curFont && !fonts.some((f) => f.file === curFont)) {
+            const opt = document.createElement('option');
+            opt.value = curFont;
+            opt.textContent = curFont;
+            fontSel.appendChild(opt);
+          }
+          fontSel.value = curFont;
+        }
         const cuaNow = d.values.cua_permission || 'off';
         document.getElementById('hbCuaMode').value = cuaNow;
         document.getElementById('hbCua').checked = cuaNow !== 'off';
@@ -827,7 +848,7 @@
           hbStatusEl.textContent = '有未保存的修改';
         }
       };
-      ['hbLang', 'hbSize', 'hbName', 'hbOwnerTitle', 'hbOwnerName',
+      ['hbLang', 'hbSize', 'hbFont', 'hbName', 'hbOwnerTitle', 'hbOwnerName',
        'hbCua', 'hbCuaMode', 'hbToolConfirm',
        'hbCtxOn', 'hbCtxFocus', 'hbCtxNight', 'hbCtxApps', 'hbCtxLlm'].forEach((id) => {
         const node = document.getElementById(id);
@@ -845,6 +866,7 @@
           await saveUi({
             language: document.getElementById('hbLang').value,
             font_size: document.getElementById('hbSize').value,
+            font_family: (document.getElementById('hbFont') && document.getElementById('hbFont').value) || '',
             bot_nickname: (document.getElementById('hbName').value || '').trim(),
             cua_permission: document.getElementById('hbCuaMode').value,
             tool_confirm_prompt: Boolean(

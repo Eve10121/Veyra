@@ -723,21 +723,20 @@
   align-self: flex-start;
 }
 .game-features {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 2px 16px;
-  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--line-subtle);
 }
-/* 游戏卡的功能开关：网格排布，开关在左、字在右。
-   2026-12-08：去掉每个开关的灰框，只在悬停时给一层淡底。 */
+/* 游戏卡的功能开关：自然流式换行，按文字实际宽度排版，避免短标签被拉出大块空白 */
 .panel .game-switch {
-  display: flex;
+  display: inline-flex;
   flex-direction: row;
   align-items: center;
-  gap: 10px;
-  padding: 8px 6px;
+  gap: 8px;
+  padding: 6px 10px 6px 6px;
   border-radius: 8px;
   background: transparent;
   border: 0;
@@ -748,6 +747,7 @@
   white-space: normal;
   line-height: 1.45;
   min-width: 0;
+  max-width: 100%;
   transition: border-color .15s, background .15s;
 }
 .panel .game-switch:hover {
@@ -758,7 +758,8 @@
 }
 @media (max-width: 760px) {
   .game-features {
-    grid-template-columns: 1fr;
+    flex-direction: column;
+    gap: 2px;
   }
   .panel .game-switch {
     flex: none;

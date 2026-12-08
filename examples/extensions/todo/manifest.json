@@ -2,7 +2,7 @@
   "api": 1,
   "kind": "tool",
   "version": "1",
-  "description": "待办清单：记、查、勾掉（存在扩展自己的目录里）",
+  "description": "待办清单：记录、查询和勾选待办",
   "envPrompt": "你有一个待办清单。master 说「记一下要买牛奶」「提醒我…（但不是定时）」这类要长期记着的事，用 add_todo；他问「还有什么事没做」用 list_todos；他说「那个做完了」先用 list_todos 找到编号，再 done_todo。这不是定时提醒，别和 add_reminder 混。",
   "tools": [
     {

@@ -84,6 +84,14 @@
   font-size: 13px;
   color: var(--text-soft);
 }
+/* 2026-12-08：通用行内开关兜底，避免放在 .mm-fold-body 等容器里时继承 .panel label 的竖排居中 */
+.panel label.check-inline {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
 .form-grid > label.check-inline {
   flex-direction: row;
   align-items: center;
@@ -1988,9 +1996,10 @@
   box-shadow: none;
 }
 .panel .sc-day-pill.is-on {
-  background: var(--accent-fill);
-  border-color: transparent;
-  color: var(--on-accent, #ffffff);
+  background: color-mix(in srgb, var(--accent) 14%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--text);
+  font-weight: 600;
 }
 
 .sc-sources-wrap {
@@ -2009,12 +2018,12 @@
   display: inline-flex;
   flex-direction: row;
   align-items: center;
-  gap: 0;
-  padding: 6px 13px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
   background: var(--card-bg);
-  color: var(--text-soft);
+  color: var(--muted);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -2022,7 +2031,8 @@
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .panel .sc-chip:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: var(--text-soft);
 }
 .panel .sc-chip input[type="checkbox"] {
   position: absolute;
@@ -2033,9 +2043,15 @@
   pointer-events: none;
 }
 .panel .sc-chip:has(input:checked) {
-  background: var(--accent-fill);
-  border-color: transparent;
-  color: var(--on-accent, #ffffff);
+  background: color-mix(in srgb, var(--accent) 12%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  color: var(--text);
+}
+.panel .sc-chip:has(input:checked)::before {
+  content: "✓";
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
 }
 .panel .sc-chip:has(input:focus-visible) {
   outline: 2px solid var(--accent);

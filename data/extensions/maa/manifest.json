@@ -29,7 +29,7 @@
   "features": [
     {
       "key": "feat_daily",
-      "label": "一键长草（整套日常）",
+      "label": "一键长草",
       "hint": "关掉之后 maa_daily 会拒绝执行；下面每个步骤也各自有开关",
       "default": true
     },
@@ -66,22 +66,22 @@
   ],
   "config": {
     "maa_dir": {
-      "label": "MAA 安装目录（留空自动探测常见位置；没装会在面板里告诉你怎么办）",
+      "label": "MAA 安装目录",
       "type": "string",
       "default": ""
     },
     "mode": {
-      "label": "连接方式：pc（挂游戏窗口，不用 adb）/ adb（模拟器）",
+      "label": "连接方式",
       "type": "string",
       "default": "pc"
     },
     "window_title": {
-      "label": "PC 客户端窗口标题（要精确等于或开头于它）",
+      "label": "PC 客户端窗口标题",
       "type": "string",
       "default": "明日方舟"
     },
     "exclude_exe": {
-      "label": "排除的进程（逗号分隔）——MAA 自己的窗口标题里也带「明日方舟」，必须排除",
+      "label": "排除的进程",
       "type": "string",
       "default": "MAA.exe"
     },
@@ -91,7 +91,7 @@
       "default": "Official"
     },
     "stage": {
-      "label": "刷理智关卡（空 = 跟 MAA App 里配的）",
+      "label": "刷理智关卡",
       "type": "string",
       "default": "",
       "game_panel": true
@@ -102,27 +102,27 @@
       "default": true
     },
     "adb_path": {
-      "label": "adb 路径（mode=adb 时用）",
+      "label": "adb 路径",
       "type": "string",
       "default": "adb.exe"
     },
     "adb_address": {
-      "label": "adb 地址（mode=adb 时用，例如 127.0.0.1:16384）",
+      "label": "adb 地址",
       "type": "string",
       "default": "127.0.0.1:16384"
     },
     "adb_config": {
-      "label": "adb 配置名（General / MuMuEmulator12 / LDPlayer …）",
+      "label": "adb 配置名",
       "type": "string",
       "default": "MuMuEmulator12"
     },
     "follow_maa_connect": {
-      "label": "连接设置跟随 MAA App（实时读它的 adb 路径/地址/机型；读不到才用上面三项）",
+      "label": "连接设置跟随 MAA App",
       "type": "bool",
       "default": true
     },
     "shot_after_run": {
-      "label": "跑完/失败后截一张游戏画面发到聊天里（adb 模式有效）",
+      "label": "跑完或失败后发截图到聊天",
       "type": "bool",
       "default": true
     },
@@ -134,49 +134,49 @@
       "max": 180
     },
     "fight_times": {
-      "label": "刷理智次数上限（0 = 跟 MAA）",
+      "label": "刷理智次数上限",
       "type": "number",
       "default": 0,
       "game_panel": true
     },
     "fight_medicine": {
-      "label": "刷理智吃几瓶药（0 = 跟 MAA）",
+      "label": "刷理智吃药瓶数",
       "type": "number",
       "default": 0,
       "game_panel": true
     },
     "recruit_times": {
-      "label": "公招次数（0 = 跟 MAA）",
+      "label": "公招次数",
       "type": "number",
       "default": 0,
       "game_panel": true
     },
     "recruit_preserve": {
-      "label": "公招保留标签，逗号分隔（空 = 跟 MAA）",
+      "label": "公招保留标签",
       "type": "string",
       "default": "",
       "game_panel": true
     },
     "infrast_mode": {
-      "label": "基建模式 rotation / normal / custom（空 = 跟 MAA）",
+      "label": "基建模式",
       "type": "string",
       "default": "",
       "game_panel": true
     },
     "infrast_drones": {
-      "label": "无人机用途 Money / SyntheticJade / NotUse（空 = 跟 MAA）",
+      "label": "无人机用途",
       "type": "string",
       "default": "",
       "game_panel": true
     },
     "mall_first": {
-      "label": "信用收支优先买，逗号分隔（空 = 跟 MAA）",
+      "label": "信用收支优先买",
       "type": "string",
       "default": "",
       "game_panel": true
     },
     "mall_blacklist": {
-      "label": "信用收支黑名单，逗号分隔（空 = 跟 MAA）",
+      "label": "信用收支黑名单",
       "type": "string",
       "default": "",
       "game_panel": true
