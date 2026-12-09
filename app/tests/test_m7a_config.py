@@ -163,3 +163,18 @@ def test_behavior_keys_stay_blocked_even_when_switch_is_on():
         text = module.m7a_set(key=key, value="4:00", ctx=_Ctx(folder, allow_write=True))
         assert "我不改" in text, f"{key} 应该被拒绝：{text}"
     assert "scheduled_time" not in _read(folder), "被拒绝的键不能出现在文件里"
+
+
+def test_userdata_layout_paths_preferred_over_legacy_root():
+    module = _load()
+    folder = scratch()
+    (folder / "m7a.exe").write_bytes(b"")
+    (folder / "userdata" / "logs" / "runs").mkdir(parents=True)
+    (folder / "userdata" / "exports").mkdir(parents=True)
+    (folder / "userdata" / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    (folder / "userdata" / "exports" / "characters.json").write_text('{"characters": []}', encoding="utf-8")
+
+    conf = {"m7a_dir": str(folder)}
+    assert module._config_path(conf) == folder / "userdata" / "config.yaml"
+    assert module._runs_dir(conf) == folder / "userdata" / "logs" / "runs"
+    assert module._panel_path(conf) == folder / "userdata" / "exports" / "characters.json"

@@ -308,3 +308,66 @@ def test_panel_formats_light_cone_and_sets():
     assert "光锥 与物为春（叠 1）" in text, text
     assert "信使×4" in text, text
     assert "攻击 3200" in text, text
+
+
+def test_m7a_daily_defaults_to_main_task():
+    from types import SimpleNamespace
+    from unittest import mock
+
+    module = _load()
+    folder = _fake_install()
+    seen_cmd = []
+
+    def fake_run(cmd, **_kw):
+        seen_cmd.extend(cmd)
+        return SimpleNamespace(timed_out=False, returncode=0, tail=[])
+
+    with (
+        mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
+        mock.patch.object(module, "claim", return_value=(True, "")),
+        mock.patch.object(module, "set_pid"),
+        mock.patch.object(module, "release"),
+        mock.patch.object(module, "run_json_events", side_effect=fake_run),
+    ):
+        text = module.m7a_daily("", ctx=_Ctx({"m7a_dir": str(folder), "shot_after_run": False}))
+
+    assert seen_cmd[1] == "main", seen_cmd
+    assert "退出码 0" in text
+
+
+def test_m7a_daily_reports_step_failure_from_frames():
+    from types import SimpleNamespace
+    from unittest import mock
+
+    module = _load()
+    folder = _fake_install()
+
+    def fake_run(cmd, *, on_event=None, **_kw):
+        if on_event:
+            on_event(
+                {
+                    "status": "failed",
+                    "run_id": "20261209-221454-1526",
+                    "error": "日常准备未完成",
+                    "frames": [{"step": "power", "error": "遗器背包已满"}],
+                    "steps": [
+                        {"id": "power", "status": "failed"},
+                        {"id": "reward", "status": "success"},
+                        {"id": "daily", "status": "success"},
+                        {"id": "relic_cleanup", "status": "skipped"},
+                    ],
+                }
+            )
+        return SimpleNamespace(timed_out=False, returncode=1, tail=[])
+
+    with (
+        mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
+        mock.patch.object(module, "claim", return_value=(True, "")),
+        mock.patch.object(module, "set_pid"),
+        mock.patch.object(module, "release"),
+        mock.patch.object(module, "run_json_events", side_effect=fake_run),
+    ):
+        text = module.m7a_daily("", ctx=_Ctx({"m7a_dir": str(folder), "shot_after_run": False}))
+
+    assert "已完成步骤：领奖励、每日实训" in text
+    assert "失败步骤：清体力（遗器背包已满）" in text

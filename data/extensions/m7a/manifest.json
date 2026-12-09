@@ -119,9 +119,9 @@
     },
     {
       "name": "m7a_daily",
-      "description": "跑《崩坏：星穹铁道》的自动化任务（默认每日实训）。**它会自己启动并接管游戏**，不需要你先开游戏或点屏幕。用户说「挂星铁日常」「清体力」时直接调这个。会等它跑完或超时才返回。跑任务需要管理员权限，可能会弹一次 UAC。",
+      "description": "跑《崩坏：星穹铁道》的自动化任务（默认完整运行 main，跟随 M7A 图形界面配置执行清体力与日常）。**它会自己启动并接管游戏**，不需要你先开游戏或点屏幕。用户说「挂星铁日常」「清体力」时直接调这个。会等它跑完或超时才返回。跑任务需要管理员权限，可能会弹一次 UAC。",
       "parameters": {
-        "tasks": "可选：要跑哪些任务，逗号分隔。日常类：main（完整运行）、routine（日常）、daily（每日实训，默认）、power（清体力）、game（只启动游戏）。周常类（需开「允许跑周常」）：divergent（差分宇宙）、universe（模拟宇宙）、currencywars（货币战争）、fight（锄大地）、forgottenhall（混沌回忆）、purefiction（虚构叙事）、apocalyptic（末日幻影）。其它：character_export（角色面板导出）。更新类（需开「允许做更新类操作」）：app_update（更新小助手）、game_update（更新游戏）、game_pre_download（预下载游戏）、universe_update（更新模拟宇宙组件）、fight_update（更新锄大地组件）、mobileui_update（更新触屏模式组件）"
+        "tasks": "可选：要跑哪些任务，逗号分隔。日常类：main（完整运行，默认，按 GUI 配置跑清体力与日常）、routine（日常）、daily（仅每日实训）、power（清体力）、game（只启动游戏）。周常类（需开「允许跑周常」）：divergent（差分宇宙）、universe（模拟宇宙）、currencywars（货币战争）、fight（锄大地）、forgottenhall（混沌回忆）、purefiction（虚构叙事）、apocalyptic（末日幻影）。其它：character_export（角色面板导出）。更新类（需开「允许做更新类操作」）：app_update（更新小助手）、game_update（更新游戏）、game_pre_download（预下载游戏）、universe_update（更新模拟宇宙组件）、fight_update（更新锄大地组件）、mobileui_update（更新触屏模式组件）"
       },
       "required": [],
       "handler": "m7a_tools.py:m7a_daily",

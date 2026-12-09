@@ -161,7 +161,11 @@ def _status_json(conf: dict) -> dict:
 
 
 def _runs_dir(conf: dict) -> Path:
-    return _exe(conf).parent / "logs" / "runs"
+    root = _exe(conf).parent
+    newer = root / "userdata" / "logs" / "runs"
+    if newer.is_dir():
+        return newer
+    return root / "logs" / "runs"
 
 
 def _newest_run(conf: dict, since: float) -> dict:
@@ -192,7 +196,11 @@ _PANEL_STAT_PREF = ("攻击", "生命", "防御", "速度", "暴击率", "暴击
 
 
 def _panel_path(conf: dict) -> Path:
-    return _exe(conf).parent / "characters.json"
+    root = _exe(conf).parent
+    newer = root / "userdata" / "exports" / "characters.json"
+    if newer.is_file() or newer.with_name("characters.partial.json").is_file():
+        return newer
+    return root / "characters.json"
 
 
 def _load_panel(conf: dict) -> tuple[dict, str]:
@@ -511,7 +519,11 @@ _CONFIG_LINE_RE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[^#:][^:]*?):(?P<rest>.*
 
 
 def _config_path(conf: dict) -> Path:
-    return _exe(conf).parent / "config.yaml"
+    root = _exe(conf).parent
+    newer = root / "userdata" / "config.yaml"
+    if newer.is_file():
+        return newer
+    return root / "config.yaml"
 
 
 def _split_value_comment(rest: str) -> tuple[str, str]:
@@ -873,6 +885,66 @@ def _check_tasks(conf: dict, wanted: list[str]) -> str:
     return ""
 
 
+_STEP_LABELS = {
+    "redemption": "兑换码",
+    "relic_cleanup": "遗器清理",
+    "build_target": "培养目标",
+    "support": "支援查询",
+    "activity": "活动",
+    "power": "清体力",
+    "reward": "领奖励",
+    "daily": "每日实训",
+    "universe": "模拟宇宙",
+    "divergent": "差分宇宙",
+    "currencywars": "货币战争",
+    "fight": "锄大地",
+    "forgottenhall": "混沌回忆",
+    "purefiction": "虚构叙事",
+    "apocalyptic": "末日幻影",
+}
+
+
+def _record_steps_note(record: dict) -> str:
+    """把 M7A 运行记录里的 steps 和 frames 提炼成可读的步骤成败与真实报错。"""
+    if not isinstance(record, dict):
+        return ""
+    frame_errors: dict[str, str] = {}
+    for item in record.get("frames") or []:
+        if not isinstance(item, dict):
+            continue
+        step = str(item.get("step") or "").strip()
+        err = str(item.get("error") or "").strip()
+        if step and err and step not in frame_errors:
+            frame_errors[step] = err
+
+    succeeded: list[str] = []
+    failed: list[str] = []
+    for item in record.get("steps") or []:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or "").strip()
+        st = str(item.get("status") or "").strip().lower()
+        if not sid or st == "skipped":
+            continue
+        label = _STEP_LABELS.get(sid, TASK_NAMES.get(sid, sid))
+        if st == "success":
+            succeeded.append(label)
+        elif st in ("failed", "error"):
+            err = frame_errors.pop(sid, "")
+            failed.append(f"{label}（{err}）" if err else label)
+
+    for sid, err in frame_errors.items():
+        label = _STEP_LABELS.get(sid, TASK_NAMES.get(sid, sid))
+        failed.append(f"{label}（{err}）")
+
+    parts: list[str] = []
+    if succeeded:
+        parts.append("已完成步骤：" + "、".join(succeeded))
+    if failed:
+        parts.append("失败步骤：" + "、".join(failed))
+    return "；".join(parts)
+
+
 def m7a_daily(tasks: str = "", ctx=None) -> str:
     """跑星铁日常（走 m7a.exe，按退出码判定成败）。"""
     conf = _cfg(ctx)
@@ -880,7 +952,7 @@ def m7a_daily(tasks: str = "", ctx=None) -> str:
     if not exe.is_file():
         return _missing_exe_message(conf)
 
-    wanted = [item.strip() for item in str(tasks or "").split(",") if item.strip()] or ["daily"]
+    wanted = [item.strip() for item in str(tasks or "").split(",") if item.strip()] or ["main"]
     problem = _check_tasks(conf, wanted)
     if problem:
         return problem
@@ -972,10 +1044,12 @@ def m7a_daily(tasks: str = "", ctx=None) -> str:
             )
 
         detail = str(record.get("error") or record.get("reason") or "").strip()
+        steps_note = _record_steps_note(record)
         tail = result.tail[-3:] if result.tail else []
         return (
             f"没跑成（退出码 {code}：{what}），用时 {minutes:.1f} 分钟。"
             + (f"\n它给的原因：{detail}" if detail else "")
+            + (f"\n步骤明细：{steps_note}" if steps_note else "")
             + (f"\n最后几行：{' / '.join(item.strip() for item in tail if item.strip())[:300]}" if tail else "")
             + shot_note
         )
