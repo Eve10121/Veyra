@@ -229,6 +229,7 @@ def _read_raw_state(state_file: Path | None = None) -> dict[str, Any]:
     return {
         "reset_hour": reset_hour,
         "auto_scanned": bool(data.get("auto_scanned", False)),
+        "auto_cleanup": bool(data.get("auto_cleanup", True)),
         "games": games_map,
     }
 
@@ -269,6 +270,7 @@ def _sync_extension_entries(state: dict[str, Any], catalog: dict[str, dict[str, 
     return {
         "reset_hour": state["reset_hour"],
         "auto_scanned": bool(state.get("auto_scanned", False)),
+        "auto_cleanup": bool(state.get("auto_cleanup", True)),
         "games": games_map,
     }
 
@@ -684,10 +686,11 @@ def save_queue_order(
     items: list[dict[str, Any]],
     *,
     reset_hour: int | None = None,
+    auto_cleanup: bool | None = None,
     state_file: Path | None = None,
     catalog_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    """保存拖拽后的队列顺序、勾选状态与每日刷新时间。"""
+    """保存拖拽后的队列顺序、勾选状态、每日刷新时间与跑完自动收尾开关。"""
     cat = catalog_map(catalog_dir)
     with _state_lock:
         state = _sync_extension_entries(_read_raw_state(state_file), cat)
@@ -696,6 +699,8 @@ def save_queue_order(
                 state["reset_hour"] = max(0, min(23, int(reset_hour)))
             except (TypeError, ValueError):
                 return False, "每日刷新小时必须是 0 到 23 的整数。"
+        if auto_cleanup is not None:
+            state["auto_cleanup"] = bool(auto_cleanup)
         games_map = state["games"]
         for idx, raw in enumerate(items or []):
             if not isinstance(raw, dict):
@@ -707,7 +712,7 @@ def save_queue_order(
             if "in_queue" in raw:
                 games_map[gid]["in_queue"] = bool(raw.get("in_queue"))
         _write_raw_state(state, state_file)
-    return True, "队列顺序已保存。"
+    return True, "队列设置已保存。"
 
 
 def mark_done_today(
@@ -1086,6 +1091,250 @@ def _diagnose_failure(
     return None
 
 
+_GENERIC_SHELL_EXES = frozenset(
+    {
+        "python.exe",
+        "pythonw.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "conhost.exe",
+        "wscript.exe",
+        "cscript.exe",
+    }
+)
+
+
+def _list_running_processes() -> list[tuple[int, str, str]]:
+    """返回当前运行的进程列表 [(pid, exe_name, full_path)]（仅 Windows 枚举）。"""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return []
+
+    results: list[tuple[int, str, str]] = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return []
+        while True:
+            pid = int(entry.th32ProcessID)
+            name = str(entry.szExeFile or "")
+            full_path = ""
+            if pid > 0:
+                hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                if hproc:
+                    try:
+                        buf = ctypes.create_unicode_buffer(1024)
+                        size = wintypes.DWORD(1024)
+                        if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
+                            full_path = buf.value
+                    finally:
+                        kernel32.CloseHandle(hproc)
+            results.append((pid, name, full_path))
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                break
+    finally:
+        kernel32.CloseHandle(snap)
+    return results
+
+
+def _select_cleanup_pids(
+    manifest: dict[str, Any],
+    entry: dict[str, Any],
+    processes: list[tuple[int, str, str]],
+    *,
+    protected_pids: set[int] | None = None,
+) -> list[tuple[int, str]]:
+    """精准筛选需要收尾关闭的脚本窗口进程与游戏进程，绝不误杀 Veyra 自身或外部通用解释器。"""
+    protected = set(protected_pids or ())
+    protected.add(os.getpid())
+    try:
+        ppid = os.getppid()
+        if ppid > 0:
+            protected.add(ppid)
+    except Exception:  # noqa: BLE001
+        pass
+
+    raw_path = str(entry.get("path") or "").strip()
+    install_prefix = ""
+    if raw_path:
+        norm = raw_path.replace("/", "\\").rstrip("\\").lower()
+        if norm:
+            install_prefix = norm + "\\"
+
+    game_names = {
+        Path(str(p)).name.lower()
+        for p in (manifest.get("game_processes") or [])
+        if str(p).strip()
+    }
+    script_names_any: set[str] = set()
+    script_names_dir_only: set[str] = set()
+    for key in ("gui_exe", "cli_exe"):
+        raw = str(manifest.get(key) or "").strip()
+        if not raw:
+            continue
+        leaf = Path(raw.replace("\\", "/")).name.lower()
+        if not leaf:
+            continue
+        if leaf in _GENERIC_SHELL_EXES:
+            script_names_dir_only.add(leaf)
+        else:
+            script_names_any.add(leaf)
+
+    selected: list[tuple[int, str]] = []
+    seen_pids: set[int] = set()
+    for pid, name, full_path in processes:
+        if pid <= 0 or pid in protected or pid in seen_pids:
+            continue
+        low_name = Path(str(name or "").replace("\\", "/")).name.lower()
+        if not low_name:
+            continue
+        low_path = str(full_path or "").replace("/", "\\").lower()
+        in_install_dir = bool(install_prefix and low_path.startswith(install_prefix))
+
+        hit = False
+        if low_name in game_names:
+            hit = True
+        elif low_name in script_names_dir_only and in_install_dir:
+            hit = True
+        elif low_name in script_names_any and (in_install_dir or not install_prefix or not low_path):
+            hit = True
+
+        if hit:
+            seen_pids.add(pid)
+            selected.append((pid, Path(str(name)).name or low_name))
+    return selected
+
+
+def _terminate_pids(targets: list[tuple[int, str]], *, grace_s: float = 3.0) -> list[str]:
+    """两阶段退出：先温和请求关闭并最多等 grace_s 秒，仍存活的再强制结束进程树。"""
+    if not targets or os.name != "nt":
+        return []
+    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    # 第一阶段：不带 /F，向目标进程发正常关闭信号
+    for pid, _ in targets:
+        try:
+            subprocess.run(
+                [taskkill, "/PID", str(pid)],
+                capture_output=True,
+                timeout=8,
+                creationflags=creationflags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    deadline = time.monotonic() + max(0.0, float(grace_s))
+    while time.monotonic() < deadline:
+        if not any(game_lock.alive(pid) for pid, _ in targets):
+            break
+        time.sleep(0.25)
+
+    # 第二阶段：超时仍存活的强制结束进程树
+    for pid, _ in targets:
+        if not game_lock.alive(pid):
+            continue
+        try:
+            subprocess.run(
+                [taskkill, "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=10,
+                creationflags=creationflags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if game_lock.alive(pid):
+            game_lock.kill(pid)
+
+    closed: list[str] = []
+    for _, name in targets:
+        if name not in closed:
+            closed.append(name)
+    return closed
+
+
+def _effective_emulator(manifest: dict[str, Any], entry: dict[str, Any]) -> tuple[str, str]:
+    """返回该游戏实际使用的 (模拟器类型, adb_path)；不需要模拟器时返回 ('', '')。"""
+    emu = str(manifest.get("emulator") or "").strip().lower()
+    adapter = str(manifest.get("extension_adapter") or "").strip()
+    adb_path = ""
+    if adapter:
+        if not emu:
+            emu = emulator_boot.manifest_emulator(adapter)
+        if adapter == "maa":
+            try:
+                ext = next((e for e in ext_assets.discover() if e.name == "maa"), None)
+                cfg = dict(ext.config) if ext is not None else {}
+            except Exception:  # noqa: BLE001
+                cfg = {}
+            if str(cfg.get("mode") or "pc").strip().lower() != "adb":
+                return "", ""
+            adb_path = str(cfg.get("adb_path") or "").strip()
+    return emu, adb_path
+
+
+def _cleanup_after_game(
+    manifest: dict[str, Any],
+    entry: dict[str, Any],
+    *,
+    shutdown_emulator: bool = False,
+) -> list[str]:
+    """单款游戏跑完后的安全收尾：关闭残留脚本 GUI 与游戏本体，按需关闭模拟器。"""
+    closed: list[str] = []
+    try:
+        procs = _list_running_processes()
+        targets = _select_cleanup_pids(manifest, entry, procs)
+        if targets:
+            closed.extend(_terminate_pids(targets))
+    except Exception:  # noqa: BLE001 - 收尾失败绝不阻断后续队列与战报
+        logger.debug("清理游戏进程异常（%s）", manifest.get("id"), exc_info=True)
+
+    if shutdown_emulator:
+        try:
+            emu, adb_path = _effective_emulator(manifest, entry)
+            if emu:
+                ok, _ = emulator_boot.shutdown(
+                    str(manifest.get("id") or ""), adb_path=adb_path, emulator=emu
+                )
+                if ok:
+                    closed.append(f"{emu} 模拟器")
+        except Exception:  # noqa: BLE001
+            logger.debug("关闭模拟器异常（%s）", manifest.get("id"), exc_info=True)
+
+    if closed:
+        logger.info("游戏 %s 跑完自动收尾，已关闭：%s", manifest.get("id"), "、".join(closed))
+    return closed
+
+
 class GenericGameRunner:
     """通用 CLI 执行器：抢占 game_lock、实时抓日志、支持超时与强停。"""
 
@@ -1313,6 +1562,7 @@ class GameQueueManager:
         reports_dir: Path | None = None,
         runner: GenericGameRunner | None = None,
         adapter_runner: Callable[[dict[str, Any]], RunResult] | None = None,
+        cleanup_fn: Callable[..., list[str]] | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._catalog_dir = catalog_dir
@@ -1320,6 +1570,7 @@ class GameQueueManager:
         self._reports_dir = reports_dir
         self._runner = runner or GenericGameRunner()
         self._adapter_runner = adapter_runner or _run_extension_adapter
+        self._cleanup_fn = cleanup_fn or _cleanup_after_game
         self._now = now_fn or datetime.now
 
         self._lock = threading.RLock()
@@ -1518,6 +1769,30 @@ class GameQueueManager:
                     if shot:
                         run_screenshots.append(shot)
 
+                if state.get("auto_cleanup", True):
+                    cur_emu, _ = _effective_emulator(manifest, entry)
+                    need_emu_later = False
+                    if cur_emu and not self._stop_event.is_set():
+                        for next_gid in targets[idx + 1 :]:
+                            next_entry = state["games"].get(next_gid) or {}
+                            next_mf = _manifest_for_entry(next_gid, next_entry, cat)
+                            if next_mf:
+                                next_emu, _ = _effective_emulator(next_mf, next_entry)
+                                if next_emu == cur_emu:
+                                    need_emu_later = True
+                                    break
+                    try:
+                        cleaned = self._cleanup_fn(
+                            manifest,
+                            entry,
+                            shutdown_emulator=bool(cur_emu and not need_emu_later),
+                        )
+                        if cleaned:
+                            note = "自动收尾已关闭：" + "、".join(cleaned)
+                            result.tail_logs = [*result.tail_logs, note][-game_reports.MAX_TAIL_LINES :]
+                    except Exception:  # noqa: BLE001 - 收尾异常绝不影响战报与下一款游戏
+                        logger.debug("执行自动收尾回调异常（%s）", gid, exc_info=True)
+
                 game_reports.save_report(
                     {
                         "game_id": gid,
@@ -1651,6 +1926,7 @@ class GameQueueManager:
                 "business_date": today,
                 "reset_hour": state["reset_hour"],
                 "auto_scanned": bool(state.get("auto_scanned", False)),
+                "auto_cleanup": bool(state.get("auto_cleanup", True)),
                 "done_today": done_today,
                 "total_in_queue": total_in_queue,
                 "live_logs": list(self._live_logs),

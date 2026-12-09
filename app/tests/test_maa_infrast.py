@@ -68,6 +68,21 @@ def test_gui_values_override_defaults():
             "DormThreshold": 30,
             "DormTrustEnabled": False,
             "SendClue": True,
+            "FiammettaTarget1": "清流",
+            "FiammettaTarget2": "可露希尔",
+            "FiammettaTarget3": "",
+            "FiammettaRecoveryEnabled": True,
+            "UsePinusSylvestris": True,
+            "UsePerceptionInformation": False,
+            "UseWorldlyPlight": True,
+            "UseAbyssalHunter": False,
+            "RoomList": [
+                {"Room": "Mfg"},
+                {"Room": "Trade"},
+                {"Room": "Dorm", "IsEnabled": False},
+                {"Room": "Reception"},
+                {"Room": "Processing"},
+            ],
         },
     )
     params = module.infrast_params(
@@ -76,10 +91,18 @@ def test_gui_values_override_defaults():
     assert params["drones"] == "Money"
     # MAA 核心要的是枚举数字：0=常规、10000=自定义、20000=队列轮换（官方集成文档）
     assert params["mode"] == 20000
-    assert params["facility"] == [], "队列轮换时设施列表传空（和 MAA App 一致）"
+    assert params["facility"] == ["Mfg", "Trade", "Reception", "Processing"], (
+        "队列轮换仍需保留 GUI 启用的设施列表（否则会跳过制造/贸易/会客室/加工站）"
+    )
     assert params["threshold"] == 0.3
     assert params["reception_send_clue"] is True
     assert params["dorm_trust_enabled"] is False
+    assert params["fiammetta_targets"] == ["清流", "可露希尔"]
+    assert params["fiammetta_recovery_enabled"] is True
+    assert params["use_pinus_sylvestris"] is True
+    assert params["use_perception_information"] is False
+    assert params["use_worldly_plight"] is True
+    assert params["use_abyssal_hunter"] is False
 
 
 def test_broken_json_is_ignored():

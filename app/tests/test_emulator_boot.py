@@ -208,3 +208,45 @@ def test_ensure_silently_yields_when_mumu_not_installed_and_accepts_emulator_ove
         assert captured["settings"].android_serial == "127.0.0.1:16384"
         assert captured["last_adb"] == str(adb)
         assert captured["last_addr"] == "127.0.0.1:16384"
+
+
+def test_shutdown_calls_power_off_and_ignores_non_emulator():
+    import os
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    assert emulator_boot.shutdown("notes") == (False, "")
+
+    with tempfile.TemporaryDirectory() as td:
+        fake_workspace = Path(td)
+        (fake_workspace / "app").mkdir(parents=True)
+        (fake_workspace / "app" / ".env").write_text("EMULATOR_TOOL=1\n", encoding="utf-8")
+        mumu_dir = fake_workspace / "MuMu" / "shell"
+        mumu_dir.mkdir(parents=True)
+        mgr = mumu_dir / "MuMuManager.exe"
+        mgr.write_bytes(b"")
+
+        called = {"off": False}
+
+        class FakeController:
+            def __init__(self, settings):
+                called["manager"] = settings.mumu_manager
+
+            async def power_off(self):
+                called["off"] = True
+                return "已经把模拟器关了"
+
+        clean_env = {k: v for k, v in os.environ.items() if k not in ("MUMU_MANAGER", "MUMU_EXE")}
+        with (
+            mock.patch.object(emulator_boot, "WORKSPACE", fake_workspace),
+            mock.patch.object(emulator_boot, "DEFAULT_MUMU_MANAGERS", (mgr,)),
+            mock.patch("agent_core.android.emulator.EmulatorController", FakeController),
+            mock.patch.dict(os.environ, clean_env, clear=True),
+        ):
+            ok, msg = emulator_boot.shutdown("m9a", emulator="mumu", timeout=2.0)
+
+        assert ok is True
+        assert "关了" in msg
+        assert called["off"] is True
+        assert called["manager"] == str(mgr)

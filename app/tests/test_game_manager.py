@@ -1252,3 +1252,159 @@ def test_installer_7z_supports_winrar_and_tar_fallback():
             assert called[0][0] == str(fake_rar)
             assert called[1][0] == str(fake_tar)
             assert progress_seen and progress_seen[-1][0] == 1 and progress_seen[-1][1] == 9
+
+
+def test_select_cleanup_pids_protects_self_and_external_python():
+    import os
+
+    manifest = {
+        "id": "okww",
+        "cli_exe": "data/apps/ok-ww/python/python.exe",
+        "gui_exe": "ok-ww.exe",
+        "game_processes": ["Client-Win64-Shipping.exe"],
+    }
+    entry = {"id": "okww", "mode": "link", "path": r"D:\ok-ww"}
+    procs = [
+        (os.getpid(), "python.exe", r"D:\Veyra\.python\python.exe"),
+        (1001, "python.exe", r"D:\Veyra\.python\python.exe"),
+        (1002, "python.exe", r"D:\ok-ww\data\apps\ok-ww\python\python.exe"),
+        (1003, "ok-ww.exe", r"D:\ok-ww\ok-ww.exe"),
+        (1004, "Client-Win64-Shipping.exe", r"E:\Wuthering Waves\Client-Win64-Shipping.exe"),
+        (1005, "notepad.exe", r"C:\Windows\notepad.exe"),
+    ]
+    picked = game_queue._select_cleanup_pids(manifest, entry, procs)
+    pids = [pid for pid, _ in picked]
+    assert 1002 in pids
+    assert 1003 in pids
+    assert 1004 in pids
+    assert os.getpid() not in pids
+    assert 1001 not in pids
+    assert 1005 not in pids
+
+
+def test_auto_cleanup_toggle_persists_via_save_queue_order():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_file = tmp / "games_state.json"
+        st0 = game_queue.load_state(state_file=state_file)
+        assert st0["auto_cleanup"] is True
+
+        ok, _ = game_queue.save_queue_order(
+            [], auto_cleanup=False, state_file=state_file
+        )
+        assert ok is True
+        st1 = game_queue.load_state(state_file=state_file)
+        assert st1["auto_cleanup"] is False
+
+        ok, _ = game_queue.save_queue_order(
+            [], auto_cleanup=True, state_file=state_file
+        )
+        assert ok is True
+        st2 = game_queue.load_state(state_file=state_file)
+        assert st2["auto_cleanup"] is True
+
+
+def test_queue_runs_screenshot_before_cleanup_and_respects_toggle():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_file = tmp / "games_state.json"
+        reports_dir = tmp / "reports"
+        okww_dir = tmp / "okww"
+        okww_dir.mkdir()
+        (okww_dir / "ok-ww.exe").write_text("", encoding="utf-8")
+        game_queue.add_game(
+            "okww", mode="link", path=str(okww_dir), in_queue=True, state_file=state_file
+        )
+
+        trace: list[str] = []
+
+        class _FailRunner(game_queue.GenericGameRunner):
+            def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                trace.append("run")
+                return game_queue.RunResult(
+                    ok=False, exit_code=1, summary="模拟超时失败", tail_logs=["timeout"], error="timeout"
+                )
+
+        def fake_shot(manifest, entry, started_epoch):
+            trace.append("screenshot")
+            return b"\x89PNG\r\n\x1a\n"
+
+        def fake_cleanup(manifest, entry, *, shutdown_emulator=False):
+            trace.append(f"cleanup:{manifest['id']}:emu={shutdown_emulator}")
+            return ["ok-ww.exe", "Client-Win64-Shipping.exe"]
+
+        class _FakeProactive:
+            def trigger(self, text, source="", images=None):
+                pass
+
+        mgr = game_queue.GameQueueManager(
+            state_file=state_file,
+            reports_dir=reports_dir,
+            runner=_FailRunner(),
+            cleanup_fn=fake_cleanup,
+        )
+        with mock.patch.object(game_queue, "_collect_game_screenshot", side_effect=fake_shot):
+            ok, _ = mgr.start(["okww"], force=True, proactive=_FakeProactive(), sync=True)
+            assert ok is True
+            assert trace == ["run", "screenshot", "cleanup:okww:emu=False"]
+
+            # 关闭开关后再跑一次，不应触发收尾
+            trace.clear()
+            game_queue.save_queue_order(
+                [], auto_cleanup=False, state_file=state_file
+            )
+            ok, _ = mgr.start(["okww"], force=True, proactive=_FakeProactive(), sync=True)
+            assert ok is True
+            assert trace == ["run", "screenshot"]
+
+
+def test_queue_keeps_emulator_alive_between_consecutive_emulator_games():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_file = tmp / "games_state.json"
+        reports_dir = tmp / "reports"
+        cat_dir = tmp / "catalog"
+        cat_dir.mkdir()
+        for gid, name in (("emu1", "模拟器游戏1"), ("emu2", "模拟器游戏2")):
+            (cat_dir / f"{gid}.json").write_text(
+                json.dumps(
+                    {
+                        "id": gid,
+                        "name": name,
+                        "aliases": [gid],
+                        "cli_exe": f"{gid}.exe",
+                        "gui_exe": f"{gid}.exe",
+                        "emulator": "mumu",
+                        "game_processes": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            d = tmp / gid
+            d.mkdir()
+            (d / f"{gid}.exe").write_text("", encoding="utf-8")
+            game_queue.add_game(
+                gid, mode="link", path=str(d), in_queue=True, state_file=state_file, catalog_dir=cat_dir
+            )
+
+        calls: list[tuple[str, bool]] = []
+
+        class _OkRunner(game_queue.GenericGameRunner):
+            def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                return game_queue.RunResult(ok=True, exit_code=0, summary="ok", tail_logs=[])
+
+        def fake_cleanup(manifest, entry, *, shutdown_emulator=False):
+            calls.append((manifest["id"], shutdown_emulator))
+            return []
+
+        mgr = game_queue.GameQueueManager(
+            catalog_dir=cat_dir,
+            state_file=state_file,
+            reports_dir=reports_dir,
+            runner=_OkRunner(),
+            cleanup_fn=fake_cleanup,
+        )
+        ok, _ = mgr.start(["emu1", "emu2"], force=True, sync=True)
+        assert ok is True
+        assert calls == [("emu1", False), ("emu2", True)]

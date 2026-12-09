@@ -209,3 +209,67 @@ def ensure(
     if adb_online(resolved_adb, resolved_address):
         return ""
     return f"模拟器没起来：{note['text'] or '开机超时'}"
+
+
+def shutdown(
+    ext_name: str,
+    adb_path: str = "",
+    *,
+    emulator: str | None = None,
+    timeout: float = 60.0,
+) -> tuple[bool, str]:
+    """按扩展或清单声明温和关闭 MuMu 模拟器。
+
+    安全退让：未声明模拟器、未开启 emulator_tool 或找不到 MuMuManager 时静默返回 (False, "")。
+    """
+    emu = str(emulator).strip().lower() if emulator is not None else manifest_emulator(ext_name)
+    if not emu:
+        return False, ""
+    try:
+        import bootstrap
+        from agent_core.android.emulator import EmulatorController
+    except ImportError:  # pragma: no cover
+        return False, ""
+    try:
+        settings = bootstrap.load_settings(WORKSPACE / "app" / ".env")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("关闭模拟器前读取配置失败：%s", exc)
+        return False, f"读取模拟器配置失败：{exc}"
+    if not getattr(settings, "emulator_tool", True):
+        return False, ""
+
+    cfg_adb = str(getattr(settings, "adb_path", "") or "").strip()
+    effective_adb = str(adb_path or "").strip() or (cfg_adb if cfg_adb not in ("", "adb") else "")
+
+    updates: dict[str, object] = {}
+    manager = str(getattr(settings, "mumu_manager", "") or "").strip()
+    if not manager:
+        manager, exe = discover_mumu_manager(effective_adb)
+        if manager:
+            updates["mumu_manager"] = manager
+            if exe and not getattr(settings, "mumu_exe", ""):
+                updates["mumu_exe"] = exe
+    if not manager:
+        return False, ""
+
+    if updates and is_dataclass(settings):
+        settings = replace(settings, **updates)
+
+    note = {"text": ""}
+
+    def _off() -> None:
+        try:
+            note["text"] = asyncio.run(EmulatorController(settings).power_off())
+        except Exception as exc:  # noqa: BLE001
+            note["text"] = f"关机失败：{exc}"
+
+    thread = threading.Thread(target=_off, name=f"shutdown-{ext_name}")
+    thread.start()
+    thread.join(timeout + 10)
+    text = str(note.get("text") or "").strip()
+    ok = bool(text) and ("失败" not in text) and ("找不到" not in text)
+    if ok:
+        logger.info("已关闭模拟器（%s）：%s", ext_name, text)
+    elif text:
+        logger.warning("关闭模拟器未成功（%s）：%s", ext_name, text)
+    return ok, text

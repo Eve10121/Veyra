@@ -199,7 +199,10 @@ def save_queue_order(handler) -> None:
     if not isinstance(items, list):
         items = []
     reset_hour = payload.get("reset_hour")
-    ok, message = game_queue.save_queue_order(items, reset_hour=reset_hour)
+    auto_cleanup = payload.get("auto_cleanup") if "auto_cleanup" in payload else None
+    ok, message = game_queue.save_queue_order(
+        items, reset_hour=reset_hour, auto_cleanup=auto_cleanup
+    )
     if not ok:
         json_reply(handler, {"ok": False, "error": message}, 400)
         return

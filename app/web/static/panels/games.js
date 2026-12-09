@@ -461,11 +461,33 @@
         const totalQueue = Number(queue.total_in_queue || 0);
         const pct = totalQueue > 0 ? Math.round((doneToday * 100) / totalQueue) : 0;
 
+        const autoCleanup = queue.auto_cleanup !== false;
         progressRow.innerHTML =
           '<span class="muted">今日日常 ' + doneToday + '/' + totalQueue +
           ' · 业务日 ' + escapeHtml(queue.business_date || '') +
           '（' + String(queue.reset_hour ?? 5).padStart(2, '0') + ':00 刷新）</span>' +
+          '<label class="game-queue-toggle" title="每款日常跑完、失败或超时后自动关闭脚本界面、对应游戏进程，队列末尾按需关闭模拟器">' +
+            '<input type="checkbox" id="gameAutoCleanup"' + (autoCleanup ? ' checked' : '') + ' />' +
+            '<span>跑完自动关脚本和游戏</span>' +
+          '</label>' +
           '<div class="game-progress-bar"><div class="game-progress-fill" style="width:' + pct + '%"></div></div>';
+        const autoCleanupBox = progressRow.querySelector('#gameAutoCleanup');
+        if (autoCleanupBox) {
+          autoCleanupBox.onchange = async () => {
+            autoCleanupBox.disabled = true;
+            try {
+              const res = await gamesRequest('/api/games/queue/order', {
+                items: [],
+                auto_cleanup: Boolean(autoCleanupBox.checked),
+              });
+              if (res && res.ok) {
+                setMeta(autoCleanupBox.checked ? '已开启：每款跑完自动关闭脚本和游戏' : '已关闭：跑完后保留脚本和游戏窗口');
+              }
+            } finally {
+              autoCleanupBox.disabled = false;
+            }
+          };
+        }
 
         meta.classList.toggle('is-running', Boolean(data.running));
         if (queue.running) {

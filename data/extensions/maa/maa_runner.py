@@ -372,6 +372,11 @@ _INFRAST_KEYS = (
     ("SendClue", "reception_send_clue"),
     ("DormTrustEnabled", "dorm_trust_enabled"),
     ("ContinueTraining", "continue_training"),
+    ("FiammettaRecoveryEnabled", "fiammetta_recovery_enabled"),
+    ("UsePinusSylvestris", "use_pinus_sylvestris"),
+    ("UsePerceptionInformation", "use_perception_information"),
+    ("UseWorldlyPlight", "use_worldly_plight"),
+    ("UseAbyssalHunter", "use_abyssal_hunter"),
 )
 
 
@@ -394,9 +399,21 @@ def infrast_params(args, base: dict) -> dict:
         for src, dst in _INFRAST_KEYS:
             if src in gui:
                 params[dst] = bool(gui[src])
-        rooms = _facility_list(gui)
-        if rooms:
-            params["facility"] = rooms
+        if any(k in gui for k in ("FiammettaTarget1", "FiammettaTarget2", "FiammettaTarget3")):
+            targets = [
+                str(gui.get(k) or "").strip()
+                for k in ("FiammettaTarget1", "FiammettaTarget2", "FiammettaTarget3")
+            ]
+            params["fiammetta_targets"] = [t for t in targets if t]
+        if isinstance(gui.get("RoomList"), list):
+            params["facility"] = _facility_list(gui)
+        if params.get("mode") == _INFRAST_MODE["custom"]:
+            filename = str(gui.get("Filename") or "").strip()
+            if filename:
+                params["filename"] = filename
+            plan_index = _int_of(gui, "PlanSelect")
+            if plan_index is not None and plan_index >= 0:
+                params["plan_index"] = plan_index
     ov = _overrides(args)
     mode = _text_of(ov, "infrast_mode").lower()
     if mode in _INFRAST_MODE:
@@ -404,11 +421,6 @@ def infrast_params(args, base: dict) -> dict:
     drones = _text_of(ov, "infrast_drones")
     if drones:
         params["drones"] = drones
-    # 队列轮换：MAA App 那次真正跑完的是 facility:[] 的那条（taskid 2，
-    # AllTasksCompleted 记的就是它），和「mode=20000 时跳过中枢/发电/宿舍/办公/回收」
-    # 的文档说明一致。传设施列表反而和 App 不一样。
-    if params.get("mode") == _INFRAST_MODE["rotation"]:
-        params["facility"] = []
     return params
 
 

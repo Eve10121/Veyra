@@ -594,8 +594,8 @@ def _params_note(resolved: dict) -> str:
     infrast = resolved.get("infrast") if isinstance(resolved, dict) else None
     if isinstance(infrast, dict) and infrast:
         mode = infrast.get("mode")
-        # 核心要的是枚举数字（10000 常规 / 10001 自定义 / 20000 队列轮换）
-        mode_name = {10000: "常规", 10001: "自定义", 20000: "队列轮换"}.get(
+        # 核心要的是枚举数字（0 常规 / 10000 自定义 / 20000 队列轮换）
+        mode_name = {0: "常规", 10000: "自定义", 20000: "队列轮换"}.get(
             mode if isinstance(mode, int) else -1, str(mode or "")
         )
         drones = str(infrast.get("drones") or "").strip()
