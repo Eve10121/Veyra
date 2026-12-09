@@ -13,6 +13,8 @@ from services.extensions import ExtensionRuntime, ExtensionTool
 
 ENV_PROMPT_READ = (
     "你可以使用 `game_queue_status` 查询今日游戏日常队列的进度、已完成/待执行列表和最近战报。"
+    "汇报今日队列进度时，只统计「队列内游戏」；「已关闭队列开关（未入队）」的游戏是主人主动排除的，"
+    "不要说它们「还差」「没跑」或「没落地」，也不要把它们算进今日待完成任务。"
 )
 
 ENV_PROMPT_WORK = (
@@ -33,7 +35,6 @@ def active_runtimes() -> list[ExtensionRuntime]:
             f"队列状态：{'运行中（当前：' + (st['current_name'] or st['current_id']) + '）' if st['running'] else '空闲'}",
         ]
         if items:
-            lines.append("已添加游戏：")
             status_map = {
                 "running": "运行中",
                 "done": "今日已完成",
@@ -42,22 +43,39 @@ def active_runtimes() -> list[ExtensionRuntime]:
                 "needs_setup": "待初始化",
                 "not_installed": "未安装",
             }
-            for it in items:
-                tag = status_map.get(it["status"], it["status"])
-                q_flag = "队列内" if it["in_queue"] else "未入队"
-                lines.append(f"- {it['name']}（{it['id']}）：{tag}｜{q_flag}")
+            queued_items = [it for it in items if it.get("in_queue")]
+            paused_items = [it for it in items if not it.get("in_queue")]
+            if queued_items:
+                lines.append(f"队列内游戏（主人已开启，共 {len(queued_items)} 款）：")
+                for it in queued_items:
+                    tag = status_map.get(it["status"], it["status"])
+                    lines.append(f"- {it['name']}（{it['id']}）：{tag}")
+            else:
+                lines.append("队列内游戏：无（当前没有勾选加入队列的游戏）")
+            if paused_items:
+                lines.append("已关闭队列开关（主人未勾选，不参与今日队列，勿当作未完成项催促）：")
+                for it in paused_items:
+                    lines.append(f"- {it['name']}（{it['id']}）：未加入队列（已关开关）")
         else:
             lines.append("当前还没有添加任何游戏。")
 
         recent = game_reports.list_reports(limit=5)
         if recent:
-            lines.append("最近战报：")
-            for rep in recent:
-                flag = "成功" if rep.get("ok") else "失败"
-                lines.append(
-                    f"- [{rep.get('started_at', '')}] {rep.get('name', rep.get('game_id'))}：{flag}"
-                    f"（{rep.get('duration_s', 0)}s）{str(rep.get('summary') or '')[:80]}"
-                )
+            in_queue_ids = {it["id"] for it in items if it.get("in_queue")}
+            today_reports = [
+                rep
+                for rep in recent
+                if rep.get("business_date") == st["business_date"]
+                and (not in_queue_ids or rep.get("game_id") in in_queue_ids)
+            ]
+            if today_reports:
+                lines.append("今日队列战报：")
+                for rep in today_reports:
+                    flag = "成功" if rep.get("ok") else "失败"
+                    lines.append(
+                        f"- [{rep.get('started_at', '')}] {rep.get('name', rep.get('game_id'))}：{flag}"
+                        f"（{rep.get('duration_s', 0)}s）{str(rep.get('summary') or '')[:80]}"
+                    )
         return "\n".join(lines)
 
     def _run(games: str = "", force: bool | str = False) -> str:

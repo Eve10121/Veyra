@@ -1408,3 +1408,75 @@ def test_queue_keeps_emulator_alive_between_consecutive_emulator_games():
         ok, _ = mgr.start(["emu1", "emu2"], force=True, sync=True)
         assert ok is True
         assert calls == [("emu1", False), ("emu2", True)]
+
+
+def test_capture_live_screenshot_uses_cua_engine():
+    from services import cua_win32
+
+    fake_png = b"\x89PNG\r\n\x1a\nfake"
+    seen = {}
+
+    class _FakeEngine:
+        def screenshot(self, max_width=1024, max_height=640, *, show_cursor=True):
+            seen["args"] = (max_width, max_height, show_cursor)
+            return {"png": fake_png, "dark": False}
+
+    with mock.patch.object(cua_win32, "CuaEngine", _FakeEngine):
+        got = game_queue._capture_live_screenshot()
+        if game_queue.os.name == "nt":
+            assert got == fake_png
+            assert seen["args"] == (1280, 720, False)
+
+
+def test_game_queue_status_separates_unchecked_games_from_active_queue():
+    from services import game_tools
+
+    fake_status = {
+        "business_date": "2026-12-09",
+        "reset_hour": 5,
+        "done_today": 1,
+        "total_in_queue": 1,
+        "running": False,
+        "current_id": "",
+        "current_name": "",
+    }
+    fake_items = [
+        {"id": "m7a", "name": "崩坏：星穹铁道（M7A）", "status": "done", "in_queue": True},
+        {"id": "okww", "name": "鸣潮（OK-WW）", "status": "pending", "in_queue": False},
+        {"id": "zzz-od", "name": "绝区零（一条龙）", "status": "failed", "in_queue": False},
+    ]
+    fake_reports = [
+        {
+            "game_id": "m7a",
+            "name": "崩坏：星穹铁道（M7A）",
+            "business_date": "2026-12-09",
+            "started_at": "2026-12-09 20:31:09",
+            "duration_s": 189.9,
+            "ok": True,
+            "summary": "星铁日常跑完了",
+        },
+        {
+            "game_id": "zzz-od",
+            "name": "绝区零（一条龙）",
+            "business_date": "2026-12-07",
+            "started_at": "2026-12-07 13:00:00",
+            "duration_s": 2.0,
+            "ok": False,
+            "summary": "临时目录创建失败",
+        },
+    ]
+    runtimes = game_tools.active_runtimes()
+    status_tool = runtimes[0].tools[0]
+    with (
+        mock.patch.object(game_queue.QUEUE, "status", return_value=fake_status),
+        mock.patch.object(game_queue.QUEUE, "manager_items", return_value=fake_items),
+        mock.patch.object(game_reports, "list_reports", return_value=fake_reports),
+    ):
+        text = status_tool.handler()
+
+    assert "队列内游戏（主人已开启，共 1 款）" in text
+    assert "崩坏：星穹铁道（M7A）（m7a）：今日已完成" in text
+    assert "已关闭队列开关（主人未勾选，不参与今日队列" in text
+    assert "鸣潮（OK-WW）（okww）：未加入队列（已关开关）" in text
+    assert "绝区零（一条龙）（zzz-od）：未加入队列（已关开关）" in text
+    assert "临时目录创建失败" not in text

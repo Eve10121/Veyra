@@ -419,6 +419,13 @@ def maa_status(ctx=None) -> str:
                 f"游戏窗口：没找到标题等于/开头于「{conf['window_title']}」的窗口"
                 + (f"（相近的：{listing}）" if listing else "（一个相近的都没有，客户端没开？）")
             )
+    steps = ["startup", "fight", "recruit", "infrast", "mall", "award"]
+    enabled = [step for step in steps if conf.get(f"feat_{step}", True)]
+    disabled = [step for step in steps if step not in enabled]
+    if disabled:
+        lines.append(
+            f"面板步骤开关：已开启 {step_names(enabled)}；已关闭 {step_names(disabled)}"
+        )
     lines.append(describe(GAME))
     return "\n".join(lines)
 
@@ -663,7 +670,7 @@ def maa_daily(tasks: str = "", ctx=None) -> str:
     steps = ["startup", "fight", "recruit", "infrast", "mall", "award"]
     enabled = [step for step in steps if conf.get(f"feat_{step}", True)]
     requested = [item.strip() for item in (tasks or "").split(",") if item.strip()]
-    wanted = requested or enabled
+    wanted = requested or steps
     skipped = [item for item in wanted if item not in enabled]
     wanted = [item for item in wanted if item in enabled]
     if not wanted:
@@ -673,7 +680,11 @@ def maa_daily(tasks: str = "", ctx=None) -> str:
             + "。先在面板里打开再试。"
         )
     tasks = ",".join(wanted)
-    skipped_note = f"（你关掉的没跑：{step_names(skipped)}）" if skipped else ""
+    skipped_note = (
+        f"（主人在「游戏」面板里关掉未执行的步骤：{step_names(skipped)}，属于正常跳过）"
+        if skipped
+        else ""
+    )
 
     # 设备不在线就先开机。以前指望模型自己记得先调 power_on_emulator，
     # 实测她会去开游戏然后截图点按打转（2026-11-16）。

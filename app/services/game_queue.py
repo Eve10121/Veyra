@@ -917,7 +917,7 @@ def _capture_live_screenshot() -> bytes | None:
     try:
         from services import cua_win32
 
-        shot = cua_win32.Win32Desktop().screenshot(
+        shot = cua_win32.CuaEngine().screenshot(
             max_width=1280, max_height=720, show_cursor=False
         )
         if shot.get("dark"):

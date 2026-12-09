@@ -254,3 +254,63 @@ def test_panel_overrides_beat_maa_app():
     params = module.fight_params(args, {"stage": "", "times": 2147483647})
     assert params["stage"] == "CE-5"
     assert params["times"] == 3
+
+
+def test_maa_daily_reports_panel_disabled_steps_when_tasks_omitted():
+    import io
+    from unittest import mock
+
+    module = _load_tools()
+    fake_dir = scratch()
+    (fake_dir / "MaaCore.dll").write_bytes(b"")
+
+    class _Ctx:
+        config = {
+            "maa_dir": str(fake_dir),
+            "mode": "pc",
+            "feat_daily": True,
+            "feat_startup": False,
+            "feat_fight": False,
+            "feat_recruit": False,
+            "feat_infrast": True,
+            "feat_mall": False,
+            "feat_award": True,
+            "shot_after_run": False,
+        }
+
+        def path(self, name):
+            p = fake_dir / name
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+
+    class _FakeProc:
+        pid = 99999
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = io.StringIO(
+                '{"t":"task_added","name":"infrast"}\n'
+                '{"t":"task_added","name":"award"}\n'
+                '{"t":"done","completed":true}\n'
+            )
+            self.stderr = io.StringIO("")
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    with (
+        mock.patch.object(module, "_run", return_value=([], False, 0, "")),
+        mock.patch.object(module, "claim", return_value=(True, "")),
+        mock.patch.object(module, "set_pid"),
+        mock.patch.object(module, "release"),
+        mock.patch.object(module.subprocess, "Popen", return_value=_FakeProc()),
+    ):
+        text = module.maa_daily("", ctx=_Ctx())
+
+    assert "基建换班、领取奖励" in text
+    assert "主人在「游戏」面板里关掉未执行的步骤" in text
+    assert "刷理智" in text
+    assert "自动公招" in text
