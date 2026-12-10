@@ -4,8 +4,10 @@
 1. 首行输出 ready 完成握手；
 2. 循环读取 stdin 的 JSON 局面，POST 到 Veyra 本地接口；
 3. 当 Veyra 返回 mode == "auto" 且 command 非空时，把指令写回 stdout；
-4. 仅在模式从非 auto 切换为 auto 且近期未收到新帧时，发一次 STATE 唤醒推帧，
-   严格遵守 CommunicationMod 的单步请求响应协议，绝不高频刷 STATE；
+4. 后台轻量监听 Veyra 模式：
+   - 模式从非 auto 切换为 auto 且近期未收到新帧时，发一次 STATE 唤醒推帧；
+   - 处于 auto 模式且上一帧因超时或异常未发出任何指令、空闲超过 20 秒时，
+     自动补发 STATE 唤醒（同一停滞帧最多重试 2 次，收到新帧后清零计数）；
 5. 若 Veyra 未启动、超时或处于 manual/paused 模式，静默等待不报错退出。
 """
 
@@ -25,6 +27,8 @@ DEFAULT_ENDPOINT = "http://127.0.0.1:8765/api/game-play/slay_the_spire/step"
 DEFAULT_STATUS_ENDPOINT = "http://127.0.0.1:8765/api/game-play/status?game_id=slay_the_spire"
 TIMEOUT_SECONDS = 15.0
 POLL_INTERVAL_SECONDS = 1.5
+STALL_RETRY_SECONDS = 20.0
+MAX_STALL_RETRIES = 2
 
 _STDOUT_LOCK = threading.Lock()
 _LOG_PATH = Path(__file__).resolve().parents[2] / "logs" / "sts_bridge.log"
@@ -79,10 +83,36 @@ def _http_json(
         return None
 
 
+def _maybe_wake_action(
+    cur_mode: str,
+    last_mode: str,
+    state_box: dict,
+    now: float,
+    *,
+    stall_seconds: float = STALL_RETRY_SECONDS,
+    max_retries: int = MAX_STALL_RETRIES,
+) -> tuple[str | None, str]:
+    """判定当前是否需要补发 STATE 唤醒，返回 (指令或None, 触发原因)。"""
+    if cur_mode != "auto" or state_box.get("in_flight"):
+        return None, ""
+    idle_for = now - float(state_box.get("last_frame_ts", 0.0))
+    if last_mode and last_mode != "auto" and idle_for >= 1.5:
+        return "STATE", "mode_switch"
+    if (
+        not state_box.get("last_had_command", True)
+        and int(state_box.get("retry_count", 0)) < max_retries
+        and idle_for >= stall_seconds
+    ):
+        state_box["retry_count"] = int(state_box.get("retry_count", 0)) + 1
+        state_box["last_frame_ts"] = now
+        return "STATE", f"stall_retry#{state_box['retry_count']}"
+    return None, ""
+
+
 def _start_mode_watcher(
     status_url: str, stop_event: threading.Event, state_box: dict
 ) -> None:
-    """仅在模式从非 auto 切到 auto 且处于空闲等待时发一次 STATE 唤醒。"""
+    """监听模式切换与停滞空帧，按需补发一次 STATE 唤醒推帧。"""
 
     def _loop() -> None:
         last_mode = ""
@@ -91,16 +121,10 @@ def _start_mode_watcher(
             if not info:
                 continue
             cur_mode = str(info.get("mode") or "")
-            idle_for = time.monotonic() - float(state_box.get("last_frame_ts", 0.0))
-            if (
-                cur_mode == "auto"
-                and last_mode
-                and last_mode != "auto"
-                and not state_box.get("in_flight")
-                and idle_for >= 1.5
-            ):
-                _log("mode switched to auto while idle -> sending single STATE")
-                _send_line("STATE")
+            cmd, reason = _maybe_wake_action(cur_mode, last_mode, state_box, time.monotonic())
+            if cmd:
+                _log(f"watcher sending {cmd} ({reason})")
+                _send_line(cmd)
             last_mode = cur_mode
 
     t = threading.Thread(target=_loop, name="sts-mode-watcher", daemon=True)
@@ -121,7 +145,12 @@ def main() -> int:
         or DEFAULT_STATUS_ENDPOINT
     )
     stop_event = threading.Event()
-    state_box = {"last_frame_ts": 0.0, "in_flight": False}
+    state_box = {
+        "last_frame_ts": 0.0,
+        "in_flight": False,
+        "last_had_command": True,
+        "retry_count": 0,
+    }
 
     _log(f"bridge started endpoint={endpoint}")
     _send_line("ready")
@@ -139,6 +168,7 @@ def main() -> int:
             if not line:
                 continue
             state_box["last_frame_ts"] = time.monotonic()
+            state_box["retry_count"] = 0
             try:
                 state = json.loads(line)
             except ValueError:
@@ -149,8 +179,9 @@ def main() -> int:
             try:
                 gs = state.get("game_state") if isinstance(state.get("game_state"), dict) else {}
                 avail = state.get("available_commands")
+                in_game = bool(state.get("in_game"))
                 _log(
-                    f"in frame in_game={state.get('in_game')} "
+                    f"in frame in_game={in_game} "
                     f"screen={gs.get('screen_type')} avail={avail} err={state.get('error')}"
                 )
                 state_box["in_flight"] = True
@@ -158,8 +189,14 @@ def main() -> int:
                     reply = _http_json(endpoint, payload=state, timeout=TIMEOUT_SECONDS)
                 finally:
                     state_box["in_flight"] = False
-                if not reply or reply.get("mode") != "auto":
+                if not reply:
+                    _log("step request failed/timeout (no reply)")
+                    if in_game:
+                        state_box["last_had_command"] = False
+                    continue
+                if reply.get("mode") != "auto":
                     _log(f"idle reply={reply}")
+                    state_box["last_had_command"] = True
                     continue
                 command = str(reply.get("command") or "").strip()
                 _log(
@@ -167,9 +204,14 @@ def main() -> int:
                     f"conf={reply.get('confidence')}"
                 )
                 if command:
+                    state_box["last_had_command"] = True
                     _send_line(command)
+                else:
+                    # 主菜单无动作不算停滞；局内未发指令则记为 False，超时后允许自动补发 STATE
+                    state_box["last_had_command"] = not in_game
             except Exception:  # noqa: BLE001
                 _log("loop error:\n" + traceback.format_exc())
+                state_box["last_had_command"] = False
     except Exception:  # noqa: BLE001
         _log("fatal error:\n" + traceback.format_exc())
     finally:

@@ -96,7 +96,8 @@ def test_sts_adapter_combat_indexing_and_precomputed_facts():
     # 0-based potion slot 0 with 0-based targets
     assert "POTION USE 0 0" in cmds
     assert "POTION USE 0 1" in cmds
-    assert "END" in cmds
+    # 有能量且有可出牌时不提供 END，避免多牌分摊概率后空过回合
+    assert "END" not in cmds
 
 
 def test_sts_adapter_respects_available_commands_hard_boundary():
@@ -128,7 +129,7 @@ def test_sts_adapter_non_combat_screens_map_reward_shop_rest_event_grid():
             ["choose", "proceed"],
             ["gold", "card"],
             {"rewards": [{"reward_type": "GOLD", "gold": 25}, {"reward_type": "CARD"}]},
-            {"CHOOSE 0", "CHOOSE 1", "PROCEED"},
+            {"CHOOSE 0", "CHOOSE 1"},
         ),
         (
             "SHOP_SCREEN",
@@ -212,7 +213,7 @@ def test_engine_low_confidence_triggers_system2_then_fallback():
 
     def _s2(obs, state_payload, candidates):
         s2_called.append(state_payload)
-        return "end" if "end" in candidates else next(iter(candidates))
+        return "a2" if "a2" in candidates else next(iter(candidates))
 
     engine = GamePlayEngine(decision_client=_LowConfClient(), system2_chooser=_s2)
     engine.register(SlayTheSpireAdapter())
@@ -220,7 +221,7 @@ def test_engine_low_confidence_triggers_system2_then_fallback():
     assert ok
     res = asyncio.run(engine.step("slay_the_spire", _combat_sample()))
     assert res["source"] == "system2"
-    assert res["command"] == "END"
+    assert res["command"] == "PLAY 2"
     assert len(s2_called) == 1
 
     # 无 system2 且 Jev 异常时自动走 adapter.fallback_action（有可出牌时优先出牌而不是空过）
@@ -273,6 +274,9 @@ def test_engine_anti_loop_masks_after_three_repeats_and_pauses_when_exhausted():
 
 
 def test_engine_hint_injection_reaches_decision_state_and_tools():
+    from services import game_lock
+    from tests.support import test_tmp_root
+
     captured_states = []
 
     class _CaptureClient:
@@ -281,6 +285,11 @@ def test_engine_hint_injection_reaches_decision_state_and_tools():
             first = next(iter(criteria))
             return DecisionResult(value=first, confidence=0.90, probabilities={first: 0.90}, raw={})
 
+    orig_lock = game_lock.LOCK_FILE
+    tmp_lock = test_tmp_root() / "gp_hint_test.lock"
+    if tmp_lock.exists():
+        tmp_lock.unlink()
+    game_lock.LOCK_FILE = tmp_lock
     game_play.reset_engine()
     try:
         eng = game_play.get_engine()
@@ -301,6 +310,9 @@ def test_engine_hint_injection_reaches_decision_state_and_tools():
     finally:
         game_play.set_mode("slay_the_spire", "manual")
         game_play.reset_engine()
+        game_lock.LOCK_FILE = orig_lock
+        if tmp_lock.exists():
+            tmp_lock.unlink()
 
 
 def test_coach_milestone_bubble_respects_cooldown():
@@ -373,3 +385,133 @@ def test_routes_game_play_status_mode_and_step():
         assert h_step.json()["command"] == ""
     finally:
         game_play.reset_engine()
+
+
+def test_coach_async_narrator_updates_bubble_memo_and_falls_back_on_error():
+    import threading
+
+    bubbles: list[str] = []
+    done_ok = threading.Event()
+    now = [100.0]
+
+    def ok_narrator(payload: dict) -> dict:
+        try:
+            assert payload["milestone"] == "combat_start"
+            return {
+                "bubble": "对面要打18，先叠甲稳一手！",
+                "strategy_memo": "铁甲战士，优先格挡与力量成长",
+            }
+        finally:
+            done_ok.set()
+
+    coach = GameCoach(
+        bubble_sink=bubbles.append,
+        narrator=ok_narrator,
+        cooldown_seconds=15.0,
+        clock=lambda: now[0],
+    )
+    adapter = SlayTheSpireAdapter()
+    obs = adapter.parse_state(_combat_sample())
+
+    coach.maybe_announce(obs, chosen_desc="PLAY Defend")
+    assert done_ok.wait(timeout=3.0)
+    # 等待工作线程把气泡推入 sink
+    for _ in range(50):
+        if bubbles:
+            break
+        import time as _t
+
+        _t.sleep(0.01)
+    assert bubbles[-1] == "对面要打18，先叠甲稳一手！"
+    assert coach.strategy_memo("slay_the_spire") == "铁甲战士，优先格挡与力量成长"
+
+    # game_over 跳过冷却；narrator 抛异常时自动回退到 MILESTONE_LINES
+    done_err = threading.Event()
+
+    def boom_narrator(payload: dict) -> dict:
+        try:
+            raise RuntimeError("narrator timeout")
+        finally:
+            done_err.set()
+
+    coach.set_narrator(boom_narrator)
+    now[0] = 102.0  # 仍在 15s 冷却内
+    over_obs = adapter.parse_state(
+        {
+            "in_game": True,
+            "available_commands": ["proceed"],
+            "game_state": {"screen_type": "GAME_OVER", "floor": 10, "current_hp": 0, "max_hp": 80},
+        }
+    )
+    before = len(bubbles)
+    coach.maybe_announce(over_obs)
+    assert done_err.wait(timeout=3.0)
+    for _ in range(50):
+        if len(bubbles) > before:
+            break
+        import time as _t
+
+        _t.sleep(0.01)
+    assert len(bubbles) == before + 1
+    assert "结束" in bubbles[-1]
+
+
+def test_game_play_rebuilds_decision_client_when_reused_main_key_changes(make_settings):
+    game_play.reset_engine()
+    try:
+        s1 = make_settings(
+            base_url="https://openrouter.ai/api/v1",
+            api_key="sk-main-v1",
+            decision_base_url="https://openrouter.ai/api/v1",
+            decision_api_key="",
+            decision_model="typesafe/jev-1.14",
+        )
+        eng = game_play.get_engine(settings=s1)
+        first_client = eng._decision_client
+        assert first_client is not None
+        assert first_client.api_key == "sk-main-v1"
+
+        s2 = make_settings(
+            base_url="https://openrouter.ai/api/v1",
+            api_key="sk-main-v2",
+            decision_base_url="https://openrouter.ai/api/v1",
+            decision_api_key="",
+            decision_model="typesafe/jev-1.14",
+        )
+        eng2 = game_play.get_engine(settings=s2)
+        assert eng2 is eng
+        assert eng2._decision_client is not first_client
+        assert eng2._decision_client is not None
+        assert eng2._decision_client.api_key == "sk-main-v2"
+    finally:
+        game_play.reset_engine()
+
+
+def test_sts_bridge_stall_recovery_sends_state_and_caps_retries():
+    from game_player import sts_bridge
+
+    box = {
+        "last_frame_ts": 100.0,
+        "in_flight": False,
+        "last_had_command": False,
+        "retry_count": 0,
+    }
+    # 空闲不足 20s 不补发
+    cmd, _ = sts_bridge._maybe_wake_action("auto", "auto", box, 115.0)
+    assert cmd is None
+
+    # 空闲满 20s，触发第 1 次补发 STATE
+    cmd1, reason1 = sts_bridge._maybe_wake_action("auto", "auto", box, 121.0)
+    assert cmd1 == "STATE"
+    assert "stall_retry#1" in reason1
+    assert box["retry_count"] == 1
+
+    # 再过 20s，触发第 2 次补发 STATE
+    cmd2, reason2 = sts_bridge._maybe_wake_action("auto", "auto", box, 142.0)
+    assert cmd2 == "STATE"
+    assert "stall_retry#2" in reason2
+    assert box["retry_count"] == 2
+
+    # 达到上限（2 次）后不再无限重试
+    cmd3, _ = sts_bridge._maybe_wake_action("auto", "auto", box, 200.0)
+    assert cmd3 is None

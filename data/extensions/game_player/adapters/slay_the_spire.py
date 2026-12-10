@@ -269,8 +269,10 @@ class SlayTheSpireAdapter(GameAdapter):
                         meta={"kind": "potion", "slot": slot},
                     )
 
-        # 3. 结束回合
-        if "end" in avail:
+        # 3. 结束回合：能量归零或无牌可出时提供 END；还有能量且有可出牌时不提供 END，
+        # 避免多张可出牌分摊概率后让 END 凭 0.18 低置信度胜出导致空过回合
+        has_playable = any(spec.meta.get("kind") == "play" for spec in legal.values())
+        if "end" in avail and (not has_playable or energy <= 0):
             legal["end"] = ActionSpec(
                 id="end",
                 description=(
@@ -351,12 +353,28 @@ class SlayTheSpireAdapter(GameAdapter):
             ("return", "RETURN 返回上一界面"),
             ("cancel", "CANCEL 取消当前选择"),
         )
+        # 战斗奖励页还有未拿的金币/遗物时，先不给 PROCEED，避免白白扔掉宝箱遗物和金币
+        has_free_loot = False
+        if screen_type == "COMBAT_REWARD" and "choose" in avail:
+            for rw in (screen_state.get("rewards") or []):
+                if isinstance(rw, dict) and str(rw.get("reward_type") or "").upper() in (
+                    "GOLD",
+                    "STOLEN_GOLD",
+                    "RELIC",
+                    "SAPPHIRE_KEY",
+                    "EMERALD_KEY",
+                ):
+                    has_free_loot = True
+                    break
+
         for cmd_key, label in nav_cmds:
             # 地图已有可选节点时，不提供返回/取消，避免在地图与上一个房间之间反复横跳
             if screen_type == "MAP" and legal and cmd_key in ("return", "cancel"):
                 continue
             # 选牌确认页（GRID / HAND_SELECT）已有 confirm 时不提供 cancel，避免选牌与取消无限来回
             if screen_type in ("GRID", "HAND_SELECT") and "confirm" in avail and cmd_key == "cancel":
+                continue
+            if has_free_loot and cmd_key == "proceed":
                 continue
             if cmd_key in avail:
                 legal[cmd_key] = ActionSpec(

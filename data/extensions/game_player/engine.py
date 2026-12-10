@@ -128,6 +128,7 @@ class GamePlayEngine:
         self._active_game = game_id
         mode = self.mode_of(game_id)
         obs = adapter.parse_state(raw if isinstance(raw, dict) else {})
+        self.coach.note_screen(game_id, obs.screen_type)
 
         if mode != "auto":
             self._last_state[game_id] = {
