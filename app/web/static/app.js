@@ -206,6 +206,147 @@ if ('serviceWorker' in navigator) {
     if (mobile.addEventListener) mobile.addEventListener('change', onViewportChange);
   })();
 
+  // 选项卡滑动指示胶囊（2026-12-10）：自动托管所有分段选项卡，无需各面板手写位移
+  (function initSegmentedGlider() {
+    const panel = document.getElementById('panel');
+    if (!panel) return;
+    const SELECTOR = '.hb-tabs, .ext-tabs, .appearance-mode, .bubble-styles';
+    let rafId = 0;
+
+    const place = (container, immediate) => {
+      let glider = container.querySelector(':scope > .tab-glider');
+      if (!glider) {
+        glider = document.createElement('span');
+        glider.className = 'tab-glider';
+        glider.setAttribute('aria-hidden', 'true');
+        container.insertBefore(glider, container.firstChild);
+        container.classList.add('has-tab-glider');
+        immediate = true;
+      }
+      const active = container.querySelector(':scope > button.active, :scope > button.on');
+      if (!active || !active.offsetWidth) {
+        glider.style.opacity = '0';
+        return;
+      }
+      const x = active.offsetLeft;
+      const y = active.offsetTop;
+      const w = active.offsetWidth;
+      const h = active.offsetHeight;
+      if (immediate || !glider.classList.contains('is-ready')) {
+        glider.classList.remove('is-ready');
+        glider.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
+        glider.style.width = w + 'px';
+        glider.style.height = h + 'px';
+        glider.style.opacity = '1';
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (glider.isConnected) glider.classList.add('is-ready');
+          });
+        });
+      } else {
+        glider.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
+        glider.style.width = w + 'px';
+        glider.style.height = h + 'px';
+        glider.style.opacity = '1';
+      }
+    };
+
+    const syncAll = (immediate) => {
+      panel.querySelectorAll(SELECTOR).forEach((el) => place(el, immediate));
+    };
+
+    const scheduleSync = (immediate) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncAll(immediate);
+      });
+    };
+
+    if (typeof MutationObserver !== 'undefined') {
+      const obs = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.target && m.target.classList && m.target.classList.contains('tab-glider')) continue;
+          if (m.type === 'childList') {
+            let ownOnly = true;
+            for (const n of m.addedNodes) {
+              if (!n.classList || !n.classList.contains('tab-glider')) { ownOnly = false; break; }
+            }
+            if (ownOnly && m.removedNodes.length === 0) continue;
+          }
+          scheduleSync(false);
+          return;
+        }
+      });
+      obs.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => scheduleSync(true));
+      ro.observe(panel);
+    }
+    window.addEventListener('resize', () => scheduleSync(true));
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => scheduleSync(true));
+    }
+  })();
+
+  // 搜索框按需清除按钮（2026-12-10）：有字时平滑浮现，点 × 清空并触发 input 事件
+  (function initSearchClear() {
+    const panel = document.getElementById('panel');
+    if (!panel) return;
+    const SELECTOR = 'input.mm-search-input, input.ps-tool-search';
+
+    const enhance = (input) => {
+      if (!input || !input.parentNode) return;
+      if (input.parentNode.classList && input.parentNode.classList.contains('search-wrap')) return;
+      const wrap = document.createElement('span');
+      wrap.className = 'search-wrap' + (input.classList.contains('ps-tool-search') ? ' is-tool-search' : '');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'search-clear';
+      btn.setAttribute('aria-label', '清空');
+      btn.tabIndex = -1;
+      btn.textContent = '\u00d7';
+
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+      wrap.appendChild(btn);
+
+      const sync = () => {
+        const has = input.value.length > 0;
+        wrap.classList.toggle('has-value', has);
+        btn.tabIndex = has ? 0 : -1;
+      };
+      input.addEventListener('input', sync);
+      input.addEventListener('change', sync);
+      btn.addEventListener('click', () => {
+        input.value = '';
+        sync();
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      });
+      sync();
+    };
+
+    const scan = () => {
+      panel.querySelectorAll(SELECTOR).forEach(enhance);
+    };
+
+    if (typeof MutationObserver !== 'undefined') {
+      const obs = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'childList' && m.addedNodes.length > 0) {
+            scan();
+            return;
+          }
+        }
+      });
+      obs.observe(panel, { childList: true, subtree: true });
+    }
+    scan();
+  })();
+
   const hintEl = document.querySelector('.hint');
   const hotkeyStatus = document.getElementById('hotkeyStatus');
   const hotkeyStatusText = document.getElementById('hotkeyStatusText');

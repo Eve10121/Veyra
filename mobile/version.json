@@ -1,5 +1,5 @@
 {
-    "versionCode": 60,
-    "versionName": "0.2.8",
-    "notes": "新增鸣潮（OK-WW）高阶扩展适配（无头日常、配置读写与 UAC 自动提权）；游戏队列改为每款跑完立刻推送单游戏战报与截图，并升级三级精准截屏（模拟器走 adb 截屏、PC 游戏走进程主窗口截屏）；修复 MAA 关联模式误拉 GUI、MuMuNxMain.exe 残留进程清理，以及 6 款 MaaFramework 脚本改用 MFAAvalonia 无头参数同步 GUI 配置；并包含 M7A 默认 main 流程与 userdata 目录兼容。"
+    "versionCode": 61,
+    "versionName": "0.2.9",
+    "notes": "沉淀前端设计与动效规范；全站分段选项卡升级滑动指示胶囊，开关拨杆增加按压拉长回弹手感，面板按钮与输入控件高度统一收口为 32/40/48 三档并规范按钮间距，升级三档欠阻尼 CSS linear 物理弹簧曲线，搜索框支持有字时平滑浮现清除按钮。"
 }

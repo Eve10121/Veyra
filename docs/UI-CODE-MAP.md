@@ -2,7 +2,8 @@
 
 > 更新时间：2026-12-02。想改某个视觉细节或交互逻辑时，**先在这张表里查归属模块**，按选择器或函数名检索。
 >
-> 配套：[UI-BUTTON-BUBBLE.md](UI-BUTTON-BUBBLE.md)（按钮与气泡属性对照）、
+> 配套：[UI-DESIGN-SPEC.md](UI-DESIGN-SPEC.md)（视觉色阶、尺寸档位、动效参数与禁止事项规范）、
+> [UI-BUTTON-BUBBLE.md](UI-BUTTON-BUBBLE.md)（按钮与气泡属性对照）、
 > [archive/UI-HANDOFF.md](archive/UI-HANDOFF.md)（早期拆分前交接记录，仅追溯）、
 > [archive/FRONTEND-TASK.md](archive/FRONTEND-TASK.md)（已归档视觉任务单）。
 

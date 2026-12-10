@@ -1247,10 +1247,13 @@ body.rail-mini .rail-toggle::before {
 .panel input[type="text"],
 .panel input[type="password"],
 .panel input[type="number"],
+.panel input[type="time"],
+.panel input[type="datetime-local"],
+.panel input[type="url"],
 .panel select,
 .panel textarea {
   width: 100%;
-  min-height: 40px;
+  min-height: var(--h-md);
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid var(--line);
@@ -1366,10 +1369,11 @@ body.rail-mini .rail-toggle::before {
 }
 
 /* —— 按钮 ——
-   2026-12-08：次要按钮从灰底改成卡片底 + 稍深的边框，灰底加边框看着像禁用态。 */
+   2026-12-08：次要按钮从灰底改成卡片底 + 稍深的边框，灰底加边框看着像禁用态。
+   2026-12-10：标准面板按钮收口到 --h-md (40px)，与表单输入框天然齐平。 */
 .panel button {
-  min-height: 36px;
-  padding: 0 14px;
+  min-height: var(--h-md);
+  padding: 0 15px;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
   background: var(--card-bg);

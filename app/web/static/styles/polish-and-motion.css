@@ -553,12 +553,12 @@ footer {
   animation: veyra-pulse-soft 3s var(--ease-smooth) infinite;
 }
 
-/* 20.2 非线性浮层与对话流（--ease-spring 阻尼滑入） */
+/* 20.2 非线性浮层与对话流（大面积入场用 gentle 弹簧，菜单与滑块用标准弹簧） */
 #log > .row {
   --enter-x: -10px;
   --enter-y: 8px;
   --enter-scale: 1;
-  animation: veyra-rise-in var(--duration-normal) var(--ease-spring) both;
+  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
 }
 #log > .row.user {
   --enter-x: 10px;
@@ -575,7 +575,7 @@ footer {
   --enter-x: 0px;
   --enter-y: 10px;
   --enter-scale: 0.97;
-  animation: veyra-rise-in var(--duration-normal) var(--ease-spring) both;
+  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
 }
 
 .mode-menu,
@@ -583,7 +583,7 @@ footer {
   --enter-x: 0px;
   --enter-y: -6px;
   --enter-scale: 0.98;
-  animation: veyra-rise-in 220ms var(--ease-spring) both;
+  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
 }
 
 /* 20.3 面板切换入场（由 JS classList 切换 .is-entering）与侧栏弹性展开 */
@@ -591,11 +591,11 @@ footer {
   --enter-x: 0px;
   --enter-y: 8px;
   --enter-scale: 1;
-  animation: veyra-rise-in var(--duration-normal) var(--ease-spring) both;
+  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
 }
 .rail {
   transition:
-    width var(--duration-normal) var(--ease-spring),
+    width var(--duration-spring) var(--ease-spring),
     padding var(--duration-normal) var(--ease-smooth);
 }
 .rail-item {
@@ -619,7 +619,7 @@ header button,
 .bubble-styles button,
 .modal button {
   transition:
-    transform var(--duration-fast) var(--ease-spring),
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
     box-shadow var(--duration-fast) var(--ease-smooth),
     background var(--duration-fast) var(--ease-smooth),
     border-color var(--duration-fast) var(--ease-smooth),
@@ -650,6 +650,134 @@ header button:active:not(:disabled),
 .bubble-styles button:active,
 .modal button:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+/* 20.4b 选项卡滑动指示胶囊（2026-12-10）：统一覆盖 .hb-tabs / .ext-tabs / .appearance-mode / .bubble-styles */
+.has-tab-glider {
+  position: relative;
+}
+.has-tab-glider > button {
+  position: relative;
+  z-index: 1;
+}
+.panel .has-tab-glider > button:hover:not(:disabled) {
+  transform: none;
+  background: transparent;
+  color: var(--text);
+}
+.panel .has-tab-glider > button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.panel .has-tab-glider > .hb-tab.active,
+.panel .has-tab-glider > .ext-tab.active,
+.panel .has-tab-glider.appearance-mode > button.on,
+.panel .has-tab-glider.bubble-styles > button.on {
+  background: transparent;
+  box-shadow: none;
+}
+.panel .has-tab-glider > .hb-tab.active:hover,
+.panel .has-tab-glider > .ext-tab.active:hover {
+  color: var(--accent);
+}
+.tab-glider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 9px;
+  background: var(--card-bg);
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.09),
+    0 1px 1px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  opacity: 0;
+  will-change: transform, width, height;
+}
+:root[data-mode="dark"] .tab-glider {
+  background: color-mix(in srgb, var(--card-bg) 90%, #ffffff 10%);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+.bubble-styles > .tab-glider {
+  border-radius: 7px;
+}
+.tab-glider.is-ready {
+  transition:
+    transform var(--duration-spring) var(--ease-spring),
+    width var(--duration-spring) var(--ease-spring),
+    height var(--duration-spring) var(--ease-spring),
+    opacity var(--duration-fast) var(--ease-smooth);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-glider.is-ready {
+    transition: none;
+  }
+}
+
+/* 20.4c 搜索框按需浮现清除按钮（2026-12-10）：有字时平滑缩放浮现，空态完全隐藏 */
+.search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.search-wrap.is-tool-search {
+  flex: 1 1 240px;
+  max-width: 380px;
+}
+.panel .search-wrap > input {
+  width: 100%;
+  max-width: none;
+  padding-right: 34px;
+}
+.panel .search-wrap > button.search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--muted);
+  box-shadow: none;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%) scale(0.65);
+  transition:
+    opacity var(--duration-fast) var(--ease-smooth),
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    background var(--duration-fast) var(--ease-smooth),
+    color var(--duration-fast) var(--ease-smooth);
+}
+.panel .search-wrap.has-value > button.search-clear {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%) scale(1);
+}
+.panel .search-wrap.has-value > button.search-clear:hover {
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  color: var(--text);
+  transform: translateY(-50%) scale(1.06);
+}
+.panel .search-wrap.has-value > button.search-clear:active {
+  transform: translateY(-50%) scale(0.92);
+}
+:root[data-mode="dark"] .panel .search-wrap > button.search-clear {
+  background: color-mix(in srgb, #ffffff 14%, transparent);
+}
+:root[data-mode="dark"] .panel .search-wrap.has-value > button.search-clear:hover {
+  background: color-mix(in srgb, #ffffff 22%, transparent);
 }
 
 /* 20.5 生物钟（2026-11-29）：30 分钟没有输入 → 打盹
@@ -730,27 +858,29 @@ textarea:focus-visible {
   transition:
     background var(--duration-fast) var(--ease-smooth),
     border-color var(--duration-fast) var(--ease-smooth),
-    box-shadow var(--duration-fast) var(--ease-smooth),
-    transform var(--duration-fast) var(--ease-spring);
+    box-shadow var(--duration-fast) var(--ease-smooth);
 }
 .panel input[type="checkbox"]::after {
   top: 2px;
   left: 2px;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  border-radius: 999px;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
   transition:
-    transform var(--duration-fast) var(--ease-spring),
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    width var(--duration-spring-snappy) var(--ease-spring-snappy),
     background var(--duration-fast) var(--ease-smooth),
     box-shadow var(--duration-fast) var(--ease-smooth);
 }
 .panel input[type="checkbox"]:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
 }
-.panel input[type="checkbox"]:active:not(:disabled) {
-  transform: scale(0.96);
+/* 2026-12-10：按压时滑块沿滑动方向微微拉长，松手回弹恢复正圆（支持直接点开关或点整行标签） */
+.panel input[type="checkbox"]:active:not(:disabled)::after,
+.panel label:active > input[type="checkbox"]:not(:disabled)::after {
+  width: 19px;
 }
 .panel input[type="checkbox"]:checked {
   background: color-mix(in srgb, var(--accent) 32%, var(--panel));
@@ -761,6 +891,11 @@ textarea:focus-visible {
   transform: translateX(16px);
   background: var(--accent-fill);
   box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.panel input[type="checkbox"]:checked:active:not(:disabled)::after,
+.panel label:active > input[type="checkbox"]:checked:not(:disabled)::after {
+  width: 19px;
+  transform: translateX(11px);
 }
 /* 游戏卡里的主开关与子任务开关收得更轻巧，与 12.5px 文字比例协调 */
 .panel .game-switch input[type="checkbox"],
@@ -773,13 +908,26 @@ textarea:focus-visible {
   width: 12px;
   height: 12px;
 }
+.panel .game-switch input[type="checkbox"]:active:not(:disabled)::after,
+.panel .game-switch:active > input[type="checkbox"]:not(:disabled)::after,
+.panel .game-queue-toggle input[type="checkbox"]:active:not(:disabled)::after,
+.panel .game-queue-toggle:active > input[type="checkbox"]:not(:disabled)::after {
+  width: 16px;
+}
 .panel .game-switch input[type="checkbox"]:checked::after,
 .panel .game-queue-toggle input[type="checkbox"]:checked::after {
   transform: translateX(12px);
 }
+.panel .game-switch input[type="checkbox"]:checked:active:not(:disabled)::after,
+.panel .game-switch:active > input[type="checkbox"]:checked:not(:disabled)::after,
+.panel .game-queue-toggle input[type="checkbox"]:checked:active:not(:disabled)::after,
+.panel .game-queue-toggle:active > input[type="checkbox"]:checked:not(:disabled)::after {
+  width: 16px;
+  transform: translateX(8px);
+}
 .panel .game-card-actions button {
-  min-height: 30px;
-  padding: 0 11px;
+  min-height: var(--h-sm);
+  padding: 0 12px;
   font-size: 12.5px;
   border-radius: 8px;
 }

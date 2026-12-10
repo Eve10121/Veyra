@@ -659,7 +659,7 @@
     flex: 1 1 100%;
     min-width: 0;
   }
-  .panel .row > button { min-height: 38px; }
+  .panel .row > button { min-height: var(--h-md); }
   .modal { width: calc(100% - 32px); }
 }
 
@@ -767,7 +767,7 @@
   background: transparent;
   color: var(--muted);
   padding: 7px 14px;
-  min-height: 32px;
+  min-height: var(--h-sm);
   border-radius: 9px;
   font-size: 13px;
   font-weight: 600;

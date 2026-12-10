@@ -27,7 +27,7 @@
 }
 .panel button.cache-toggle {
   flex: none;
-  min-height: 34px;
+  min-height: var(--h-sm);
   padding: 0 14px;
   border-radius: 9px;
   border: 1px solid var(--line-strong);
@@ -270,15 +270,15 @@
   flex-wrap: wrap;
 }
 .hb-avatar-actions button {
-  min-height: 34px;
+  min-height: var(--h-sm);
   padding: 0 12px;
   font-size: 13px;
 }
 .hb-avatar-actions select {
   width: auto;
   min-width: 112px;
-  min-height: 34px;
-  height: 34px;
+  min-height: var(--h-sm);
+  height: var(--h-sm);
   font-size: 13px;
   padding: 0 30px 0 10px;
 }
@@ -322,7 +322,7 @@
   color: var(--bad, #dc2626);
 }
 .hb-save button.primary {
-  min-height: 38px;
+  min-height: var(--h-md);
   padding: 0 22px;
   font-size: 14px;
   font-weight: 600;
@@ -483,8 +483,8 @@
   justify-content: flex-end;
 }
 .ap-custom-card .accent-row input[type="text"] {
-  min-height: 34px;
-  height: 34px;
+  min-height: var(--h-sm);
+  height: var(--h-sm);
 }
 
 /* 自定义 HSV 取色浮窗（替代丑陋的浏览器原生调色盘） */
@@ -736,7 +736,7 @@
 .panel .ps-tool-search {
   flex: 1 1 240px;
   max-width: 380px;
-  height: 36px;
+  height: var(--h-md);
 }
 .ps-tools-count {
   font-size: 12.5px;
@@ -751,8 +751,8 @@
   margin-bottom: 14px;
 }
 .panel .ps-cat {
-  min-height: 30px;
-  height: 30px;
+  min-height: var(--h-sm);
+  height: var(--h-sm);
   padding: 0 12px;
   border-radius: 999px;
   font-size: 12px;
@@ -820,11 +820,11 @@
   flex: 1 1 auto;
   min-width: 0;
   width: auto;
-  height: 38px;
+  height: var(--h-md);
 }
 .mm-search-row button {
   flex: none;
-  height: 38px;
+  height: var(--h-md);
   white-space: nowrap;
 }
 .mm-results:not(:empty) {
@@ -1142,30 +1142,45 @@
 }
 
 /* —— 扩展页 / MCP 服务 —— */
-.ext-tabs {
-  display: flex;
-  gap: 8px;
-  margin: 0 0 14px;
+.panel .ext-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 18px;
+  padding: 4px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-2) 82%, var(--line));
+  border: 1px solid var(--line-subtle);
 }
-.ext-tab {
-  padding: 7px 15px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
+.panel .ext-tab {
+  border: 0;
+  background: transparent;
   color: var(--muted);
-  font-weight: 600;
-  font-size: 12.5px;
+  padding: 6px 14px;
+  min-height: 32px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
 }
-.ext-tab.active {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  color: var(--accent-bright);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+.panel .ext-tab:hover {
+  background: color-mix(in srgb, var(--card-bg) 55%, transparent);
+  color: var(--text);
+}
+.panel .ext-tab.active {
+  background: var(--card-bg);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.08),
+    0 1px 1px rgba(15, 23, 42, 0.04);
 }
 .mcp-templates {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
   margin: 0 0 10px;
   font-size: 12.5px;
   color: var(--muted);
@@ -1580,7 +1595,7 @@
   width: 100%;
   gap: 8px;
   padding: 8px 12px 8px 10px;
-  min-height: 38px;
+  min-height: var(--h-md);
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
@@ -1641,12 +1656,12 @@
 }
 .start-field > input { width: 100%; }
 .panel .start-submit {
-  height: 38px;
-  padding: 0 18px;
+  height: var(--h-md);
+  padding: 0 20px;
   white-space: nowrap;
 }
 .panel .start-test {
-  height: 38px;
+  height: var(--h-md);
   padding: 0 16px;
   white-space: nowrap;
 }
@@ -1769,7 +1784,7 @@
 .game-card-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .game-drag-handle {
@@ -1980,9 +1995,9 @@
   gap: 8px;
 }
 .panel .sc-day-pill {
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  width: var(--h-sm);
+  height: var(--h-sm);
+  min-height: var(--h-sm);
   padding: 0;
   border-radius: 50%;
   display: inline-flex;
