@@ -1,0 +1,35 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "version": "1",
+  "description": "多游戏 AI 伴侣游玩框架（支持《杀戮尖塔》等可插拔游戏适配器）",
+  "envPrompt": "你能通过多游戏游玩框架陪 master 打游戏（当前已内置《杀戮尖塔》slay_the_spire）。master 说「你来打」「托管」「暂停」「我自己来」时调 game_play_control；他说打法建议（如「走力量战」「别拿诅咒牌」）时调 game_play_hint；他问当前打得怎么样时调 game_play_status。",
+  "tools": [
+    {
+      "name": "game_play_control",
+      "description": "切换游戏游玩模式：auto（AI 托管）、manual（玩家手动）、paused（暂停）。",
+      "parameters": {
+        "game_id": "游戏适配器 ID，例如 slay_the_spire",
+        "mode": "目标模式：auto / manual / paused"
+      },
+      "handler": "tools.py:game_play_control"
+    },
+    {
+      "name": "game_play_hint",
+      "description": "向当前游玩的游戏注入实时策略指导（最高优先级，下一手生效）。",
+      "parameters": {
+        "hint": "用户给出的打法建议，例如「走力量战」「这回合全打输出」",
+        "game_id": "可选，留空默认当前活跃游戏"
+      },
+      "handler": "tools.py:game_play_hint"
+    },
+    {
+      "name": "game_play_status",
+      "description": "查询当前游玩的游戏、模式、策略指导与最近一次决策结果。",
+      "parameters": {
+        "game_id": "可选，留空默认当前活跃游戏"
+      },
+      "handler": "tools.py:game_play_status"
+    }
+  ]
+}

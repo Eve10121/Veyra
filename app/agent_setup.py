@@ -13,6 +13,7 @@ from pathlib import Path
 
 from agent_core import skill
 from agent_core.android.emulator import EmulatorController
+from agent_core.decision import decision_client
 from agent_core.llm import DeepSeekClient
 from agent_core.memory import Summarizer
 
@@ -156,9 +157,18 @@ def build_agent(settings, *, host=None) -> Agent:
         "事实档案：%s",
         "开（每 20 条摘要后抽一次）" if getattr(memory, "facts_llm", None) else "关",
     )
+    decision_llm = decision_client(settings)
+    if decision_llm is not None:
+        logger.info(
+            "决策小模型（Jev）：开（%s / %s，阈值 %.2f）",
+            decision_llm.endpoint,
+            decision_llm.model,
+            decision_llm.threshold,
+        )
     agent = Agent(
         settings,
         llm,
+        decision_llm=decision_llm,
         tools=tools,
         memory=memory,
     )

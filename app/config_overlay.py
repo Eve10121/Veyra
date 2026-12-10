@@ -60,6 +60,12 @@ EDITABLE: dict[str, type] = {
     "embedding_enabled": bool,
     "embedding_base_url": str,
     "embedding_model": str,
+    # Jev 决策小模型（默认关闭，开启后走 OpenRouter / TypeSafe / 中转站 System One 接口）
+    "decision_enabled": bool,
+    "decision_base_url": str,
+    "decision_model": str,
+    "decision_threshold": float,
+    "decision_timeout": float,
     # 2026-11-28：原生搜索（DeepSeek Anthropic 服务端工具）的三项开关。
     # backend 传 "no-native" 可关掉这一层；base_url/model 留空用官方默认。
     "search_tool_backend": str,
@@ -81,6 +87,7 @@ SECRET_KEYS = (
     "summary_api_key",
     "search_api_key",
     "embedding_api_key",
+    "decision_api_key",
     "mirrorchyan_cdk",
 )
 
@@ -298,6 +305,23 @@ def clean(updates: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         elif key == "embedding_model":
             if len(value) > 128 or any(ch.isspace() for ch in value):
                 errors.append("向量模型名不能含空格（最长 128 字）")
+                continue
+        elif key == "decision_base_url":
+            if value and not value.lower().startswith(("http://", "https://")):
+                errors.append("决策接口地址要以 http:// 或 https:// 开头（留空 = 默认 OpenRouter）")
+                continue
+            value = value.rstrip("/")
+        elif key == "decision_model":
+            if len(value) > 128 or any(ch.isspace() for ch in value):
+                errors.append("决策模型名不能含空格（最长 128 字）")
+                continue
+        elif key == "decision_threshold":
+            if not 0.1 <= value <= 0.95:
+                errors.append("决策置信度阈值要在 0.1 ~ 0.95 之间")
+                continue
+        elif key == "decision_timeout":
+            if not 0.5 <= value <= 30.0:
+                errors.append("决策超时要在 0.5 ~ 30 秒之间")
                 continue
         elif key == "owner_name":
             # 可以留空：留空 = 不注入「你叫 X」，称呼只在人设提示词里写
@@ -618,6 +642,18 @@ def describe(settings, data_dir: Path) -> dict[str, Any]:
         "embedding_model": str(getattr(settings, "embedding_model", "text-embedding-3-small") or ""),
         "embedding_api_key": mask_key(str(getattr(settings, "embedding_api_key", "") or "")),
         "has_embedding_key": bool(getattr(settings, "embedding_api_key", "")),
+        # Jev 决策小模型（默认关闭）
+        "decision_enabled": bool(getattr(settings, "decision_enabled", False)),
+        "decision_base_url": str(
+            getattr(settings, "decision_base_url", "https://openrouter.ai/api/v1") or ""
+        ),
+        "decision_model": str(
+            getattr(settings, "decision_model", "typesafe/jev-1.14") or ""
+        ),
+        "decision_threshold": float(getattr(settings, "decision_threshold", 0.65) or 0.65),
+        "decision_timeout": float(getattr(settings, "decision_timeout", 3.0) or 3.0),
+        "decision_api_key": mask_key(str(getattr(settings, "decision_api_key", "") or "")),
+        "has_decision_key": bool(getattr(settings, "decision_api_key", "")),
         # 主人怎么称呼（系统提示里【关于X】那一段）
         "owner_name": settings.owner_name,
         "owner_title": settings.owner_title,

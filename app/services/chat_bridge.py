@@ -1210,6 +1210,11 @@ class Bridge:
     def test_connection(self, payload: dict | None = None) -> dict:
         return onboarding.test_payload(self.settings, payload, data_dir=DATA_DIR)
 
+    def test_decision(self, payload: dict | None = None) -> dict:
+        from agent_core import decision as decision_mod
+
+        return decision_mod.test_payload(self.settings, payload)
+
     def memory_preview(self, text: str, key: str = "") -> dict:
         """「这句话会注入什么」——给页面/调试用，**不改任何真实状态**。
 

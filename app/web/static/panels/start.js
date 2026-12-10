@@ -93,6 +93,39 @@
             '</div>' +
           '</details>' +
         '</div>' +
+        '<div class="form-card" id="stDecisionCard">' +
+          '<div class="start-url-head">' +
+            '<h3 class="sub" style="margin:0">决策小模型（Jev）</h3>' +
+            '<label class="start-toggle" title="开启后由 Jev 判断本轮是否思考、搜索或调用工具；失败自动回退关键词规则">' +
+              '<input type="checkbox" id="stDecisionEnabled" />' +
+              '<span class="start-toggle-track"></span>' +
+              '<span>启用</span>' +
+            '</label>' +
+          '</div>' +
+          '<p class="muted" style="margin:6px 0 12px;font-size:12px">通过 OpenRouter 或自定义中转站调用 Jev（System One 接口），替代关键词表做每轮路由决策；超时或异常自动回退旧规则。</p>' +
+          '<div class="form-grid" id="stDecisionFields" hidden>' +
+            '<label class="start-field span-2"><span>决策接口地址</span>' +
+              '<input type="text" id="stDecisionBase" placeholder="https://openrouter.ai/api/v1" autocomplete="off" spellcheck="false" />' +
+            '</label>' +
+            '<label class="start-field"><span>决策模型</span>' +
+              '<input type="text" id="stDecisionModel" placeholder="typesafe/jev-1.14" autocomplete="off" spellcheck="false" />' +
+            '</label>' +
+            '<label class="start-field"><span>决策 API Key</span>' +
+              '<input type="password" id="stDecisionKey" placeholder="留空则保持当前 Key 或复用同地址主 Key" autocomplete="off" />' +
+            '</label>' +
+            '<label class="start-field"><span>置信度阈值（0.1–0.95）</span>' +
+              '<input type="number" id="stDecisionThreshold" step="0.05" min="0.1" max="0.95" />' +
+            '</label>' +
+            '<label class="start-field"><span>超时秒数（0.5–30）</span>' +
+              '<input type="number" id="stDecisionTimeout" step="0.5" min="0.5" max="30" />' +
+            '</label>' +
+          '</div>' +
+          '<div class="form-actions">' +
+            '<button type="button" id="stDecisionSave">保存决策设置</button>' +
+            '<button type="button" class="start-test" id="stDecisionTest">测试决策</button>' +
+            '<span class="status" id="stDecisionStatus"></span>' +
+          '</div>' +
+        '</div>' +
         '<p class="start-hint muted" id="stHint"></p>';
 
       let cfg = {};
@@ -873,6 +906,119 @@
           window.setTimeout(() => setPanel('chat'), 200);
         } catch (err) {
           status('保存失败：' + err, 'bad');
+        }
+      };
+
+      // —— Jev 决策小模型设置（独立保存，热重载） ——
+      const decEnabled = document.getElementById('stDecisionEnabled');
+      const decFields = document.getElementById('stDecisionFields');
+      const decBase = document.getElementById('stDecisionBase');
+      const decModel = document.getElementById('stDecisionModel');
+      const decKey = document.getElementById('stDecisionKey');
+      const decThreshold = document.getElementById('stDecisionThreshold');
+      const decTimeout = document.getElementById('stDecisionTimeout');
+      const decSave = document.getElementById('stDecisionSave');
+      const decTest = document.getElementById('stDecisionTest');
+      const decStatusEl = document.getElementById('stDecisionStatus');
+      const decStatus = (text, kind) => {
+        decStatusEl.className = 'status' + (kind ? ' ' + kind : '');
+        decStatusEl.textContent = text;
+      };
+      const syncDecisionUi = () => {
+        decFields.hidden = !decEnabled.checked;
+      };
+      decEnabled.checked = Boolean(cfg.decision_enabled);
+      decBase.value = cfg.decision_base_url || 'https://openrouter.ai/api/v1';
+      decModel.value = cfg.decision_model || 'typesafe/jev-1.14';
+      decThreshold.value = cfg.decision_threshold ?? 0.65;
+      decTimeout.value = cfg.decision_timeout ?? 3.0;
+      if (cfg.has_decision_key && cfg.decision_api_key) {
+        decKey.placeholder = `已保存（${cfg.decision_api_key}），留空保持不变`;
+      }
+      syncDecisionUi();
+      decEnabled.addEventListener('change', syncDecisionUi);
+      decSave.onclick = async () => {
+        const enabled = decEnabled.checked;
+        const base = decBase.value.trim();
+        const model = decModel.value.trim() || 'typesafe/jev-1.14';
+        const key = decKey.value.trim();
+        if (enabled && base && !/^https?:\/\//i.test(base)) {
+          decStatus('决策接口地址要以 http:// 或 https:// 开头', 'bad');
+          decBase.focus();
+          return;
+        }
+        const payload = {
+          decision_enabled: enabled,
+          decision_base_url: base || 'https://openrouter.ai/api/v1',
+          decision_model: model,
+          decision_threshold: decThreshold.value || 0.65,
+          decision_timeout: decTimeout.value || 3.0,
+        };
+        if (key) payload.decision_api_key = key;
+        decSave.disabled = true;
+        decStatus('保存中…');
+        try {
+          const resp = await fetch('/api/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.error) {
+            decStatus(data.error || `保存失败（${resp.status}）`, 'bad');
+            return;
+          }
+          const nextCfg = data.config || {};
+          cfg = { ...cfg, ...nextCfg };
+          decKey.value = '';
+          if (cfg.has_decision_key && cfg.decision_api_key) {
+            decKey.placeholder = `已保存（${cfg.decision_api_key}），留空保持不变`;
+          }
+          decStatus(enabled ? '已启用并热重载' : '已关闭并热重载', 'good');
+        } catch (err) {
+          decStatus('保存失败：' + err, 'bad');
+        } finally {
+          decSave.disabled = false;
+        }
+      };
+      decTest.onclick = async () => {
+        const base = decBase.value.trim() || 'https://openrouter.ai/api/v1';
+        const model = decModel.value.trim() || 'typesafe/jev-1.14';
+        const key = decKey.value.trim();
+        if (!/^https?:\/\//i.test(base)) {
+          decStatus('决策接口地址要以 http:// 或 https:// 开头', 'bad');
+          decBase.focus();
+          return;
+        }
+        const proxy = currentProxy();
+        if (proxy.proxy_mode === 'custom' && !proxy.proxy_url) {
+          decStatus('请填写自定义代理地址（例如 http://127.0.0.1:7897）', 'bad');
+          proxyUrlEl.focus();
+          return;
+        }
+        const payload = {
+          decision_base_url: base,
+          decision_model: model,
+          decision_threshold: decThreshold.value || 0.65,
+          decision_timeout: decTimeout.value || 3.0,
+          proxy_mode: proxy.proxy_mode,
+          proxy_url: proxy.proxy_url,
+        };
+        if (key) payload.decision_api_key = key;
+        decTest.disabled = true;
+        decStatus('测试中…');
+        try {
+          const resp = await fetch('/api/config/decision/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await resp.json().catch(() => ({}));
+          decStatus(data.message || (data.ok ? '连接正常' : '连接失败'), data.ok ? 'good' : 'bad');
+        } catch (err) {
+          decStatus('测试失败：' + err, 'bad');
+        } finally {
+          decTest.disabled = false;
         }
       };
     }

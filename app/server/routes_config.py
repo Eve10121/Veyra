@@ -10,6 +10,7 @@ from .http import json_reply, read_json
 def register(router) -> None:
     router.get("/api/config")(get_config)
     router.post("/api/config")(update_config)
+    router.post("/api/config/decision/test")(test_decision)
     router.post("/api/models")(list_models)
 
 
@@ -31,3 +32,9 @@ def update_config(handler) -> None:
         json_reply(handler, {"ok": True, "config": view})
     else:
         json_reply(handler, {"error": error}, status)
+
+
+def test_decision(handler) -> None:
+    """用页面当前表单里的地址/模型/Key 实测一次 Jev 决策调用（不改已保存配置）。"""
+    result = handler.bridge.test_decision(read_json(handler))
+    json_reply(handler, result, 200 if result.get("ok") else 400)

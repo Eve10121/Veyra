@@ -43,6 +43,7 @@ class Agent:
         llm,
         *,
         vision_llm=None,
+        decision_llm=None,
         tools: ToolRegistry | None = None,
         persona: Persona | None = None,
         pre_actions: PreActions | None = None,
@@ -52,6 +53,7 @@ class Agent:
         self.settings = settings
         self.llm = llm
         self.vision_llm = vision_llm
+        self.decision_llm = decision_llm
         self.tools = tools or ToolRegistry(settings)
         self.persona = persona or Persona(settings)
         self.memory = memory or Memory(settings, llm)
@@ -106,9 +108,6 @@ class Agent:
                 self.bili_browser.record_feedback(text, stim.reply_id or "")
             except Exception:  # noqa: BLE001 - 记偏好失败不影响聊天
                 logger.debug("记录视频偏好失败", exc_info=True)
-        device_note = await ctx.device_note(self.tools.emulator, text, POWER_WORDS)
-        if device_note:
-            content = f"{content}\n{device_note}"
         actions_note = conversation.actions_note()
         if actions_note:
             content = f"{content}\n{actions_note}"
@@ -166,10 +165,36 @@ class Agent:
                 }
             )
 
-        # 这一条要不要开思考：会话里 /think on 过，或者对方明确说「认真想想」
+        # 这一轮的路由决策：优先用 Jev 决策小模型，未开启或调用失败时自动回退关键词规则
+        kw_think = any(word in text for word in THINK_WORDS)
+        kw_search = any(word in text for word in SEARCH_HINTS)
+        kw_power = any(word in text for word in POWER_WORDS)
+        kw_action = any(word in text for word in ACTION_HINTS)
+
+        decision = None
+        if self.decision_llm is not None and not auto_note and text.strip():
+            try:
+                decision = await self.decision_llm.decide_turn(text)
+            except Exception:  # noqa: BLE001 - 决策异常绝不影响主对话
+                logger.warning("Jev 决策调用异常，回退关键词规则", exc_info=True)
+                decision = None
+
+        if decision is not None:
+            tc.decision = decision
+            wants_think = bool(decision.needs_thinking)
+            wants_search = bool(decision.wants_search)
+            wants_power = bool(decision.wants_power)
+            wants_action = bool(decision.wants_action)
+        else:
+            wants_think = kw_think
+            wants_search = kw_search
+            wants_power = kw_power
+            wants_action = kw_action
+
+        # 这一条要不要开思考：会话里 /think on 过，或者决策/关键词判定需要深度思考
         effort: str | None = None
         if settings.thinking != "enabled":
-            if stim.think or any(word in text for word in THINK_WORDS):
+            if stim.think or wants_think:
                 effort = "enabled"
         tc.effort = effort
 
@@ -179,9 +204,6 @@ class Agent:
             # 系统已经替她做完了，这一轮只让她说一句话，别再催她调工具
             reply_text = await self.llm.chat(messages, thinking=effort)
         else:
-            wants_search = any(word in text for word in SEARCH_HINTS)
-            wants_power = any(word in text for word in POWER_WORDS)
-            wants_action = any(word in text for word in ACTION_HINTS)
             reply_text = await self._tool_loop(
                 stim,
                 messages,

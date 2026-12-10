@@ -200,6 +200,13 @@ class Settings:
     embedding_base_url: str = ""
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
+    # Jev 决策小模型（默认关闭；开启后替代关键词表做每轮思考/搜索/工具路由决策）
+    decision_enabled: bool = False
+    decision_base_url: str = "https://openrouter.ai/api/v1"
+    decision_api_key: str = ""
+    decision_model: str = "typesafe/jev-1.14"
+    decision_threshold: float = 0.65
+    decision_timeout: float = 3.0
 
     # —— 称呼（单用户桌面端）——
     owner_name: str = "饲养员"
@@ -434,6 +441,12 @@ class Settings:
             embedding_base_url=_str(env, "EMBEDDING_BASE_URL"),
             embedding_api_key=_str(env, "EMBEDDING_API_KEY"),
             embedding_model=_str(env, "EMBEDDING_MODEL", "text-embedding-3-small"),
+            decision_enabled=_bool(env, "DECISION_ENABLED", False),
+            decision_base_url=_str(env, "DECISION_BASE_URL", "https://openrouter.ai/api/v1"),
+            decision_api_key=_str(env, "DECISION_API_KEY"),
+            decision_model=_str(env, "DECISION_MODEL", "typesafe/jev-1.14"),
+            decision_threshold=_float(env, "DECISION_THRESHOLD", 0.65),
+            decision_timeout=_float(env, "DECISION_TIMEOUT", 3.0),
             max_concurrent=_int(env, "MAX_CONCURRENT", 4),
             rate_limit_seconds=_float(env, "RATE_LIMIT_SECONDS", 3.0),
             max_reply_chars=_int(env, "MAX_REPLY_CHARS", 1500),

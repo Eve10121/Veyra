@@ -56,6 +56,8 @@ class TurnContext:
     auto_note: str = ""
     auto_png: bytes | None = None
     effort: str | None = None
+    # 本轮 Jev 决策小模型的路由结果（未开启或回退时为 None）
+    decision: Any = None
     # 这一轮调用过的工具（名字，结果摘要），结束后写进会话的「最近做过」
     actions: list[tuple[str, str]] = field(default_factory=list)
 
@@ -153,24 +155,3 @@ def reply_context(bili_browser: Any, reply_id: str) -> str:
         return bili_browser.describe_reply(reply_id)
     except Exception:  # noqa: BLE001 - 查不到就当没引用
         return ""
-
-
-async def device_note(emulator: Any, text: str, power_words: tuple[str, ...]) -> str:
-    """消息里提到开关机时，先查一次真实状态附在后面。"""
-    if emulator is None:
-        return ""
-    if not any(word in text for word in power_words):
-        return ""
-    check = getattr(emulator, "device_online", None)
-    if check is None:
-        return ""
-    try:
-        online = await check()
-    except Exception:  # noqa: BLE001 - 查状态失败不影响聊天
-        return ""
-    if online:
-        return "（手机当前：已开机，adb 通着。不需要再调开机工具）"
-    return (
-        "（手机当前：没开机，adb 连不上。"
-        "要开就现在调用 power_on_emulator，别只回一句话）"
-    )

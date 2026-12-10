@@ -8,6 +8,7 @@ from . import (
     routes_chat,
     routes_config,
     routes_extensions,
+    routes_game_play,
     routes_games,
     routes_kb,
     routes_media,
@@ -40,6 +41,7 @@ routes_ui.register(router)
 routes_extensions.register(router)
 routes_mcp.register(router)
 routes_games.register(router)
+routes_game_play.register(router)
 routes_versions.register(router)
 routes_backup.register(router)
 routes_proactive.register(router)
