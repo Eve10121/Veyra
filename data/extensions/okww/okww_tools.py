@@ -615,7 +615,7 @@ def okww_daily(task: str = "daily", ctx: Any = None) -> str:
     out_lines: list[str] = []
     proc: subprocess.Popen | None = None
     try:
-        if os.name == "nt" and not _is_admin():
+        if not _is_admin():
             if bridge is not None:
                 try:
                     bridge.emit({"type": "event", "source": "okww", "text": "需要管理员权限拉起鸣潮，请在 UAC 弹窗里点「是」"})
