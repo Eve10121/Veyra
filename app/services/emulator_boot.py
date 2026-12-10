@@ -211,6 +211,29 @@ def ensure(
     return f"模拟器没起来：{note['text'] or '开机超时'}"
 
 
+def _close_mumu_gui() -> list[str]:
+    """在虚拟机已正常关机后，关闭残留的 MuMu 12 主界面/托盘进程（MuMuNxMain.exe / MuMuPlayer.exe）。"""
+    import os
+
+    if os.name != "nt":
+        return []
+    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+    closed: list[str] = []
+    for image in MUMU_GUI_NAMES:
+        try:
+            proc = subprocess.run(
+                [taskkill, "/F", "/T", "/IM", image],
+                capture_output=True,
+                timeout=10,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if proc.returncode == 0:
+                closed.append(image)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return closed
+
+
 def shutdown(
     ext_name: str,
     adb_path: str = "",
@@ -218,7 +241,7 @@ def shutdown(
     emulator: str | None = None,
     timeout: float = 60.0,
 ) -> tuple[bool, str]:
-    """按扩展或清单声明温和关闭 MuMu 模拟器。
+    """按扩展或清单声明温和关闭 MuMu 模拟器（含 MuMuNxMain.exe 主程序）。
 
     安全退让：未声明模拟器、未开启 emulator_tool 或找不到 MuMuManager 时静默返回 (False, "")。
     """
@@ -269,7 +292,64 @@ def shutdown(
     text = str(note.get("text") or "").strip()
     ok = bool(text) and ("失败" not in text) and ("找不到" not in text)
     if ok:
+        gui_closed = _close_mumu_gui()
+        if gui_closed:
+            text = f"{text}（并关闭 {'、'.join(gui_closed)}）"
         logger.info("已关闭模拟器（%s）：%s", ext_name, text)
     elif text:
         logger.warning("关闭模拟器未成功（%s）：%s", ext_name, text)
     return ok, text
+
+
+def capture_adb_screenshot(
+    ext_name: str,
+    adb_path: str = "",
+    address: str = "",
+    *,
+    emulator: str | None = None,
+    timeout: float = 15.0,
+) -> bytes:
+    """通过 adb exec-out screencap -p 直接截取模拟器内部画面（不受窗口遮挡/最小化影响）。"""
+    emu = str(emulator).strip().lower() if emulator is not None else manifest_emulator(ext_name)
+    if not emu:
+        return b""
+
+    cfg_adb = ""
+    cfg_addr = ""
+    manager = ""
+    try:
+        import bootstrap
+
+        settings = bootstrap.load_settings(WORKSPACE / "app" / ".env")
+        cfg_adb = str(getattr(settings, "adb_path", "") or "").strip()
+        cfg_addr = str(getattr(settings, "android_serial", "") or "").strip()
+        manager = str(getattr(settings, "mumu_manager", "") or "").strip()
+    except Exception:  # noqa: BLE001
+        pass
+
+    effective_adb = str(adb_path or "").strip() or (cfg_adb if cfg_adb not in ("", "adb") else "")
+    if not effective_adb:
+        if not manager:
+            manager, _ = discover_mumu_manager("")
+        if manager:
+            effective_adb = _discover_adb_beside(Path(manager))
+    resolved_adb = effective_adb or cfg_adb or "adb"
+    resolved_address = str(address or "").strip() or cfg_addr or "127.0.0.1:16384"
+
+    cmd = [resolved_adb] + (["-s", resolved_address] if resolved_address else []) + [
+        "exec-out",
+        "screencap",
+        "-p",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("adb 截屏失败（%s）", ext_name, exc_info=True)
+        return b""
+    data = proc.stdout or b""
+    return data if proc.returncode == 0 and data.startswith(b"\x89PNG") else b""

@@ -730,21 +730,32 @@ def m7a_set(key: str = "", value: str = "", ctx=None) -> str:
 
 
 def _capture_live_shot() -> bytes:
-    """m7a 自己没留截图时，兜底截一张当前屏幕画面（不带 CUA 红圈）。"""
+    """m7a 自己没留截图时，优先截星铁主窗口（PrintWindow），找不到再兜底截当前桌面。"""
     if os.name != "nt":
         return b""
     try:
-        from services import cua_win32
+        from services import cua_win32, game_queue
 
-        shot = cua_win32.CuaEngine().screenshot(
-            max_width=1280, max_height=720, show_cursor=False
-        )
+        engine = cua_win32.CuaEngine()
+        pids = [
+            pid
+            for pid, name, _ in game_queue._list_running_processes()
+            if pid > 0 and name.lower() == "starrail.exe"
+        ]
+        if pids:
+            win_shot = engine.screenshot_process_window(pids, max_width=1280, max_height=720)
+            if win_shot and not win_shot.get("dark"):
+                wpng = win_shot.get("png")
+                if isinstance(wpng, (bytes, bytearray)) and wpng:
+                    return bytes(wpng)
+
+        shot = engine.screenshot(max_width=1280, max_height=720, show_cursor=False)
         if shot.get("dark"):
             return b""
         png = shot.get("png")
         return bytes(png) if isinstance(png, (bytes, bytearray)) and png else b""
     except Exception:  # noqa: BLE001 - 截图失败绝不影响主流程
-        logger.debug("星铁兜底桌面截图失败", exc_info=True)
+        logger.debug("星铁兜底窗口/桌面截图失败", exc_info=True)
         return b""
 
 

@@ -242,11 +242,35 @@ def test_shutdown_calls_power_off_and_ignores_non_emulator():
             mock.patch.object(emulator_boot, "WORKSPACE", fake_workspace),
             mock.patch.object(emulator_boot, "DEFAULT_MUMU_MANAGERS", (mgr,)),
             mock.patch("agent_core.android.emulator.EmulatorController", FakeController),
+            mock.patch.object(emulator_boot, "_close_mumu_gui", return_value=["MuMuNxMain.exe"]) as m_gui,
             mock.patch.dict(os.environ, clean_env, clear=True),
         ):
             ok, msg = emulator_boot.shutdown("m9a", emulator="mumu", timeout=2.0)
 
         assert ok is True
         assert "关了" in msg
+        assert "MuMuNxMain.exe" in msg
         assert called["off"] is True
         assert called["manager"] == str(mgr)
+        m_gui.assert_called_once()
+
+
+def test_capture_adb_screenshot_returns_png_bytes():
+    from types import SimpleNamespace
+    from unittest import mock
+
+    fake_png = b"\x89PNG\r\n\x1a\nadb-frame"
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **_kw):
+        seen.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout=fake_png)
+
+    with mock.patch.object(emulator_boot.subprocess, "run", side_effect=fake_run):
+        got = emulator_boot.capture_adb_screenshot(
+            "maa", adb_path=r"E:\MuMu\adb.exe", address="127.0.0.1:16384", emulator="mumu"
+        )
+
+    assert got == fake_png
+    assert seen == [[r"E:\MuMu\adb.exe", "-s", "127.0.0.1:16384", "exec-out", "screencap", "-p"]]
+    assert emulator_boot.capture_adb_screenshot("m7a", emulator="") == b""

@@ -106,6 +106,59 @@ def _bind() -> None:
     g.GetStockObject.argtypes = (ctypes.c_int,)
     g.GetStockObject.restype = wintypes.HGDIOBJ
     g.Ellipse.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+    u.IsWindowVisible.argtypes = (wintypes.HWND,)
+    u.IsWindowVisible.restype = wintypes.BOOL
+    u.IsIconic.argtypes = (wintypes.HWND,)
+    u.IsIconic.restype = wintypes.BOOL
+    u.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    u.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    u.GetWindowRect.restype = wintypes.BOOL
+    u.PrintWindow.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
+    u.PrintWindow.restype = wintypes.BOOL
+
+
+PW_RENDERFULLCONTENT = 0x00000002
+
+
+def find_window_by_pids(pids: set[int] | list[int]) -> int | None:
+    """在当前桌面查找属于目标 PID 集合的最大可见非最小化主窗口句柄。"""
+    if not _HAS_WINDLL or not pids:
+        return None
+    target_pids = {int(p) for p in pids if int(p) > 0}
+    if not target_pids:
+        return None
+
+    best_hwnd: int | None = None
+    best_area = 0
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lparam):
+        nonlocal best_hwnd, best_area
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if int(pid.value) not in target_pids:
+            return True
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return True
+        w = int(rect.right - rect.left)
+        h = int(rect.bottom - rect.top)
+        if w < 160 or h < 90:
+            return True
+        area = w * h
+        if area > best_area:
+            best_area = area
+            best_hwnd = int(hwnd)
+        return True
+
+    cb = WNDENUMPROC(_cb)
+    user32.EnumWindows.argtypes = (WNDENUMPROC, wintypes.LPARAM)
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.EnumWindows(cb, 0)
+    return best_hwnd
 
 
 _bind()
@@ -398,6 +451,135 @@ class CuaEngine:
         png = png_rgb(pw, ph, bgra_to_rgb(bits, pw, ph))
         return {"png": png, "rect": (px, py, pw, ph), "scale": scale}
 
+    def _print_window_bits(self, hwnd: int, src_w: int, src_h: int, dst_w: int, dst_h: int) -> bytes | None:
+        """通过 PrintWindow(PW_RENDERFULLCONTENT) 抓取指定窗口并等比缩放到 (dst_w, dst_h)。"""
+        screen_dc = user32.GetDC(None)
+        if not screen_dc:
+            return None
+        src_dc = gdi32.CreateCompatibleDC(screen_dc)
+        dst_dc = None
+        src_hbmp = None
+        src_old = None
+        dst_hbmp = None
+        dst_old = None
+        try:
+            bmi_src = BITMAPINFO()
+            bmi_src.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi_src.bmiHeader.biWidth = src_w
+            bmi_src.bmiHeader.biHeight = -src_h
+            bmi_src.bmiHeader.biPlanes = 1
+            bmi_src.bmiHeader.biBitCount = 32
+            bmi_src.bmiHeader.biCompression = 0
+            src_bits = ctypes.c_void_p()
+            src_hbmp = gdi32.CreateDIBSection(
+                src_dc, ctypes.byref(bmi_src), DIB_RGB_COLORS, ctypes.byref(src_bits), None, 0
+            )
+            if not src_hbmp or not src_bits:
+                return None
+            src_old = gdi32.SelectObject(src_dc, src_hbmp)
+            ok = user32.PrintWindow(hwnd, src_dc, PW_RENDERFULLCONTENT)
+            if not ok:
+                return None
+            if (dst_w, dst_h) == (src_w, src_h):
+                return ctypes.string_at(src_bits, dst_w * dst_h * 4)
+
+            dst_dc = gdi32.CreateCompatibleDC(screen_dc)
+            bmi_dst = BITMAPINFO()
+            bmi_dst.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi_dst.bmiHeader.biWidth = dst_w
+            bmi_dst.bmiHeader.biHeight = -dst_h
+            bmi_dst.bmiHeader.biPlanes = 1
+            bmi_dst.bmiHeader.biBitCount = 32
+            bmi_dst.bmiHeader.biCompression = 0
+            dst_bits = ctypes.c_void_p()
+            dst_hbmp = gdi32.CreateDIBSection(
+                dst_dc, ctypes.byref(bmi_dst), DIB_RGB_COLORS, ctypes.byref(dst_bits), None, 0
+            )
+            if not dst_hbmp or not dst_bits:
+                return None
+            dst_old = gdi32.SelectObject(dst_dc, dst_hbmp)
+            gdi32.SetStretchBltMode(dst_dc, HALFTONE)
+            if not gdi32.StretchBlt(
+                dst_dc, 0, 0, dst_w, dst_h, src_dc, 0, 0, src_w, src_h, SRCCOPY
+            ):
+                return None
+            return ctypes.string_at(dst_bits, dst_w * dst_h * 4)
+        finally:
+            if dst_dc:
+                if dst_old:
+                    gdi32.SelectObject(dst_dc, dst_old)
+                if dst_hbmp:
+                    gdi32.DeleteObject(dst_hbmp)
+                gdi32.DeleteDC(dst_dc)
+            if src_dc:
+                if src_old:
+                    gdi32.SelectObject(src_dc, src_old)
+                if src_hbmp:
+                    gdi32.DeleteObject(src_hbmp)
+                gdi32.DeleteDC(src_dc)
+            user32.ReleaseDC(None, screen_dc)
+
+    def capture_window(
+        self, hwnd: int, max_width: int = 1280, max_height: int = 720
+    ) -> dict | None:
+        """抓取单个窗口画面：优先 PrintWindow(PW_RENDERFULLCONTENT)，黑屏时回退裁剪窗口屏幕区域。"""
+        if not _HAS_WINDLL or not hwnd:
+            return None
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return None
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        win_w = int(rect.right - rect.left)
+        win_h = int(rect.bottom - rect.top)
+        if win_w <= 0 or win_h <= 0:
+            return None
+        scale = min(1.0, max_width / float(win_w), max_height / float(win_h))
+        dst_w = max(1, int(round(win_w * scale)))
+        dst_h = max(1, int(round(win_h * scale)))
+
+        bits = self._print_window_bits(hwnd, win_w, win_h, dst_w, dst_h)
+        is_dark = True
+        if bits:
+            sample = bits[::4093][:4000]
+            is_dark = bool(sample) and max(sample) <= 3
+
+        if not bits or is_dark:
+            # PrintWindow 黑屏或失败（如部分 DX12/Vulkan 独占全屏）时，按窗口屏幕坐标裁剪
+            logical_w, logical_h = self.screen_size()
+            phys_w, phys_h = self.physical_screen_size()
+            ratio_w = phys_w / float(max(1, logical_w)) if logical_w > 0 else 1.0
+            ratio_h = phys_h / float(max(1, logical_h)) if logical_h > 0 else 1.0
+            px1 = max(0, min(int(round(rect.left * ratio_w)), phys_w))
+            py1 = max(0, min(int(round(rect.top * ratio_h)), phys_h))
+            px2 = max(0, min(int(round(rect.right * ratio_w)), phys_w))
+            py2 = max(0, min(int(round(rect.bottom * ratio_h)), phys_h))
+            cw, ch = px2 - px1, py2 - py1
+            if cw <= 0 or ch <= 0:
+                return None
+            c_scale = min(1.0, max_width / float(cw), max_height / float(ch))
+            dst_w = max(1, int(round(cw * c_scale)))
+            dst_h = max(1, int(round(ch * c_scale)))
+            try:
+                bits = self._capture((px1, py1, cw, ch), (dst_w, dst_h))
+            except Exception:  # noqa: BLE001
+                return None
+            sample = bits[::4093][:4000]
+            if bool(sample) and max(sample) <= 3:
+                return None
+
+        png = png_rgb(dst_w, dst_h, bgra_to_rgb(bits, dst_w, dst_h))
+        return {"png": png, "width": dst_w, "height": dst_h, "dark": False}
+
+    def screenshot_process_window(
+        self, pids: set[int] | list[int], max_width: int = 1280, max_height: int = 720
+    ) -> dict | None:
+        """按进程 PID 集合查找可见主窗口并截图。"""
+        hwnd = find_window_by_pids(pids)
+        if not hwnd:
+            return None
+        return self.capture_window(hwnd, max_width=max_width, max_height=max_height)
+
 
 ENGINE = CuaEngine()
 
@@ -422,6 +604,7 @@ __all__ = [
     "CuaUnavailable",
     "ENGINE",
     "bgra_to_rgb",
+    "find_window_by_pids",
     "png_rgb",
     "read_png_size",
     "session_locked",

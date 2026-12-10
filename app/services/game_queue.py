@@ -180,7 +180,9 @@ def load_catalog(catalog_dir: Path | None = None) -> list[dict[str, Any]]:
             return (0, gid)
         if gid == "m7a":
             return (1, gid)
-        return (2, gid)
+        if gid == "okww":
+            return (2, gid)
+        return (3, gid)
 
     items.sort(key=_sort_key)
     return items
@@ -835,7 +837,7 @@ def launch_gui(
     if not folder_str and manifest.get("extension_adapter"):
         ext = next((e for e in ext_assets.discover() if e.name == manifest["extension_adapter"]), None)
         if ext:
-            for key in ("maa_dir", "m7a_dir"):
+            for key in ("maa_dir", "m7a_dir", "okww_dir"):
                 val = str(ext.config.get(key) or "").strip()
                 if val:
                     folder_str = val
@@ -910,6 +912,41 @@ def _latest_run_screenshot(
         return None
 
 
+def _capture_window_screenshot(pids: set[int] | list[int]) -> bytes | None:
+    """按游戏进程 PID 集合截取主窗口画面（优先 PrintWindow，黑屏时裁剪窗口区）。"""
+    if os.name != "nt" or not pids:
+        return None
+    try:
+        from services import cua_win32
+
+        shot = cua_win32.CuaEngine().screenshot_process_window(
+            pids, max_width=1280, max_height=720
+        )
+        if not shot or shot.get("dark"):
+            return None
+        png = shot.get("png")
+        return png if isinstance(png, (bytes, bytearray)) and png else None
+    except Exception:  # noqa: BLE001 - 截图失败绝不影响战报
+        logger.debug("捕获游戏进程窗口截图失败", exc_info=True)
+        return None
+
+
+def _matching_game_pids(manifest: dict[str, Any]) -> list[int]:
+    """根据清单声明的 game_processes 查找当前运行中的游戏进程 PID。"""
+    names = {
+        Path(str(p)).name.lower()
+        for p in (manifest.get("game_processes") or [])
+        if str(p).strip()
+    }
+    if not names:
+        return []
+    try:
+        procs = _list_running_processes()
+    except Exception:  # noqa: BLE001
+        return []
+    return [pid for pid, exe_name, _ in procs if pid > 0 and exe_name.lower() in names]
+
+
 def _capture_live_screenshot() -> bytes | None:
     """回退截取当前桌面画面（不带 CUA 红圈），失败时返回 None。"""
     if os.name != "nt":
@@ -932,7 +969,34 @@ def _capture_live_screenshot() -> bytes | None:
 def _collect_game_screenshot(
     manifest: dict[str, Any], entry: dict[str, Any], started_epoch: float
 ) -> bytes | None:
-    """收集游戏跑完时的截图：先找本轮脚本留下的最新截图，没有再截当前桌面。"""
+    """三级策略收集游戏跑完时的截图：
+    1. 模拟器游戏：优先通过 adb screencap 抓取纯净模拟器画面；
+    2. PC 端游戏：按 game_processes 查找游戏主窗口，用 PrintWindow 抓取游戏窗口；
+    3. 兜底：若游戏进程已退，尝试读取脚本目录最新截图，最后回退整屏桌面截图。
+    """
+    gid = str(manifest.get("id") or "")
+    emu, adb_path = _effective_emulator(manifest, entry)
+    if emu:
+        address = ""
+        if str(manifest.get("extension_adapter") or "").strip() == "maa":
+            try:
+                ext = next((e for e in ext_assets.discover() if e.name == "maa"), None)
+                if ext is not None:
+                    address = str(ext.config.get("address") or "").strip()
+            except Exception:  # noqa: BLE001
+                pass
+        adb_png = emulator_boot.capture_adb_screenshot(
+            gid, adb_path=adb_path, address=address, emulator=emu
+        )
+        if adb_png:
+            return adb_png
+
+    game_pids = _matching_game_pids(manifest)
+    if game_pids:
+        win_png = _capture_window_screenshot(game_pids)
+        if win_png:
+            return win_png
+
     raw_path = str(entry.get("path") or "").strip()
     if raw_path:
         folder = Path(raw_path)
@@ -1002,6 +1066,19 @@ def _infer_adapter_ok(text: str) -> bool:
     if any(hint in lowered for hint in _FAIL_HINTS):
         return False
     return any(hint in clean for hint in _SUCCESS_HINTS)
+
+
+def _should_use_extension_adapter(manifest: dict[str, Any], entry: dict[str, Any]) -> bool:
+    """判断该游戏是否应走内置扩展适配器（扩展已启用时，即使关联了本地目录也优先走无头扩展）。"""
+    adapter = str(manifest.get("extension_adapter") or "").strip()
+    if not adapter:
+        return False
+    if entry.get("mode") == "extension":
+        return True
+    try:
+        return any(ext.name == adapter and ext.game and ext.enabled for ext in ext_assets.discover())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _run_extension_adapter(manifest: dict[str, Any]) -> RunResult:
@@ -1730,7 +1807,7 @@ class GameQueueManager:
     def _run_loop(self, targets: list[str], *, proactive: Any = None) -> None:
         cat = catalog_map(self._catalog_dir)
         run_summaries: list[str] = []
-        run_screenshots: list[bytes] = []
+        notified_count = 0
         try:
             for idx, gid in enumerate(targets):
                 if self._stop_event.is_set():
@@ -1752,9 +1829,7 @@ class GameQueueManager:
                 start_dt = self._now()
                 started_epoch = time.time()
                 t0 = time.monotonic()
-                if proactive is not None and not (
-                    manifest.get("extension_adapter") and entry.get("mode") == "extension"
-                ):
+                if proactive is not None and not _should_use_extension_adapter(manifest, entry):
                     self._emit_event(
                         proactive,
                         f"开始跑 {manifest['name']}，跑完我把结果和截图发给你",
@@ -1764,10 +1839,17 @@ class GameQueueManager:
                 elapsed = round(time.monotonic() - t0, 1)
                 end_dt = self._now()
 
-                if proactive is not None and len(run_screenshots) < 4:
+                shot: bytes | None = None
+                preflight_err = str(result.error or "")
+                is_preflight_skip = preflight_err.startswith("extension_unavailable:") or preflight_err in (
+                    "lock_busy",
+                    "missing_install_dir",
+                    "needs_setup",
+                    "cli_exe_not_found",
+                    "missing_cli_exe",
+                )
+                if proactive is not None and not is_preflight_skip:
                     shot = _collect_game_screenshot(manifest, entry, started_epoch)
-                    if shot:
-                        run_screenshots.append(shot)
 
                 if state.get("auto_cleanup", True):
                     cur_emu, _ = _effective_emulator(manifest, entry)
@@ -1815,10 +1897,11 @@ class GameQueueManager:
                     dur = _format_duration(elapsed)
                     if result.ok:
                         self._completed_ids.append(gid)
-                        run_summaries.append(f"{manifest['name']}完成（用时 {dur}）")
+                        item_summary = f"{manifest['name']}完成（用时 {dur}）"
                     else:
                         self._failed_ids.append(gid)
-                        run_summaries.append(f"{manifest['name']}失败（用时 {dur}，{result.summary[:80]}）")
+                        item_summary = f"{manifest['name']}失败（用时 {dur}，{result.summary[:80]}）"
+                    run_summaries.append(item_summary)
 
                 if result.ok:
                     mark_done_today(
@@ -1827,6 +1910,21 @@ class GameQueueManager:
                         state_file=self._state_file,
                         catalog_dir=self._catalog_dir,
                     )
+
+                # 每跑完一款游戏立刻回报结果并附上该游戏截图，不必等整条队列结束
+                if proactive is not None:
+                    remaining = len(targets) - idx - 1
+                    item_msg = (
+                        f"{item_summary}（队列还剩 {remaining} 款）"
+                        if remaining > 0 and not self._stop_event.is_set()
+                        else item_summary
+                    )
+                    self._notify_proactive(
+                        proactive,
+                        item_msg,
+                        images=[shot] if shot else None,
+                    )
+                    notified_count += 1
         finally:
             with self._lock:
                 done_cnt = len(self._completed_ids)
@@ -1841,11 +1939,14 @@ class GameQueueManager:
                 self._last_summary = f"{prefix}（成功 {done_cnt}，失败 {fail_cnt}）：{detail}"
                 summary_text = self._last_summary
 
-        self._notify_proactive(proactive, summary_text, images=run_screenshots)
+        if proactive is not None:
+            if notified_count == 0:
+                self._notify_proactive(proactive, summary_text)
+            elif notified_count > 1 or stopped:
+                self._emit_event(proactive, summary_text, source="游戏日常")
 
     def _execute_one(self, manifest: dict[str, Any], entry: dict[str, Any]) -> RunResult:
-        adapter = manifest.get("extension_adapter") or ""
-        if adapter and entry.get("mode") == "extension":
+        if _should_use_extension_adapter(manifest, entry):
             return self._adapter_runner(manifest)
 
         raw_path = str(entry.get("path") or "").strip()
@@ -1895,6 +1996,14 @@ class GameQueueManager:
             else:
                 sent = proactive.trigger(summary_text, source="游戏日常")
             if not sent:
+                emit_img = getattr(proactive, "emit_image", None)
+                if callable(emit_img) and images:
+                    for raw_img in images:
+                        if raw_img:
+                            try:
+                                emit_img(raw_img)
+                            except Exception:  # noqa: BLE001
+                                logger.debug("兜底推送战报截图失败", exc_info=True)
                 GameQueueManager._emit_event(proactive, summary_text, source="游戏日常")
                 proactive.set_tray_notice(summary_text, source="游戏日常")
         except Exception:  # noqa: BLE001

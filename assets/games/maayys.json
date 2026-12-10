@@ -13,8 +13,8 @@
     }
   ],
   "gui_exe": "MFAAvalonia.exe",
-  "cli_exe": "MaaPiCli.exe",
-  "cli_args": ["-d"],
+  "cli_exe": "MFAAvalonia.exe",
+  "cli_args": ["--autostart", "--quit-after-run"],
   "detect_folders": ["MaaYYs*", "*/MaaYYs*"],
   "detect_paths": ["%LOCALAPPDATA%\\MaaYYs"],
   "game_processes": [],

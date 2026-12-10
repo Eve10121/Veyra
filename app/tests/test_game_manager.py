@@ -592,10 +592,10 @@ def test_scan_local_games_detects_and_binds_without_false_positives():
         state_file = tmp_path / "games_state.json"
         managed_dir = tmp_path / "managed"
 
-        # 模拟用户本机已装好的 ok-ww 与 M9A，以及一个空的 BetterGI 干扰目录
-        okww_dir = tmp_path / "Games" / "ok-ww-win32"
-        okww_dir.mkdir(parents=True)
-        (okww_dir / "ok-ww.exe").write_text("exe", encoding="utf-8")
+        # 模拟用户本机已装好的 ok-gf2 与 M9A，以及一个空的 BetterGI 干扰目录
+        okgf2_dir = tmp_path / "Games" / "ok-gf2-win32"
+        okgf2_dir.mkdir(parents=True)
+        (okgf2_dir / "ok-gf2.exe").write_text("exe", encoding="utf-8")
 
         m9a_dir = tmp_path / "M9A-v4.15"
         m9a_dir.mkdir(parents=True)
@@ -611,7 +611,7 @@ def test_scan_local_games_detects_and_binds_without_false_positives():
             managed_dir=managed_dir,
         )
         added_ids = {item["id"] for item in res["added"]}
-        assert "okww" in added_ids
+        assert "ok-gf2" in added_ids
         assert "m9a" in added_ids
         # M9A 目录不应被误认成其它共用 MFAAvalonia.exe 的游戏，空目录也不应入队
         assert "mpa" not in added_ids
@@ -620,9 +620,9 @@ def test_scan_local_games_detects_and_binds_without_false_positives():
 
         state = game_queue.load_state(state_file=state_file)
         assert state["auto_scanned"] is True
-        assert state["games"]["okww"]["mode"] == "link"
-        assert state["games"]["okww"]["in_queue"] is True
-        assert Path(state["games"]["okww"]["path"]) == okww_dir.resolve()
+        assert state["games"]["ok-gf2"]["mode"] == "link"
+        assert state["games"]["ok-gf2"]["in_queue"] is True
+        assert Path(state["games"]["ok-gf2"]["path"]) == okgf2_dir.resolve()
 
         # 二次扫描不应重复添加已绑定的游戏
         res2 = game_queue.scan_local_games(
@@ -723,7 +723,8 @@ def test_okww_okgf2_cli_and_gui_exe_fallback():
     cat = game_queue.catalog_map()
     assert cat["okww"]["cli_exe"] == "data/apps/ok-ww/python/python.exe"
     assert cat["okww"]["cli_cwd"] == "data/apps/ok-ww/working"
-    assert cat["okww"]["cli_args"] == ["main.py", "-t", "1", "-e"]
+    assert cat["okww"]["cli_args"] == ["-m", "ok.cli", "run_task", "DailyTask", "-e"]
+    assert cat["okww"]["extension_adapter"] == "okww"
     assert cat["ok-gf2"]["cli_exe"] == "data/apps/ok-gf2/python/python.exe"
     assert cat["ok-gf2"]["cli_cwd"] == "data/apps/ok-gf2/working"
     assert cat["ok-gf2"]["cli_args"] == ["main.py", "-t", "1", "-e"]
@@ -1309,11 +1310,11 @@ def test_queue_runs_screenshot_before_cleanup_and_respects_toggle():
         tmp = Path(td)
         state_file = tmp / "games_state.json"
         reports_dir = tmp / "reports"
-        okww_dir = tmp / "okww"
-        okww_dir.mkdir()
-        (okww_dir / "ok-ww.exe").write_text("", encoding="utf-8")
+        okgf2_dir = tmp / "ok-gf2"
+        okgf2_dir.mkdir()
+        (okgf2_dir / "ok-gf2.exe").write_text("", encoding="utf-8")
         game_queue.add_game(
-            "okww", mode="link", path=str(okww_dir), in_queue=True, state_file=state_file
+            "ok-gf2", mode="link", path=str(okgf2_dir), in_queue=True, state_file=state_file
         )
 
         trace: list[str] = []
@@ -1331,7 +1332,7 @@ def test_queue_runs_screenshot_before_cleanup_and_respects_toggle():
 
         def fake_cleanup(manifest, entry, *, shutdown_emulator=False):
             trace.append(f"cleanup:{manifest['id']}:emu={shutdown_emulator}")
-            return ["ok-ww.exe", "Client-Win64-Shipping.exe"]
+            return ["ok-gf2.exe", "GF2_Exilium.exe"]
 
         class _FakeProactive:
             def trigger(self, text, source="", images=None):
@@ -1344,16 +1345,16 @@ def test_queue_runs_screenshot_before_cleanup_and_respects_toggle():
             cleanup_fn=fake_cleanup,
         )
         with mock.patch.object(game_queue, "_collect_game_screenshot", side_effect=fake_shot):
-            ok, _ = mgr.start(["okww"], force=True, proactive=_FakeProactive(), sync=True)
+            ok, _ = mgr.start(["ok-gf2"], force=True, proactive=_FakeProactive(), sync=True)
             assert ok is True
-            assert trace == ["run", "screenshot", "cleanup:okww:emu=False"]
+            assert trace == ["run", "screenshot", "cleanup:ok-gf2:emu=False"]
 
             # 关闭开关后再跑一次，不应触发收尾
             trace.clear()
             game_queue.save_queue_order(
                 [], auto_cleanup=False, state_file=state_file
             )
-            ok, _ = mgr.start(["okww"], force=True, proactive=_FakeProactive(), sync=True)
+            ok, _ = mgr.start(["ok-gf2"], force=True, proactive=_FakeProactive(), sync=True)
             assert ok is True
             assert trace == ["run", "screenshot"]
 
@@ -1480,3 +1481,174 @@ def test_game_queue_status_separates_unchecked_games_from_active_queue():
     assert "鸣潮（OK-WW）（okww）：未加入队列（已关开关）" in text
     assert "绝区零（一条龙）（zzz-od）：未加入队列（已关开关）" in text
     assert "临时目录创建失败" not in text
+
+
+def test_linked_maa_still_uses_extension_adapter_instead_of_gui():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        maa_dir = tmp / "MAA"
+        maa_dir.mkdir()
+        (maa_dir / "MAA.exe").write_text("", encoding="utf-8")
+        state_file = tmp / "games_state.json"
+        reports_dir = tmp / "reports"
+        state_file.write_text(
+            json.dumps(
+                {
+                    "reset_hour": 5,
+                    "games": {
+                        "maa": {
+                            "id": "maa",
+                            "mode": "link",
+                            "path": str(maa_dir),
+                            "version": "1",
+                            "in_queue": True,
+                            "order": 0,
+                            "last_done_date": "",
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        adapter_called: list[str] = []
+        runner_called: list[str] = []
+
+        class _BoomRunner(game_queue.GenericGameRunner):
+            def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                runner_called.append(manifest["id"])
+                return game_queue.RunResult(ok=False, exit_code=1, summary="不应走通用执行器", tail_logs=[])
+
+        def _fake_adapter(manifest):
+            adapter_called.append(manifest["id"])
+            return game_queue.RunResult(
+                ok=True,
+                exit_code=0,
+                summary="日常跑完了，用时 1.0 分钟。执行的步骤：基建换班。",
+                tail_logs=["日常跑完了"],
+            )
+
+        from types import SimpleNamespace
+
+        fake_ext = SimpleNamespace(name="maa", game=True, enabled=True, version="1")
+        with mock.patch.object(game_queue.ext_assets, "discover", return_value=[fake_ext]):
+            mgr = game_queue.GameQueueManager(
+                state_file=state_file,
+                reports_dir=reports_dir,
+                runner=_BoomRunner(),
+                adapter_runner=_fake_adapter,
+                cleanup_fn=lambda *a, **kw: [],
+            )
+            ok, _ = mgr.start(["maa"], force=True, sync=True)
+
+        assert ok is True
+        assert adapter_called == ["maa"]
+        assert runner_called == []
+
+
+def test_collect_game_screenshot_prefers_adb_for_emulator_games():
+    fake_png = b"\x89PNG\r\n\x1a\nfake-adb-shot"
+    manifest = {
+        "id": "m9a",
+        "emulator": "mumu",
+        "extension_adapter": "",
+        "game_processes": [],
+    }
+    entry = {"id": "m9a", "mode": "link", "path": ""}
+    with (
+        mock.patch.object(game_queue.emulator_boot, "capture_adb_screenshot", return_value=fake_png) as m_adb,
+        mock.patch.object(game_queue, "_capture_window_screenshot", side_effect=AssertionError("不应走窗口截图")),
+        mock.patch.object(game_queue, "_capture_live_screenshot", side_effect=AssertionError("不应走桌面截图")),
+    ):
+        got = game_queue._collect_game_screenshot(manifest, entry, 0.0)
+    assert got == fake_png
+    m_adb.assert_called_once()
+
+
+def test_collect_game_screenshot_prefers_process_window_for_pc_games():
+    fake_png = b"\x89PNG\r\n\x1a\nfake-win-shot"
+    manifest = {
+        "id": "m7a",
+        "emulator": "",
+        "extension_adapter": "m7a",
+        "game_processes": ["StarRail.exe"],
+    }
+    entry = {"id": "m7a", "mode": "extension", "path": ""}
+    with (
+        mock.patch.object(game_queue, "_effective_emulator", return_value=("", "")),
+        mock.patch.object(
+            game_queue,
+            "_list_running_processes",
+            return_value=[(100, "explorer.exe", r"C:\Windows\explorer.exe"), (4321, "StarRail.exe", r"D:\Games\StarRail.exe")],
+        ),
+        mock.patch.object(game_queue, "_capture_window_screenshot", return_value=fake_png) as m_win,
+        mock.patch.object(game_queue, "_capture_live_screenshot", side_effect=AssertionError("不应走桌面截图")),
+    ):
+        got = game_queue._collect_game_screenshot(manifest, entry, 0.0)
+    assert got == fake_png
+    m_win.assert_called_once_with([4321])
+
+
+def test_queue_notifies_and_sends_screenshot_immediately_after_each_game():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        cat_dir = tmp / "catalog"
+        cat_dir.mkdir()
+        state_file = tmp / "games_state.json"
+        reports_dir = tmp / "reports"
+        for gid, name in (("g1", "游戏甲"), ("g2", "游戏乙")):
+            _write_manifest(cat_dir, gid, name)
+            d = tmp / gid
+            d.mkdir()
+            (d / "run.cmd").write_text("", encoding="utf-8")
+            game_queue.add_game(
+                gid, mode="link", path=str(d), in_queue=True, state_file=state_file, catalog_dir=cat_dir
+            )
+
+        timeline: list[tuple] = []
+        shots = {"g1": b"\x89PNG\r\n\x1a\ng1", "g2": b"\x89PNG\r\n\x1a\ng2"}
+
+        class _SeqRunner(game_queue.GenericGameRunner):
+            def run(self, manifest, install_dir, *, cancel_event, on_log=None, timeout_s=None):
+                timeline.append(("run", manifest["id"]))
+                return game_queue.RunResult(ok=True, exit_code=0, summary="ok", tail_logs=[])
+
+        class _FakeProactive:
+            def emit_event(self, text, source="扩展"):
+                timeline.append(("event", source, text))
+
+            def trigger(self, text, source="扩展", *, post_images=None):
+                timeline.append(("notify", source, text, post_images))
+                return True
+
+            def set_tray_notice(self, text, source=""):
+                pass
+
+        mgr = game_queue.GameQueueManager(
+            catalog_dir=cat_dir,
+            state_file=state_file,
+            reports_dir=reports_dir,
+            runner=_SeqRunner(),
+            cleanup_fn=lambda *a, **kw: [],
+        )
+        with mock.patch.object(
+            game_queue,
+            "_collect_game_screenshot",
+            side_effect=lambda mf, entry, ts: shots[mf["id"]],
+        ):
+            ok, _ = mgr.start(["g1", "g2"], force=True, proactive=_FakeProactive(), sync=True)
+
+        assert ok is True
+        run_g1 = timeline.index(("run", "g1"))
+        run_g2 = timeline.index(("run", "g2"))
+        notify_indices = [i for i, item in enumerate(timeline) if item[0] == "notify"]
+        assert len(notify_indices) == 2
+        # 游戏甲的通知与截图必须在游戏乙开始前就发出去
+        assert run_g1 < notify_indices[0] < run_g2 < notify_indices[1]
+        assert timeline[notify_indices[0]][3] == [shots["g1"]]
+        assert "队列还剩 1 款" in timeline[notify_indices[0]][2]
+        assert timeline[notify_indices[1]][3] == [shots["g2"]]
+        # 多款游戏收尾后还会有一条汇总事件条
+        assert timeline[-1][0] == "event"
+        assert "日常队列已跑完" in timeline[-1][2]

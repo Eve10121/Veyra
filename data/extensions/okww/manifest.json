@@ -1,0 +1,122 @@
+{
+  "api": 1,
+  "kind": "tool",
+  "game": "wuthering_waves",
+  "homepage": "https://github.com/ok-oldking/ok-wuthering-waves",
+  "detect": {
+    "config_key": "okww_dir",
+    "check": "ok-ww.exe",
+    "paths": [
+      "%LOCALAPPDATA%\\ok-ww",
+      "%LOCALAPPDATA%\\ok-wuthering-waves"
+    ],
+    "folders": [
+      "ok-ww*",
+      "ok-wuthering-waves*",
+      "*/ok-ww*",
+      "*/ok-wuthering-waves*"
+    ]
+  },
+  "version": "1",
+  "description": "OK-WW（鸣潮）：无头日常、清体力、声骸与配置管理",
+  "aliases": [
+    "鸣潮",
+    "okww",
+    "ok-ww",
+    "wuthering waves"
+  ],
+  "envPrompt": "你接了一个鸣潮自动化（OK-WW）扩展，能替 master 无头运行《鸣潮》的日常与专项任务：一键日常、无音区、凝素领域、模拟领域、梦魇聚落、刷声骸、声骸融合/强化等。\n- **这些工具只管《鸣潮》**。master 说明日方舟 / 星铁 / 绝区零 时绝对不要用它们。\n- 他说「挂个鸣潮日常」「清个鸣潮体力」「帮我跑鸣潮」这类话时，**直接调 `okww_daily`**，不要反问、不要让他先开游戏——OK-WW 自己会启动并接管游戏。\n- 但**如果他说得很泛**（就一句「挂个日常」）**而且装了不止一个游戏脚本**，先问一句「哪个游戏」。\n- 跑之前不用截图确认，也别用 `win_*` 去点游戏窗口或 OK-WW 界面。\n- 一轮日常通常几分钟到十几分钟，刷声骸或养成类任务可能更长。`okww_daily` 会等它跑完或超时才返回，这期间不要反复调用。\n- 可能会弹一次 UAC，提示 master 点「是」，不要自己想办法绕过。\n- 返回里出现「另一个游戏正在跑」说明共用锁被别的游戏占着，别重试也别去停它。\n- **失败只报一次**：把返回的原因转述给他，然后停下等他决定。\n- **他说「停了」「别跑了」就用 `okww_stop`**。\n- 它的任务设置都在 `working/configs/*.json` 里（如 `DailyTask.json`、`Basic Options.json`、`TacetTask.json`、`FarmEchoTask.json`）。他说要改某项时：先用 `okww_config` 查到确切的文件名和键名（**别猜键名**），再用 `okww_set` 改**那一项**（默认关着，没开就告诉他去「游戏」面板打开「允许她改鸣潮配置文件」），然后告诉他「旧值 → 新值」。一次只改他明确说的那一项。",
+  "features": [
+    {
+      "key": "feat_daily",
+      "label": "允许跑鸣潮日常",
+      "hint": "关掉之后 okww_daily 会拒绝执行日常任务",
+      "default": true
+    },
+    {
+      "key": "feat_extra",
+      "label": "允许跑耗时专项任务",
+      "hint": "刷声骸、养成、声骸强化/融合、肉鸽等耗时较长，默认关",
+      "default": false
+    },
+    {
+      "key": "feat_config_write",
+      "label": "允许她改鸣潮配置文件",
+      "hint": "一次只能改一个标量键、改前自动备份；路径/快捷键/账号类键一律拒绝。默认关",
+      "default": false
+    }
+  ],
+  "config": {
+    "okww_dir": {
+      "label": "OK-WW 安装目录",
+      "type": "string",
+      "default": ""
+    },
+    "timeout_min": {
+      "label": "单次最长等待（分钟）",
+      "type": "number",
+      "default": 45,
+      "min": 5,
+      "max": 240
+    },
+    "shot_after_run": {
+      "label": "跑完/失败后把鸣潮游戏画面发到聊天里",
+      "type": "bool",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "okww_status",
+      "description": "查鸣潮（OK-WW）能不能用：安装目录、版本号、是否支持无头命令行、当前日常配置（DailyTask.json）、有没有任务在跑、最近日志摘要。",
+      "parameters": {},
+      "required": [],
+      "handler": "okww_tools.py:okww_status"
+    },
+    {
+      "name": "okww_config",
+      "description": "查/搜 OK-WW 的任务配置文件（configs/*.json，如 DailyTask、Basic Options、TacetTask、FarmEchoTask）。不填 query 就列出常用配置摘要。",
+      "parameters": {
+        "query": "可选：配置文件名或键名关键词，逗号分隔取交集。例如「DailyTask」「Tacet」「Exit」",
+        "limit": "可选：最多列几项（默认 30）"
+      },
+      "required": [],
+      "handler": "okww_tools.py:okww_config"
+    },
+    {
+      "name": "okww_set",
+      "description": "改 OK-WW 配置文件里的**一个**标量键（格式：文件名.键名，如 DailyTask.Which to Farm 或 DailyTask.Exit After Task）。需要 master 先在「游戏」面板打开「允许她改鸣潮配置文件」。改前自动备份、改后回读校验。",
+      "parameters": {
+        "key": "目标键，格式为「文件名.键名」（先用 okww_config 查到准确名称）",
+        "value": "新值（true / false / 数字 / 文本）"
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "handler": "okww_tools.py:okww_set",
+      "risk": "confirm"
+    },
+    {
+      "name": "okww_daily",
+      "description": "跑《鸣潮》的自动化任务（默认一键日常 daily，无头运行不弹 OK-WW 主界面，直接读取 GUI 配置并跑完自动退出）。用户说「挂鸣潮日常」「清鸣潮体力」时直接调这个。",
+      "parameters": {
+        "task": "可选：任务代号（默认 daily）。日常类：daily（一键日常 DailyTask）、tacet（无音区 TacetTask）、forgery（凝素领域 ForgeryTask）、simulation（模拟领域 SimulationTask）、nightmare（梦魇聚落 NightmareNestTask）、multi（多账号日常 MultiAccountDailyTask）。耗时专项类（需开「允许跑耗时专项任务」）：echo（刷声骸 FarmEchoTask）、cultivation（养成材料 CultivationTask）、merge_echo（声骸融合 MergeEchoTask）、enhance_echo（声骸强化 EnhanceEchoTask）、garden（千道门扉 GardenTask）。"
+      },
+      "required": [],
+      "handler": "okww_tools.py:okww_daily",
+      "risk": "confirm"
+    },
+    {
+      "name": "okww_stop",
+      "description": "停掉正在跑的鸣潮（OK-WW）任务。",
+      "parameters": {},
+      "required": [],
+      "handler": "okww_tools.py:okww_stop",
+      "risk": "confirm"
+    }
+  ],
+  "platforms": [
+    "win32"
+  ]
+}

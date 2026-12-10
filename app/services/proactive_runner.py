@@ -388,6 +388,22 @@ class ProactiveRunner:
         except Exception:  # noqa: BLE001
             logger.debug("推送事件条失败", exc_info=True)
 
+    def emit_image(self, png: bytes) -> bool:
+        """往聊天流直接推一张图片（触发对话被静音/占忙时的截图兜底）。"""
+        if not png:
+            return False
+        try:
+            from services import chat_media
+
+            mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
+            ref = chat_media.save(png, mime)
+            url = chat_media.url(ref)
+            self._emit({"type": "image", "url": url})
+            return True
+        except Exception:  # noqa: BLE001
+            logger.debug("推送图片事件失败", exc_info=True)
+            return False
+
     def unread_for(self, key: str) -> int:
         with self._tray_lock:
             return int(self._unread.get(str(key), 0))

@@ -422,7 +422,7 @@ class EmulatorController:
     async def _kill_processes(self) -> bool:
         taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
         found = False
-        for image in ("MuMuVMMHeadless.exe", "MuMuPlayer.exe"):
+        for image in ("MuMuVMMHeadless.exe", "MuMuPlayer.exe", "MuMuNxMain.exe"):
             code, _ = await self._run([taskkill, "/f", "/im", image], 30.0)
             if code == 0:
                 found = True
