@@ -1858,6 +1858,7 @@ static class PetWindow
         // 右键菜单：点一项就往这个地址 POST 一个动作名，具体做什么在服务端
         readonly string _actionUrl;
         ContextMenuStrip _menu;
+        PetMenuRenderer _menuRenderer;
         // —— 触摸互动（Step 2.3：戳 / 摸头 / 拎起甩出）——
         readonly string _eventUrl;          // 互动事件发到这里（POST {"kind":...}）
         // —— 命令通道（Phase 3）：服务端在轮询响应头里下命令 ——
@@ -4132,19 +4133,68 @@ static class PetWindow
         {
             if (_menu == null)
             {
+                int pad = Math.Max(5, (int)Math.Round(6f * _scale));
+                int itemW = Math.Max(204, (int)Math.Round(224f * _scale));
+                int itemH = Math.Max(30, (int)Math.Round(34f * _scale));
+                int sepH = Math.Max(9, (int)Math.Round(11f * _scale));
+
+                _menuRenderer = new PetMenuRenderer(_scale);
                 _menu = new ContextMenuStrip();
+                _menu.Renderer = _menuRenderer;
                 _menu.ShowImageMargin = false;
-                _menu.Items.Add(MenuItem("打字", "type", "Ctrl 连按两次"));
-                _menu.Items.Add(MenuItem("语音", "voice", "Alt 连按两次"));
-                _roamMenuItem = new ToolStripMenuItem("允许自主走动");
+                _menu.ShowCheckMargin = false;
+                _menu.Padding = new Padding(pad);
+                _menu.BackColor = PetMenuRenderer.MenuBack;
+                _menu.DropShadowEnabled = true;
+                _menu.HandleCreated += delegate { ApplyMenuDwm(_menu, _menuRenderer); };
+                _menu.Opening += delegate { _menuRenderer.HoveredItem = null; ApplyMenuDwm(_menu, _menuRenderer); };
+                _menu.MouseMove += delegate(object s, MouseEventArgs me)
+                {
+                    ToolStripItem hit = _menu.GetItemAt(me.Location);
+                    if (hit is ToolStripSeparator) { hit = null; }
+                    if (!ReferenceEquals(hit, _menuRenderer.HoveredItem))
+                    {
+                        _menuRenderer.HoveredItem = hit;
+                        _menu.Cursor = hit != null ? Cursors.Hand : Cursors.Default;
+                        _menu.Invalidate();
+                    }
+                };
+                _menu.MouseLeave += delegate
+                {
+                    if (_menuRenderer.HoveredItem != null)
+                    {
+                        _menuRenderer.HoveredItem = null;
+                        _menu.Cursor = Cursors.Default;
+                        _menu.Invalidate();
+                    }
+                };
+                _menu.Closed += delegate
+                {
+                    _menuRenderer.HoveredItem = null;
+                    _menu.Cursor = Cursors.Default;
+                };
+
+                _menu.Items.Add(MenuItem("打字", "type", "Ctrl ×2", itemW, itemH, false));
+                _menu.Items.Add(MenuItem("语音", "voice", "Alt ×2", itemW, itemH, false));
+
+                _roamMenuItem = new ToolStripMenuItem("自主走动");
+                _roamMenuItem.AutoSize = false;
+                _roamMenuItem.Size = new Size(itemW, itemH);
+                _roamMenuItem.Margin = new Padding(0);
                 _roamMenuItem.CheckOnClick = true;
                 _roamMenuItem.Checked = _roamEnabled;
+                _roamMenuItem.Tag = new PetMenuTag { Action = "roam", IsToggle = true };
                 _roamMenuItem.Click += delegate
                 {
                     _roamEnabled = _roamMenuItem.Checked;
                     if (_roamEnabled)
                     {
-                        ScheduleWander(_clock.ElapsedTicks);
+                        long now = _clock.ElapsedTicks;
+                        ScheduleWander(now);
+                        if (_idleState == IdleState.Wait)
+                        {
+                            _idleNextDecisionTicks = now + (long)(3.0 * System.Diagnostics.Stopwatch.Frequency);
+                        }
                     }
                     else if (_gliding && _glideAuto)
                     {
@@ -4154,26 +4204,57 @@ static class PetWindow
                     PostAction(_roamEnabled ? "roam_on" : "roam_off");
                 };
                 _menu.Items.Add(_roamMenuItem);
-                _menu.Items.Add(MenuItem("设置…", "settings", null));
-                _menu.Items.Add(MenuItem("隐藏", "hide", "习惯里可再打开"));
-                _menu.Items.Add(new ToolStripSeparator());
-                _menu.Items.Add(MenuItem("退出 Veyra", "quit", null));
+
+                _menu.Items.Add(MenuItem("设置", "settings", null, itemW, itemH, false));
+                _menu.Items.Add(MenuItem("隐藏", "hide", "习惯中恢复", itemW, itemH, false));
+
+                var sep = new ToolStripSeparator();
+                sep.AutoSize = false;
+                sep.Size = new Size(itemW, sepH);
+                sep.Margin = new Padding(0);
+                _menu.Items.Add(sep);
+
+                _menu.Items.Add(MenuItem("退出 Veyra", "quit", null, itemW, itemH, true));
             }
-            if (_roamMenuItem != null) { _roamMenuItem.Checked = _roamEnabled; }
+            if (_roamMenuItem != null)
+            {
+                _roamMenuItem.Checked = _roamEnabled;
+            }
             // 菜单挂在本窗口上：桌宠是置顶窗，菜单自然也在最前面
             _menu.Show(this, PointToClient(Cursor.Position));
         }
 
-        ToolStripMenuItem MenuItem(string text, string action, string hint)
+        static void ApplyMenuDwm(ContextMenuStrip menu, PetMenuRenderer renderer)
         {
-            string label = hint == null ? text : text + "（" + hint + "）";
-            var item = new ToolStripMenuItem(label);
-            item.Tag = action;
+            if (menu == null || menu.IsDisposed || !menu.IsHandleCreated) { return; }
+            try
+            {
+                int pref = 2; // DWMWCP_ROUND
+                bool ok = PetMenuRenderer.DwmSetWindowAttribute(menu.Handle, 33, ref pref, 4) == 0;
+                if (renderer != null) { renderer.DwmRounded = ok; }
+                int borderColorRef = 0x00EEE2DC; // #DCE2EE in 0x00BBGGRR
+                PetMenuRenderer.DwmSetWindowAttribute(menu.Handle, 34, ref borderColorRef, 4);
+            }
+            catch
+            {
+                if (renderer != null) { renderer.DwmRounded = false; }
+            }
+        }
+
+        ToolStripMenuItem MenuItem(string text, string action, string hint, int width, int height, bool isDanger)
+        {
+            var item = new ToolStripMenuItem(text);
+            item.AutoSize = false;
+            item.Size = new Size(width, height);
+            item.Margin = new Padding(0);
+            item.Tag = new PetMenuTag { Action = action, Hint = hint, IsDanger = isDanger };
             item.Click += delegate
             {
+                var tag = item.Tag as PetMenuTag;
+                string act = tag != null ? tag.Action : "";
                 // 「打字」不再让服务端把主窗叫出来 —— 直接在头顶弹输入条（Phase 4.6）
-                if ((string)item.Tag == "type") { ShowInput(); return; }
-                PostAction((string)item.Tag);
+                if (act == "type") { ShowInput(); return; }
+                PostAction(act);
             };
             return item;
         }
@@ -4814,6 +4895,7 @@ static class PetWindow
                 if (_statePoll != null) { _statePoll.Dispose(); _statePoll = null; }
                 if (_health != null) { _health.Dispose(); _health = null; }
                 if (_menu != null) { _menu.Dispose(); _menu = null; }
+                if (_menuRenderer != null) { _menuRenderer.Dispose(); _menuRenderer = null; }
                 if (_angryTint != null) { _angryTint.Dispose(); _angryTint = null; }
                 // 顺序要紧：先释放 Bitmap，再从常驻 _memDc 还原并销毁 DC，最后删 DIB
                 if (_canvas != null) { _canvas.Dispose(); _canvas = null; }
@@ -4827,6 +4909,210 @@ static class PetWindow
                 if (_prescaled != null) { _prescaled.Dispose(); _prescaled = null; }
             }
             base.Dispose(disposing);
+        }
+    }
+
+    sealed class PetMenuTag
+    {
+        public string Action;
+        public string Hint;
+        public bool IsToggle;
+        public bool IsDanger;
+    }
+
+    /// <summary>
+    /// 桌宠右键菜单自定义渲染器：奶白 + 电光蓝浅色风格，与头顶输入框及悬停圆钮保持一致。
+    /// </summary>
+    sealed class PetMenuRenderer : ToolStripProfessionalRenderer, IDisposable
+    {
+        [DllImport("dwmapi.dll")]
+        internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        internal static readonly Color MenuBack = Color.FromArgb(247, 248, 252);       // #F7F8FC
+        static readonly Color MenuBorder = Color.FromArgb(220, 226, 238);              // #DCE2EE
+        static readonly Color SepColor = Color.FromArgb(229, 234, 243);                // #E5EAF3
+        static readonly Color HoverBg = Color.FromArgb(220, 232, 255);                 // #DCE8FF
+        static readonly Color HoverBorder = Color.FromArgb(195, 216, 255);             // #C3D8FF
+        static readonly Color PressedBg = Color.FromArgb(199, 220, 255);               // #C7DCFF
+        static readonly Color DangerHoverBg = Color.FromArgb(253, 226, 226);           // #FDE2E2
+        static readonly Color DangerHoverBorder = Color.FromArgb(249, 198, 198);       // #F9C6C6
+        static readonly Color DangerPressedBg = Color.FromArgb(249, 206, 206);         // #F9CECE
+        static readonly Color TextMain = Color.FromArgb(28, 32, 41);                   // #1C2029
+        static readonly Color TextHover = Color.FromArgb(29, 78, 216);                 // #1D4ED8
+        static readonly Color TextDanger = Color.FromArgb(198, 40, 40);                // #C62828
+        static readonly Color TextDangerHover = Color.FromArgb(185, 28, 28);           // #B91C1C
+        static readonly Color TextHint = Color.FromArgb(140, 149, 166);                // #8C95A6
+        static readonly Color TextHintHover = Color.FromArgb(59, 114, 220);            // #3B72DC
+        static readonly Color ToggleOn = Color.FromArgb(59, 130, 246);                 // #3B82F6
+        static readonly Color ToggleOff = Color.FromArgb(203, 213, 225);               // #CBD5E1
+
+        readonly float _scale;
+        readonly Font _mainFont;
+        readonly Font _hintFont;
+        public bool DwmRounded;
+        public ToolStripItem HoveredItem;
+
+        public PetMenuRenderer(float scale)
+        {
+            _scale = scale > 0f ? scale : 1f;
+            float mainPx = Math.Max(13f, (float)Math.Round(13.5f * _scale));
+            float hintPx = Math.Max(11f, (float)Math.Round(11.5f * _scale));
+            _mainFont = new Font("Microsoft YaHei", mainPx, FontStyle.Regular, GraphicsUnit.Pixel);
+            _hintFont = new Font("Microsoft YaHei", hintPx, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        public void Dispose()
+        {
+            _mainFont.Dispose();
+            _hintFont.Dispose();
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using (var brush = new SolidBrush(MenuBack))
+            {
+                e.Graphics.FillRectangle(brush, e.AffectedBounds);
+            }
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            if (DwmRounded) { return; }
+            using (var pen = new Pen(MenuBorder, 1f))
+            {
+                e.Graphics.DrawRectangle(pen, 0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+            }
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            // 右侧自绘拨动开关，不画系统复古勾框
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int inset = Math.Max(8, (int)Math.Round(10f * _scale));
+            int y = e.Item.Height / 2;
+            using (var pen = new Pen(SepColor, 1f))
+            {
+                e.Graphics.DrawLine(pen, inset, y, e.Item.Width - inset, y);
+            }
+        }
+
+        bool IsHot(ToolStripItem item)
+        {
+            return item != null && (item.Selected || item.Pressed || ReferenceEquals(item, HoveredItem));
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var tag = e.Item.Tag as PetMenuTag;
+            bool isDanger = tag != null && tag.IsDanger;
+            if (IsHot(e.Item))
+            {
+                RectangleF rect = new RectangleF(2f, 1f, e.Item.Width - 4f, e.Item.Height - 2f);
+                float r = Math.Max(5f, 6.5f * _scale);
+                Color fill = isDanger
+                    ? (e.Item.Pressed ? DangerPressedBg : DangerHoverBg)
+                    : (e.Item.Pressed ? PressedBg : HoverBg);
+                Color border = isDanger ? DangerHoverBorder : HoverBorder;
+                using (var path = RoundRectPath(rect, r))
+                using (var brush = new SolidBrush(fill))
+                using (var pen = new Pen(border, 1f))
+                {
+                    g.FillPath(brush, path);
+                    g.DrawPath(pen, path);
+                }
+            }
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            var item = e.Item as ToolStripMenuItem;
+            var tag = e.Item.Tag as PetMenuTag;
+            bool selected = IsHot(e.Item);
+            bool isDanger = tag != null && tag.IsDanger;
+            int padX = Math.Max(10, (int)Math.Round(12f * _scale));
+            int w = e.Item.Width;
+            int h = e.Item.Height;
+
+            Color mainColor = isDanger
+                ? (selected ? TextDangerHover : TextDanger)
+                : (selected ? TextHover : TextMain);
+
+            using (var mainBrush = new SolidBrush(mainColor))
+            using (var sfLeft = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near })
+            {
+                var leftRect = new RectangleF(padX, 0f, w - padX * 2, h);
+                g.DrawString(e.Text ?? "", _mainFont, mainBrush, leftRect, sfLeft);
+            }
+
+            if (tag != null && tag.IsToggle && item != null)
+            {
+                float swW = Math.Max(26f, 30f * _scale);
+                float swH = Math.Max(14f, 16f * _scale);
+                float swX = w - padX - swW;
+                float swY = (h - swH) * 0.5f;
+                var trackRect = new RectangleF(swX, swY, swW, swH);
+                using (var path = RoundRectPath(trackRect, swH * 0.5f))
+                using (var trackBrush = new SolidBrush(item.Checked ? ToggleOn : ToggleOff))
+                {
+                    g.FillPath(trackBrush, path);
+                }
+                float knobPad = Math.Max(2f, 2.2f * _scale);
+                float knobD = swH - knobPad * 2f;
+                float knobX = item.Checked ? (swX + swW - knobPad - knobD) : (swX + knobPad);
+                float knobY = swY + knobPad;
+                using (var knobBrush = new SolidBrush(Color.White))
+                {
+                    g.FillEllipse(knobBrush, knobX, knobY, knobD, knobD);
+                }
+            }
+            else if (tag != null && !string.IsNullOrEmpty(tag.Hint))
+            {
+                using (var hintBrush = new SolidBrush(selected ? TextHintHover : TextHint))
+                using (var sfRight = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Far })
+                {
+                    var rightRect = new RectangleF(padX, 0f, w - padX * 2, h);
+                    g.DrawString(tag.Hint, _hintFont, hintBrush, rightRect, sfRight);
+                }
+            }
+            else if (tag != null && tag.Action == "settings")
+            {
+                float cx = w - padX - 4f * _scale;
+                float cy = h * 0.5f;
+                float d = Math.Max(3f, 3.2f * _scale);
+                using (var pen = new Pen(selected ? TextHover : TextHint, Math.Max(1.4f, 1.4f * _scale)))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawLines(pen, new[]
+                    {
+                        new PointF(cx - d * 0.5f, cy - d),
+                        new PointF(cx + d * 0.6f, cy),
+                        new PointF(cx - d * 0.5f, cy + d)
+                    });
+                }
+            }
+        }
+
+        static GraphicsPath RoundRectPath(RectangleF rect, float radius)
+        {
+            float d = Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height));
+            var path = new GraphicsPath();
+            path.AddArc(rect.X, rect.Y, d, d, 180f, 90f);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270f, 90f);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
         }
     }
 
