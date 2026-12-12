@@ -6,6 +6,9 @@
 
     // —— 记忆面板：对话记忆 / 文件与版本 / 策略与调试 ——
     async function renderMemory() {
+      // 重画整块面板时重置档案状态，避免再次打开记忆面板时卡在骨架屏
+      profileKey = '';
+      profileBusy = false;
       panelEl.innerHTML =
         '<h2>记忆</h2>' +
         '<div class="mm-stats" id="mMeta">读取中…</div>' +
@@ -984,8 +987,8 @@
           (d.archived ? '　归档 ' + d.archived + ' 批' : '') + `</p>` +
           turns;
         paintSummaryEditor(key, d.summary || '');
-        // 只在切换会话时重画档案，免得"改了一半切去改摘要"把未保存的编辑冲掉
-        if (profileKey !== key) loadProfile(key);
+        // 只在切换会话或仍停在骨架屏时重画档案，免得"改了一半切去改摘要"把未保存的编辑冲掉
+        if (profileKey !== key || document.querySelector('#mProfList .mm-skel')) loadProfile(key);
       } catch (err) {
         body.innerHTML = `<p class="muted">读取失败：${err}</p>`;
       }
