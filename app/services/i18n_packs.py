@@ -101,12 +101,24 @@ def exists(code: str) -> bool:
 
 def discover() -> list[dict]:
     """给前端下拉用的列表：中文、English 固定在最前面，其余按代码排序。"""
-    items = [
-        {"code": code, "label": label, "builtin": True, "user": False, "count": 0}
-        for code, label in BUILTIN_CODES
-    ]
     files = _pack_files()
+    items: list[dict] = [
+        {"code": "zh", "label": "中文", "builtin": True, "user": False, "count": 0}
+    ]
+    # English 优先读语言包（app\i18n\en.json + data\i18n\en.json），缺包时仍保留占位
+    en_merged = load_pack("en") if "en" in files else None
+    items.append(
+        {
+            "code": "en",
+            "label": str((en_merged or {}).get("label") or "English"),
+            "builtin": True,
+            "user": (USER_DIR / "en.json").is_file(),
+            "count": len((en_merged or {}).get("strings") or {}),
+        }
+    )
     for code in sorted(files):
+        if code in ("zh", "en"):
+            continue
         merged = load_pack(code) or {}
         items.append(
             {

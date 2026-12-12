@@ -51,7 +51,11 @@
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => { URL.revokeObjectURL(url); build(); };
-    img.onerror = () => { URL.revokeObjectURL(url); window.alert('这张图打不开，换一张试试。'); };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      const msg = '这张图打不开，换一张试试。';
+      window.alert(window.VeyraI18n ? window.VeyraI18n.t(msg) : msg);
+    };
     img.src = url;
 
     function build() {

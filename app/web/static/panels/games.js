@@ -867,7 +867,8 @@
               delBtn.disabled = true;
               let deleteFiles = false;
               if (item.mode === 'managed' && typeof window.confirm === 'function') {
-                deleteFiles = window.confirm('是否同时删除托管安装目录？点「取消」则仅移除记录保留文件。');
+                const delMsg = '是否同时删除托管安装目录？点「取消」则仅移除记录保留文件。';
+                deleteFiles = window.confirm(window.VeyraI18n ? window.VeyraI18n.t(delMsg) : delMsg);
               }
               const q = deleteFiles ? '?delete_files=1' : '';
               const res = await gamesRequest('/api/games/' + encodeURIComponent(item.id) + q, {}, 'DELETE');

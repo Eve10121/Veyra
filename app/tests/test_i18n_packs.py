@@ -24,34 +24,43 @@ def test_builtin_packs_are_discovered():
 
 def test_pack_has_label_and_strings():
     """每个包都要有母语名和成规模的词条，否则界面上看不出选了啥。"""
-    for code in ("ja", "ko", "zh-Hant"):
+    for code in ("en", "ja", "ko", "zh-Hant"):
         pack = i18n_packs.load_pack(code)
         assert pack, f"{code} 读不出来"
         assert pack["code"] == code
         assert isinstance(pack["label"], str) and pack["label"].strip()
-        assert len(pack["strings"]) >= 100, f"{code} 只有 {len(pack['strings'])} 条，骨架都盖不住"
+        assert len(pack["strings"]) >= 1000, f"{code} 只有 {len(pack['strings'])} 条，覆盖不全"
+        assert len(pack["patterns"]) >= 100, f"{code} 只有 {len(pack['patterns'])} 条动态模板"
 
 
 def test_packs_share_the_same_key_set():
-    """三个包的键必须一致 —— 少一条就是那条界面永远显示中文。"""
-    sets = {code: set((i18n_packs.load_pack(code) or {}).get("strings") or {})
-            for code in ("ja", "ko", "zh-Hant")}
-    reference = sets["ja"]
-    assert reference, "ja 包是空的"
+    """四个内置包的键和动态模板必须一致 —— 少一条就是那条界面永远显示中文。"""
+    packs = {code: (i18n_packs.load_pack(code) or {}) for code in ("en", "ja", "ko", "zh-Hant")}
+    sets = {code: set(pack.get("strings") or {}) for code, pack in packs.items()}
+    reference = sets["en"]
+    assert reference, "en 包是空的"
     for code, keys in sets.items():
         missing = reference - keys
         extra = keys - reference
         assert not missing, f"{code} 少了这些键：{sorted(missing)[:5]}"
         assert not extra, f"{code} 多了这些键（别的包没有）：{sorted(extra)[:5]}"
+    ref_patterns = [p[0] for p in (packs["en"].get("patterns") or [])]
+    for code, pack in packs.items():
+        cur_patterns = [p[0] for p in (pack.get("patterns") or [])]
+        assert cur_patterns == ref_patterns, f"{code} 的 patterns 列表与 en 不一致"
 
 
 def test_pack_values_are_non_empty_strings():
     """空译文比没译文更糟：界面会变成空白，测试挡住这种。"""
-    for code in ("ja", "ko", "zh-Hant"):
-        strings = (i18n_packs.load_pack(code) or {}).get("strings") or {}
+    for code in ("en", "ja", "ko", "zh-Hant"):
+        pack = i18n_packs.load_pack(code) or {}
+        strings = pack.get("strings") or {}
         for key, value in strings.items():
             assert isinstance(value, str) and value.strip(), f"{code} 里「{key}」是空的"
             assert isinstance(key, str) and key.strip()
+        for pat, rep in pack.get("patterns") or []:
+            assert isinstance(pat, str) and pat.strip()
+            assert isinstance(rep, str) and rep.strip(), f"{code} 的正则「{pat}」译文是空的"
 
 
 def test_unknown_or_unsafe_codes_are_rejected():

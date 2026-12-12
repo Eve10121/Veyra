@@ -74,7 +74,7 @@
         '<div class="hb-section">' +
           '<h3 class="hb-section-title">显示设置</h3>' +
           '<div class="form-grid">' +
-            '<label>界面语言<select id="hbLang">' + i18nOptionsHtml() + '</select></label>' +
+            '<label>界面语言<select id="hbLang" data-no-i18n>' + i18nOptionsHtml() + '</select></label>' +
             '<label>字号<select id="hbSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option></select></label>' +
             '<label>字体<select id="hbFont"><option value="">系统默认</option></select></label>' +
           '</div>' +
@@ -818,13 +818,13 @@
       const cuaMode = document.getElementById('hbCuaMode');
       cuaBox.onchange = () => {
         if (cuaBox.checked) {
-          const ok = window.confirm(
+          const cuaConfirmText =
             '把电脑借给她？\n\n她能做的：看你的屏幕、移动鼠标点击、打字、切换窗口。\n' +
             '三道防线：\n' +
             '· 你一动鼠标键盘，她立刻停手；\n' +
             '· 往终端/命令行里打字、按 win+r，一定单独再问你一次；\n' +
-            '· 这一页关掉立刻失效。'
-          );
+            '· 这一页关掉立刻失效。';
+          const ok = window.confirm(window.VeyraI18n ? window.VeyraI18n.t(cuaConfirmText) : cuaConfirmText);
           if (!ok) {
             cuaBox.checked = false;
             cuaMode.value = 'off';

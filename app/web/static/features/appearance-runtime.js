@@ -142,7 +142,7 @@
       root.style.setProperty('--font-sans', '"VeyraCustomFont", ' + DEFAULT_FONT_SANS);
     }
 
-    function applyUi(prefs) {
+    async function applyUi(prefs) {
       const values = (prefs && prefs.values) || {};
       // 语言下拉的选项来自装了哪些语言包（后端扫描目录后给）
       if (prefs && prefs.i18n && Array.isArray(prefs.i18n.packs) && prefs.i18n.packs.length) {
@@ -151,17 +151,12 @@
       lastUiValues = Object.assign({}, values);
       applyAppearance(values);
       applyCustomFont(values.font_family || '');
-      const dict = I18N[values.language === 'en' ? 'en' : 'zh'];
-      // 字号（2026-12-08）：不再用 zoom 整页缩放，只通过 --font-scale 与 data-font-size 缩放文字
       const sizeKey = { small: 'small', normal: 'normal', large: 'large' }[values.font_size] || 'normal';
       const scale = { small: '0.9', normal: '1', large: '1.12' }[sizeKey];
       document.documentElement.dataset.fontSize = sizeKey;
       document.documentElement.style.setProperty('--font-scale', scale);
       const shell = document.querySelector('.shell');
       if (shell) shell.style.zoom = '';
-      document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
-        if (dict[btn.dataset.panel]) btn.textContent = dict[btn.dataset.panel];
-      });
       // 语音开关决定按钮露不露；模式决定按钮提示与 pointer 交互方式
       const mic = document.getElementById('micBtn');
       if (mic) {
@@ -170,14 +165,14 @@
           ? '点一下开始收音，再点一下停止'
           : '按住说话';
       }
-      // zh / en 之外的语言包由这里接管（异步；失败就保持中文，不影响其他偏好）
-      applyI18n(values.language || 'zh');
+      // zh 之外的语言（en / ja / ko / zh-Hant 等）均由语言包引擎接管；等切换完成再返回
+      await applyI18n(values.language || 'zh');
     }
 
     async function loadUi() {
       try {
         const data = await (await fetch('/api/ui')).json();
-        applyUi(data);
+        await applyUi(data);
         mergeVoicePrefs(data.values || {});
       } catch (_) { /* 偏好读不到不影响使用 */ }
     }
@@ -190,7 +185,7 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || data.error) throw new Error(data.error || `保存失败（${resp.status}）`);
-      applyUi(data);
+      await applyUi(data);
       mergeVoicePrefs(data.values || {});
       return data;
     }

@@ -528,7 +528,8 @@
           }
         });
         mk('删除', '', async () => {
-          if (!window.confirm('删除 MCP 服务「' + server.name + '」？')) return;
+          const delMsg = '删除 MCP 服务「' + server.name + '」？';
+          if (!window.confirm(window.VeyraI18n ? window.VeyraI18n.t(delMsg) : delMsg)) return;
           try {
             const resp = await fetch('/api/mcp/servers/' + encodeURIComponent(server.name), {
               method: 'DELETE',
