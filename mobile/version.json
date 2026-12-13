@@ -1,5 +1,5 @@
 {
-    "versionCode":  69,
+    "versionCode":  74,
     "versionName":  "0.3.10",
-    "notes":  "手机端直接粘贴 Git 链接安装/更新/卸载扩展（原生下载解压 + IndexedDB 缓存热加载）；MVU 世界书桥接；两行卡片排版"
+    "notes":  "修复手机离线扩展加载：Blob 模块的 import.meta.url 改虚拟地址 + shadow root 补 CSS（柏宝书可正常挂菜单）"
 }

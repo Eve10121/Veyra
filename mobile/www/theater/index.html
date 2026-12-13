@@ -217,7 +217,7 @@
 </style>
 <link rel="stylesheet" href="./theater.css" />
 </head>
-<body>
+<body class="mode-theater">
 <header class="m-header">
   <div class="m-mode-pill" role="tablist" aria-label="模式切换">
     <button type="button" class="is-offline" id="btnCompanion" title="电脑离线，点击前往连接页">伙伴 · 离线</button>
@@ -240,6 +240,8 @@
 <script src="./prompt-pipeline.js"></script>
 <script src="./lorebook-engine.js"></script>
 <script src="./preset-engine.js"></script>
+<script src="./persona.js"></script>
+<script src="./st-jsonl.js"></script>
 <script src="./msg-edit.js"></script>
 <script src="./display-transforms.js"></script>
 <script src="./regex-renderer.js"></script>
@@ -291,6 +293,14 @@
   });
 
   document.getElementById('btnCompanion').addEventListener('click', () => {
+    // APK 里优先让原生层去探测电脑端：在线就切回电脑页面，离线就留在连接页
+    const net = window.VeyraAndroidNet;
+    if (net && typeof net.openPcEndpoint === 'function') {
+      try {
+        net.openPcEndpoint();
+        return;
+      } catch (_) { /* 非 Android 环境回落到普通跳转 */ }
+    }
     location.href = '../index.html';
   });
 

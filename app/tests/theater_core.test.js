@@ -1340,7 +1340,419 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.strictEqual(offline.buildExtensionRecord({ meta: {}, files: {} }), null, '缺少 id 不能落库');
   }
 
-  console.log('ok theater_core: 26/26 passed');
+  // 27. 预设内嵌正则：提取 + 三层合并顺序（全局 → 预设 → 角色卡）
+  {
+    const presetEngine = require(path.join(theaterDir, 'preset-engine.js'));
+    assert.deepStrictEqual(
+      presetEngine.extractPresetRegexScripts({ raw: { extensions: { regex_scripts: [{ scriptName: 'raw-ext' }] } } }),
+      [{ scriptName: 'raw-ext' }],
+      'raw.extensions.regex_scripts 要能提出来'
+    );
+    assert.deepStrictEqual(
+      presetEngine.extractPresetRegexScripts({ extensions: { regex_scripts: [{ scriptName: 'ext' }] } }),
+      [{ scriptName: 'ext' }]
+    );
+    assert.deepStrictEqual(
+      presetEngine.extractPresetRegexScripts({ raw: { regex_scripts: [{ scriptName: 'raw' }] } }),
+      [{ scriptName: 'raw' }]
+    );
+    assert.deepStrictEqual(
+      presetEngine.extractPresetRegexScripts({ regex_scripts: [{ scriptName: 'top' }] }),
+      [{ scriptName: 'top' }]
+    );
+    assert.deepStrictEqual(presetEngine.extractPresetRegexScripts({}), []);
+    assert.deepStrictEqual(presetEngine.extractPresetRegexScripts(null), []);
+
+    const preset = { raw: { extensions: { regex_scripts: [{ scriptName: 'preset-rx' }] } } };
+    const merged = presetEngine.mergeRegexScripts(
+      [{ scriptName: 'global-rx' }],
+      preset,
+      [{ scriptName: 'card-rx' }]
+    );
+    assert.deepStrictEqual(
+      merged.map((item) => item.scriptName),
+      ['global-rx', 'preset-rx', 'card-rx'],
+      '合并顺序必须是 全局 → 预设 → 角色卡'
+    );
+
+    // 真渲染：预设正则把 <options> 换成带样式的 HTML
+    const rendered = regexRenderer.renderMessageWithRegex('选择：<options>甲|乙</options>', {
+      scripts: [{
+        scriptName: 'options-rx',
+        findRegex: '/<options>([\\s\\S]*?)<\\/options>/gi',
+        replaceString: '<div class="opts-card">$1</div>',
+        placement: [2],
+        markdownOnly: true,
+        disabled: false,
+      }],
+      role: 'assistant',
+      depth: 0,
+      renderMarkdown: (s) => s,
+      isDark: true,
+      thSnapshot: null,
+      cardId: 'card_rx',
+    });
+    assert.ok(rendered.includes('th-html-frame'), '替换出的 HTML 要进沙盒 iframe');
+    assert.ok(rendered.includes('opts-card'), '预设内嵌正则必须真的执行');
+  }
+
+  // 28. 沙盒 iframe 的虚拟 localStorage / sessionStorage（没有 allow-same-origin 也能用）
+  {
+    const fakeStore = new Map();
+    const fakeWindow = {
+      localStorage: {
+        getItem: (k) => (fakeStore.has(String(k)) ? fakeStore.get(String(k)) : null),
+        setItem: (k, v) => fakeStore.set(String(k), String(v)),
+      },
+    };
+    const prevWindow = globalThis.window;
+    globalThis.window = fakeWindow;
+    try {
+      assert.strictEqual(
+        regexRenderer.cardStorageKey('card_ls'),
+        'veyra_theater_card_ls::card_ls'
+      );
+      regexRenderer.saveCardVirtualStorage('card_ls', { agree: '1' });
+      assert.deepStrictEqual(regexRenderer.loadCardVirtualStorage('card_ls'), { agree: '1' });
+      assert.deepStrictEqual(regexRenderer.loadCardVirtualStorage('card_missing'), {});
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+
+    // 父页面处理 iframe 发来的变更消息
+    const prevWindow2 = globalThis.window;
+    const store2 = new Map();
+    globalThis.window = {
+      localStorage: {
+        getItem: (k) => (store2.has(String(k)) ? store2.get(String(k)) : null),
+        setItem: (k, v) => store2.set(String(k), String(v)),
+      },
+    };
+    try {
+      assert.strictEqual(regexRenderer.applyVirtualStorageMessage({
+        type: 'veyra-th-localstorage', cardId: 'card_msg', op: 'set', key: 'agree', value: true,
+      }), true);
+      assert.deepStrictEqual(regexRenderer.loadCardVirtualStorage('card_msg'), { agree: 'true' });
+      regexRenderer.applyVirtualStorageMessage({ cardId: 'card_msg', op: 'remove', key: 'agree' });
+      assert.deepStrictEqual(regexRenderer.loadCardVirtualStorage('card_msg'), {});
+      regexRenderer.applyVirtualStorageMessage({ cardId: 'card_msg', op: 'set', key: 'a', value: '1' });
+      regexRenderer.applyVirtualStorageMessage({ cardId: 'card_msg', op: 'clear' });
+      assert.deepStrictEqual(regexRenderer.loadCardVirtualStorage('card_msg'), {});
+      assert.strictEqual(regexRenderer.applyVirtualStorageMessage({ cardId: 'x', op: 'nope' }), false);
+    } finally {
+      if (prevWindow2 === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow2;
+    }
+
+    // 垫片本身：在「没有 allow-same-origin」的假 window 里跑一遍，不抛异常且发出消息
+    const posted = [];
+    const sandboxWindow = {
+      parent: { postMessage: (msg) => posted.push(msg) },
+    };
+    const shimCode = regexRenderer.buildVirtualStorageShimCode('card_shim', { agree: '1' });
+    assert.ok(shimCode.includes('veyra-th-localstorage'));
+    new Function('window', shimCode)(sandboxWindow);
+
+    const ls = sandboxWindow.localStorage;
+    const ss = sandboxWindow.sessionStorage;
+    assert.strictEqual(ls.getItem('agree'), '1', '初始数据要注入');
+    assert.strictEqual(ls.length, 1);
+    ls.setItem('k', 'v');
+    assert.strictEqual(ls.getItem('k'), 'v');
+    assert.strictEqual(ls.k, 'v', '属性访问也要能读到');
+    ls.foo = 'bar';
+    assert.strictEqual(ls.getItem('foo'), 'bar', 'localStorage.foo = "bar" 要落到存储里');
+    ls.removeItem('foo');
+    assert.strictEqual(ls.getItem('foo'), null);
+    ls.clear();
+    assert.strictEqual(ls.length, 0);
+    ss.setItem('tmp', '1');
+    assert.strictEqual(ss.getItem('tmp'), '1');
+
+    const ops = posted.map((msg) => `${msg.type}|${msg.cardId}|${msg.op}`);
+    assert.ok(ops.includes('veyra-th-localstorage|card_shim|set'));
+    assert.ok(ops.includes('veyra-th-localstorage|card_shim|remove'));
+    assert.ok(ops.includes('veyra-th-localstorage|card_shim|clear'));
+    assert.strictEqual(posted.every((msg) => msg.cardId === 'card_shim'), true);
+    assert.strictEqual(
+      posted.some((msg) => msg.key === 'tmp'),
+      false,
+      'sessionStorage 不回传父页面（按会话隔离）'
+    );
+  }
+
+  // 29. 世界书预算 0 = 不限制，且不再被截断到 32768
+  {
+    const lb = require(path.join(theaterDir, 'lorebook-engine.js'));
+    const book = {
+      enabled: true,
+      token_budget: 0,
+      entries: [
+        { keys: ['k'], content: '低优先级'.repeat(60), order: 1 },
+        { keys: ['k'], content: '中优先级'.repeat(60), order: 20 },
+        { constant: true, content: '常驻设定'.repeat(60), order: 0 },
+      ],
+    };
+    const unlimited = lb.evaluateLorebooks({
+      books: [book],
+      messages: [{ role: 'user', content: 'k' }],
+      scanDepth: 4,
+      tokenBudget: 0,
+    });
+    assert.strictEqual(unlimited.activatedCount, 3, 'tokenBudget=0 时一条都不许截断');
+
+    const limited = lb.evaluateLorebooks({
+      books: [book],
+      messages: [{ role: 'user', content: 'k' }],
+      scanDepth: 4,
+      tokenBudget: 30,
+    });
+    assert.ok(limited.activatedCount < 3, '有限预算仍要截断');
+
+    assert.strictEqual(lb.resolveTokenBudget([{ token_budget: 0 }, { token_budget: 131072 }]), 0);
+    assert.strictEqual(lb.resolveTokenBudget([{ token_budget: 131072 }]), 131072);
+    assert.strictEqual(lb.resolveTokenBudget([], 2048), 2048);
+    assert.strictEqual(lb.resolveTokenBudget([{ token_budget: null }], 4096), 4096);
+  }
+
+  // 30. 思维链折叠：<think> 提取、发给 LLM 的历史已剥离
+  {
+    const split = transforms.extractThinkBlocks('前言\n<think>我想了很久</think>\n正文');
+    assert.strictEqual(split.reasoning, '我想了很久');
+    assert.strictEqual(split.body, '前言\n\n正文');
+    assert.strictEqual(split.streaming, false);
+
+    const streaming = transforms.extractThinkBlocks('正文开头<thinking>还没想完');
+    assert.strictEqual(streaming.streaming, true);
+    assert.strictEqual(streaming.reasoning, '还没想完');
+    assert.strictEqual(streaming.body, '正文开头');
+    assert.strictEqual(transforms.stripThinkBlocks('a<think>b</think>c'), 'ac');
+
+    // 发给模型的 assistant 历史不能带思考块（省 token / 防污染）
+    const card = { data: { name: '露', description: '守灯塔的人' } };
+    const session = {
+      messages: [
+        { role: 'user', content: '早' },
+        { role: 'assistant', content: '<think>内心戏</think>早安，风有点大。' },
+      ],
+    };
+    const built = pipeline.buildTheaterRequest({ card, session, settings: {} });
+    const assistantMsg = built.messages.find((m) => m.role === 'assistant');
+    assert.strictEqual(assistantMsg.content, '早安，风有点大。');
+    assert.strictEqual(built.messages.some((m) => String(m.content).indexOf('<think>') >= 0), false);
+    // 落盘原文不动
+    assert.ok(session.messages[1].content.includes('内心戏'));
+  }
+
+  // 31. 多玩家马甲：按卡绑定自动选中 + 宏展开
+  {
+    const personaEngine = require(path.join(theaterDir, 'persona.js'));
+    const personas = [
+      { id: 'p_default', name: '默认旅人', description: '无处不在的旅人' },
+      { id: 'p_card', name: '风早神人', description: '高三学生，偶尔毒舌', bound_card_ids: ['card_a'] },
+      { id: 'p_deleted', name: '已删除', deleted: true, bound_card_ids: ['card_a'] },
+    ];
+    const picked = personaEngine.resolveActivePersona({ personas, defaultPersonaId: 'p_default', cardId: 'card_a' });
+    assert.ok(picked, '需要 persona 模块');
+    assert.strictEqual(picked.id, 'p_card', '绑定当前卡的优先于默认马甲');
+    assert.strictEqual(
+      personaEngine.resolveActivePersona({ personas, defaultPersonaId: 'p_default', cardId: 'card_other' }).id,
+      'p_default'
+    );
+    assert.strictEqual(
+      personaEngine.resolveActivePersona({ personas, defaultPersonaId: 'p_default', sessionPersonaId: 'p_default', cardId: 'card_a' }).id,
+      'p_default',
+      '会话显式选择优先级最高'
+    );
+    assert.strictEqual(personaEngine.resolveActivePersona({ personas: [], cardId: 'x' }), null);
+    assert.strictEqual(personaEngine.personaDisplayName(null, '全局昵称'), '全局昵称');
+    assert.strictEqual(personaEngine.personaDisplayName({ name: '风早' }, '全局昵称'), '风早');
+
+    // 马甲驱动 {{user}} 与预设 personaDescription
+    const persona = picked;
+    const built = pipeline.buildTheaterRequest({
+      card: { data: { name: '露', description: '守灯塔的人' } },
+      session: { messages: [{ role: 'user', content: '我是 {{user}}，设定是 {{persona}}' }] },
+      settings: { user_name: '全局昵称' },
+      userPersona: { name: persona.name, description: persona.description },
+    });
+    const userMsg = built.messages.find((m) => m.role === 'user');
+    assert.ok(userMsg.content.includes('风早神人'), '{{user}} 用马甲名');
+    assert.ok(userMsg.content.includes('高三学生'), '{{persona}} 用马甲设定');
+    assert.ok(built.messages[0].content.includes('风早神人'), '系统提示里的人设也用马甲');
+  }
+
+  // 32. 酒馆 .jsonl：导出再导入无损（正文 / swipes / extra / chat_metadata）
+  {
+    const jsonl = require(path.join(theaterDir, 'st-jsonl.js'));
+    const text = jsonl.buildSillyTavernJsonl({
+      card: { data: { name: '白百合' } },
+      session: {
+        created_at: 1700000000000,
+        chat_metadata: { variables: { bond: 30 } },
+        messages: [
+          { role: 'user', content: '早', name: '风早', extra: {} },
+          {
+            role: 'assistant',
+            content: '早呀',
+            swipes: ['早呀', '早上好'],
+            swipe_id: 1,
+            variables: { bond: 31 },
+            reasoning: '想一想',
+          },
+        ],
+      },
+      userName: '风早',
+    });
+    const lines = text.trim().split('\n');
+    assert.strictEqual(lines.length, 3, '1 行元数据 + 2 行消息');
+    const header = JSON.parse(lines[0]);
+    assert.strictEqual(header.user_name, '风早');
+    assert.strictEqual(header.character_name, '白百合');
+    assert.deepStrictEqual(header.chat_metadata.variables, { bond: 30 });
+
+    const parsed = jsonl.parseSillyTavernJsonl(text);
+    assert.strictEqual(parsed.messages.length, 2);
+    assert.strictEqual(parsed.messages[0].role, 'user');
+    assert.strictEqual(parsed.messages[0].content, '早');
+    assert.strictEqual(parsed.messages[1].content, '早上好', 'mes 取当前 swipe');
+    assert.deepStrictEqual(parsed.messages[1].swipes, ['早呀', '早上好']);
+    assert.strictEqual(parsed.messages[1].swipe_id, 1);
+    assert.deepStrictEqual(parsed.messages[1].variables, { bond: 31 });
+    assert.strictEqual(parsed.messages[1].extra.reasoning, '想一想');
+    assert.deepStrictEqual(parsed.chatMeta.variables, { bond: 30 });
+    // 没有元数据行（直接从消息开始）也能吃
+    const bare = jsonl.parseSillyTavernJsonl('{"mes":"hi","is_user":true}\n');
+    assert.strictEqual(bare.messages.length, 1);
+    assert.strictEqual(bare.messages[0].role, 'user');
+  }
+
+  // 33. 离线页保险：<body> 一定带上 mode-theater（否则 ST 扩展挂点被 CSS 藏掉）
+  {
+    const offline = require(path.join(theaterDir, 'theater-offline.js'));
+    const classes = new Set();
+    const fakeDoc = { body: { classList: { add: (c) => classes.add(c) } } };
+    assert.strictEqual(offline.ensureTheaterModeClass(fakeDoc), true);
+    assert.ok(classes.has('mode-theater'));
+    assert.strictEqual(offline.ensureTheaterModeClass(null), false, '没有 document 时安静返回');
+    assert.strictEqual(
+      offline.ensureTheaterModeClass({}), false, '没有 body 时也不炸'
+    );
+  }
+
+  // 34. MVU 兼容：getCharLorebooks 别名 + [InitVar] 自动解析 + characters[].data.extensions.world
+  {
+    const snapshot = {
+      primaryName: '白百合·世界书',
+      additionalNames: ['额外书'],
+      globalNames: ['全局书'],
+      booksByName: { '白百合·世界书': [], '额外书': [], '全局书': [] },
+    };
+    const rt = regexRenderer.createTavernHelperRuntime({ worldbooks: snapshot });
+    assert.strictEqual(typeof rt.getCharLorebooks, 'function', 'TavernHelper 要有 getCharLorebooks');
+    const names = rt.getCharLorebooks();
+    assert.strictEqual(names.primary, '白百合·世界书');
+    assert.deepStrictEqual(names.additional, ['额外书']);
+    // 兼容 await
+    Promise.resolve(rt.getCharLorebooks()).then((value) => {
+      assert.strictEqual(value.primary, '白百合·世界书');
+    });
+    const inline = regexRenderer.buildTavernHelperInlineScript('f_th', { worldbooks: snapshot });
+    assert.ok(inline.includes('"getCharLorebooks"'), '内联脚本要把别名挂到 window 上');
+    assert.ok(inline.includes('window.TavernHelper=rt'));
+
+    // [InitVar]：停用词条 + markdown 围栏也要能解析
+    const book = {
+      id: 'lb_init',
+      name: '白百合·世界书',
+      source_card_id: 'card_bai',
+      enabled: true,
+      entries: [
+        { comment: '普通设定', content: '不是 JSON' },
+        {
+          comment: '[InitVar] 初始状态',
+          content: '```json\n{"好感度": 10, "地点": "旧宅"}\n```',
+          disable: true,
+          enabled: false,
+        },
+      ],
+    };
+    const card = { id: 'card_bai', data: { name: '白百合' } };
+    const lorebook = require(path.join(theaterDir, 'lorebook-engine.js'));
+    const initVar = lorebook.extractInitVarFromWorldbooks([book], card);
+    assert.deepStrictEqual(initVar, { 好感度: 10, 地点: '旧宅' }, '停用词条里的 [InitVar] 要能解析');
+
+    // 裸 JSON 也能吃；正文不是对象就当没有
+    assert.deepStrictEqual(lorebook.parseInitVarJson('{"a":1}'), { a: 1 });
+    assert.strictEqual(lorebook.parseInitVarJson('[1,2,3]'), null);
+    assert.strictEqual(lorebook.parseInitVarJson('随便写点'), null);
+
+    // 卡没绑书时兜底扫全库；完全找不到返回 null
+    const other = { id: 'lb_free', name: '散装世界书', entries: [{ name: '[initvar]', content: '{"hp": 5}' }] };
+    assert.deepStrictEqual(
+      lorebook.extractInitVarFromWorldbooks([other], { id: 'card_none', data: {} }),
+      { hp: 5 },
+      '兜底扫描要忽略大小写'
+    );
+    assert.strictEqual(lorebook.extractInitVarFromWorldbooks([{ name: '空书', entries: [] }], card), null);
+
+    // characters[].data.extensions.world 要指向绑定主世界书
+    const shim = require(path.join(theaterDir, 'st-compat-shim.js'));
+    const inst = typeof shim.createCompatInstance === 'function' ? shim.createCompatInstance() : shim;
+    inst.configureHost({
+      cards: [card],
+      lorebooks: [book],
+      activeCard: card,
+      activeSession: null,
+      config: {},
+    });
+    const chars = inst.getContext().characters;
+    assert.strictEqual(chars.length, 1);
+    assert.strictEqual(chars[0].data.extensions.world, '白百合·世界书');
+  }
+
+  // 35. 手机离线扩展：Blob 模块的 import.meta.url 要换成可解析的虚拟地址（否则柏宝书 mount 直接炸）
+  {
+    const fs = require('fs');
+    const src = fs.readFileSync(path.join(theaterDir, 'theater-extensions.js'), 'utf8');
+    // 这个脚本是 IIFE(root=globalThis)，只能挂到 Node 的 globalThis 上，测完再还原
+    const prevTheater = globalThis.VeyraTheater;
+    globalThis.VeyraTheater = {};
+    new Function(src + '\n')();
+    const off = globalThis.VeyraTheater.extensionsOffline;
+    try {
+      const base = off.offlineExtensionBaseUrl('st-x', 'dist/index.js', 'https://localhost');
+      assert.strictEqual(base, 'https://localhost/__veyra_ext__/st-x/dist/index.js');
+
+      const rewritten = off.rewriteImportMetaUrl('const u = import.meta.url;', base);
+      assert.strictEqual(/import\.meta\.url/.test(rewritten), false, '源码里不能再留 import.meta.url');
+      assert.ok(rewritten.includes('https://localhost/__veyra_ext__/st-x/dist/index.js'));
+      // 换完之后 new URL('./index.css', base) 必须能解析（真 bug 就死在这一步）
+      assert.strictEqual(
+        new URL('./index.css', base).href,
+        'https://localhost/__veyra_ext__/st-x/dist/index.css'
+      );
+
+      const plan = off.buildOfflineExtensionPlan([{
+        id: 'st-x',
+        meta: { js: 'dist/index.js?ver=9', css: '', loading_order: 100 },
+        files: { 'dist/index.js': 'const u = import.meta.url;', 'dist/index.css': '.a{color:red}' },
+      }], { origin: 'https://localhost' });
+      assert.strictEqual(plan.length, 1);
+      assert.strictEqual(plan[0].css, '.a{color:red}', 'manifest 没写 css 也要能兜到 dist/index.css');
+      assert.strictEqual(plan[0].baseUrl, 'https://localhost/__veyra_ext__/st-x/dist/index.js');
+      assert.ok(plan[0].code.includes('https://localhost/__veyra_ext__/st-x/dist/index.js'));
+      // 关掉的扩展不进加载计划
+      assert.strictEqual(off.buildOfflineExtensionPlan([{
+        id: 'st-off', enabled: false, meta: { js: 'index.js' }, files: { 'index.js': 'x' },
+      }]).length, 0);
+    } finally {
+      globalThis.VeyraTheater = prevTheater;
+    }
+  }
+
+  console.log('ok theater_core: 35/35 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -75,6 +75,41 @@ public class MainActivity extends BridgeActivity {
                     public void notifySaved() {
                         VeyraNotifyService.notifyEndpointChanged(getApplicationContext());
                     }
+
+                    /** 电脑在线时，也能一键切到 WebView 里的本地离线剧场。 */
+                    @android.webkit.JavascriptInterface
+                    public void openOfflineTheater() {
+                        runOnUiThread(() -> {
+                            Bridge bridge = getBridge();
+                            WebView w = bridge == null ? null : bridge.getWebView();
+                            if (bridge == null || w == null) return;
+                            initialAutoConnectPending = false;
+                            String local = bridge.getLocalUrl();
+                            if (local != null) {
+                                String base = local.endsWith("/") ? local.substring(0, local.length() - 1) : local;
+                                w.loadUrl(base + "/theater/index.html");
+                                showSwitchBanner("已切至手机离线剧场");
+                            }
+                        });
+                    }
+
+                    /** 离线剧场里点「伙伴」：先试着连回电脑，电脑离线就留在本地。 */
+                    @android.webkit.JavascriptInterface
+                    public void openPcEndpoint() {
+                        runOnUiThread(() -> {
+                            Bridge bridge = getBridge();
+                            WebView w = bridge == null ? null : bridge.getWebView();
+                            if (bridge == null || w == null) return;
+                            initialAutoConnectPending = true;
+                            String local = bridge.getLocalUrl();
+                            if (local != null) {
+                                w.loadUrl(local);
+                            }
+                            if (endpointSwitcher != null) {
+                                endpointSwitcher.probeOnResume();
+                            }
+                        });
+                    }
                 }, "VeyraAndroidNet");
             }
         } catch (Exception exc) {

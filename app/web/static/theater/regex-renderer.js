@@ -719,6 +719,11 @@
       primary: state.worldbooks.primaryName,
       additional: state.worldbooks.additionalNames.slice(),
     });
+    // MVU / 酒馆助手常见别名：同步返回 + 兼容 await（本质是同一个快照）
+    const getCharLorebooks = (_option) => ({
+      primary: state.worldbooks.primaryName,
+      additional: state.worldbooks.additionalNames.slice(),
+    });
     const getCurrentCharPrimaryLorebook = () => state.worldbooks.primaryName;
     const getGlobalWorldbookNames = () => state.worldbooks.globalNames.slice();
     const getWorldbookNames = () => Object.keys(state.worldbooks.booksByName);
@@ -808,6 +813,7 @@
       uninjectPrompts,
       waitGlobalInitialized,
       getCharWorldbookNames,
+      getCharLorebooks,
       getCurrentCharPrimaryLorebook,
       getGlobalWorldbookNames,
       getWorldbookNames,
@@ -874,7 +880,7 @@
       '["getVariables","replaceVariables","insertOrAssignVariables","updateVariablesWith",' +
       '"getChatMessages","setChatMessages","getLastMessageId","getCurrentMessageId","getScriptId","getScriptName",' +
       '"substitudeMacros","substituteMacros","triggerSlash","injectPrompts","uninjectPrompts","waitGlobalInitialized",' +
-      '"getCharWorldbookNames","getCurrentCharPrimaryLorebook","getGlobalWorldbookNames","getWorldbookNames",' +
+      '"getCharWorldbookNames","getCharLorebooks","getCurrentCharPrimaryLorebook","getGlobalWorldbookNames","getWorldbookNames",' +
       '"getLorebooks","getWorldbook","getLorebookEntries","getChatWorldbookName",' +
       '"eventOn","eventMakeFirst","eventOnce","eventOff","eventEmit"].forEach(function(k){' +
         'if(typeof window[k]==="undefined")window[k]=rt[k];' +
@@ -912,12 +918,15 @@
       '</style>';
 
     const helperScript = buildTavernHelperInlineScript(frameId, opts.thSnapshot || {});
+    // 虚拟存储垫片必须是 <head> 第一个 <script>：早于 jQuery、桥接和角色卡自己的脚本
+    const cardId = resolveCardId(opts);
+    const storageShim = buildVirtualStorageShimScript(cardId, loadCardVirtualStorage(cardId));
     // jQuery 必须排在 helper 之前：helper 里有个 `$` 兜底桩，
     // 真 jQuery 先到，兜底桩才不会顶掉它（见 buildTavernHelperInlineScript 的 typeof window.$ 判断）。
     const jqueryTag = (opts.jquery === false || !referencesJQuery(htmlFragment))
       ? ''
       : buildJQueryScriptTag({ source: opts.jquerySource });
-    const headInject = jqueryTag + baseStyle + helperScript;
+    const headInject = storageShim + jqueryTag + baseStyle + helperScript;
 
     const resizeScript =
       '<script data-veyra-resize>' +
@@ -1019,6 +1028,7 @@
           isDark,
           textColor,
           thSnapshot: opts.thSnapshot || null,
+          cardId: opts.cardId,
           jquerySource: opts.jquerySource,
           jquery: opts.jquery,
         });
@@ -1065,6 +1075,118 @@
    * 父页面监听 iframe 消息：高度自适应、变量写回、跨 iframe 事件广播、脚本错误与 triggerSlash 转发。
    * 仅校验 event.source === iframe.contentWindow 与 frameId，兼容 Android WebView origin === "null"。
    */
+  // ── 沙盒 iframe 的虚拟 localStorage / sessionStorage ───────────────────────
+  // sandbox="allow-scripts" 没有 allow-same-origin，真 localStorage 会抛 SecurityError，
+  // 互动卡的「已阅读并同意」按钮就直接中断了。这里按 cardId 做父页面隔离存储 + iframe 垫片。
+  // 绝不给 iframe 加 allow-same-origin（角色卡脚本就能碰到主页面的 API Key）。
+  const VIRTUAL_STORAGE_MSG_TYPE = 'veyra-th-localstorage';
+
+  function cardStorageKey(cardId) {
+    return `veyra_theater_card_ls::${String(cardId || 'default')}`;
+  }
+
+  /** 父页面的 localStorage（Node 单测没有 window，直接返回 null，避免碰到全局 getter）。 */
+  function parentLocalStorage() {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function loadCardVirtualStorage(cardId) {
+    try {
+      const storage = parentLocalStorage();
+      if (!storage) return {};
+      const raw = storage.getItem(cardStorageKey(cardId));
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCardVirtualStorage(cardId, dataObj) {
+    try {
+      const storage = parentLocalStorage();
+      if (!storage) return;
+      storage.setItem(cardStorageKey(cardId), JSON.stringify(dataObj || {}));
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('[theater] saveCardVirtualStorage failed:', err);
+      }
+    }
+  }
+
+  /** 父页面收到 iframe 的存储变更消息后合并落盘（不校验 origin，兼容 Android WebView）。 */
+  function applyVirtualStorageMessage(data) {
+    const cardId = String((data && data.cardId) || 'default');
+    const op = String((data && data.op) || '');
+    const current = loadCardVirtualStorage(cardId);
+    if (op === 'set' && typeof data.key === 'string') {
+      current[data.key] = String(data.value === undefined || data.value === null ? '' : data.value);
+    } else if (op === 'remove' && typeof data.key === 'string') {
+      delete current[data.key];
+    } else if (op === 'clear') {
+      Object.keys(current).forEach((key) => { delete current[key]; });
+    } else {
+      return false;
+    }
+    saveCardVirtualStorage(cardId, current);
+    return true;
+  }
+
+  /** 垫片 JS 本体（不含 <script> 标签，便于 Node 单测直接执行）。 */
+  function buildVirtualStorageShimCode(cardId, seed) {
+    const safeCardIdJson = JSON.stringify(String(cardId || 'default')).replace(/<\//g, '<\\/');
+    const safeSeedJson = JSON.stringify(seed && typeof seed === 'object' ? seed : {}).replace(/<\//g, '<\\/');
+    return (
+      '(function(){' +
+      `var CARD_ID=${safeCardIdJson};` +
+      `var MSG_TYPE=${JSON.stringify(VIRTUAL_STORAGE_MSG_TYPE)};` +
+      `var initialData=${safeSeedJson};` +
+      'function createVirtualStorage(seedData,persistToParent){' +
+        'var store=Object.create(null);' +
+        'if(seedData&&typeof seedData==="object"){Object.keys(seedData).forEach(function(k){store[String(k)]=String(seedData[k]);});}' +
+        'function notify(op,key,value){if(!persistToParent)return;try{window.parent.postMessage({type:MSG_TYPE,cardId:CARD_ID,op:op,key:key,value:value},"*");}catch(_){}}' +
+        'var api={' +
+          'getItem:function(k){var key=String(k);return Object.prototype.hasOwnProperty.call(store,key)?store[key]:null;},' +
+          'setItem:function(k,v){var key=String(k);var val=String(v);store[key]=val;notify("set",key,val);},' +
+          'removeItem:function(k){var key=String(k);var had=Object.prototype.hasOwnProperty.call(store,key);delete store[key];if(had)notify("remove",key,null);},' +
+          'clear:function(){Object.keys(store).forEach(function(k){delete store[k];});notify("clear",null,null);},' +
+          'key:function(index){var keys=Object.keys(store);return index>=0&&index<keys.length?keys[index]:null;}' +
+        '};' +
+        'Object.defineProperty(api,"length",{get:function(){return Object.keys(store).length;},enumerable:true});' +
+        'return new Proxy(api,{' +
+          'get:function(target,prop){if(prop in target){var v=target[prop];return typeof v==="function"?v.bind(target):v;}' +
+            'if(typeof prop==="string"&&Object.prototype.hasOwnProperty.call(store,prop))return store[prop];return undefined;},' +
+          'set:function(target,prop,value){if(typeof prop==="string"&&!(prop in target)){target.setItem(prop,value);return true;}return false;},' +
+          'deleteProperty:function(target,prop){if(typeof prop==="string"&&!(prop in target)){target.removeItem(prop);return true;}return true;},' +
+          'ownKeys:function(){return Object.keys(store);},' +
+          'getOwnPropertyDescriptor:function(target,prop){if(typeof prop==="string"&&Object.prototype.hasOwnProperty.call(store,prop)){return {enumerable:true,configurable:true,value:store[prop]};}return Object.getOwnPropertyDescriptor(target,prop);}' +
+        '});' +
+      '}' +
+      'try{Object.defineProperty(window,"localStorage",{value:createVirtualStorage(initialData,true),configurable:true,enumerable:true});}catch(_){}' +
+      'try{Object.defineProperty(window,"sessionStorage",{value:createVirtualStorage({},false),configurable:true,enumerable:true});}catch(_){}' +
+      '})();'
+    );
+  }
+
+  /** 供 srcdoc 最顶部插入的 <script> 标签。 */
+  function buildVirtualStorageShimScript(cardId, seed) {
+    return '<script data-veyra-virtual-storage>' + buildVirtualStorageShimCode(cardId, seed) + '</script>';
+  }
+
+  /** 解析 iframe 该用哪个 cardId：显式传入 > 快照里的 cardId > default。 */
+  function resolveCardId(options) {
+    const opts = options || {};
+    if (typeof opts.cardId === 'string' && opts.cardId) return opts.cardId;
+    const snap = opts.thSnapshot || opts.snapshot;
+    if (snap && typeof snap.cardId === 'string' && snap.cardId) return snap.cardId;
+    return 'default';
+  }
+
   function installIframeResizeListener(handlers) {
     if (handlers) setIframeBridgeHandlers(handlers);
     if (listenerInstalled || typeof window === 'undefined' || typeof document === 'undefined') {
@@ -1073,6 +1195,11 @@
     listenerInstalled = true;
     window.addEventListener('message', (event) => {
       const data = event && event.data;
+      // 虚拟存储：任何活跃剧场 iframe 都能发，先于 frameId 校验处理
+      if (data && data.type === VIRTUAL_STORAGE_MSG_TYPE) {
+        applyVirtualStorageMessage(data);
+        return;
+      }
       if (!data || typeof data.id !== 'string') return;
       if (
         data.type !== RESIZE_MSG_TYPE
@@ -1132,6 +1259,12 @@
     referencesJQuery,
     resolveJQuerySource,
     buildJQueryScriptTag,
+    cardStorageKey,
+    loadCardVirtualStorage,
+    saveCardVirtualStorage,
+    applyVirtualStorageMessage,
+    buildVirtualStorageShimCode,
+    buildVirtualStorageShimScript,
     buildSandboxedSrcdoc,
     renderMessageWithRegex,
     setIframeBridgeHandlers,

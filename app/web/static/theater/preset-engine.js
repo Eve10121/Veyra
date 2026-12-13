@@ -317,6 +317,37 @@
     return { messages: chain, samplingParams };
   }
 
+  /**
+   * 提取预设里内嵌的正则脚本（社区预设常把 regex_scripts 塞在 extensions 里）。
+   * 依次看 raw.extensions → extensions → raw → 顶层，取第一个非空数组。
+   */
+  function extractPresetRegexScripts(preset) {
+    if (!preset || typeof preset !== 'object') return [];
+    const raw = (preset.raw && typeof preset.raw === 'object') ? preset.raw : {};
+    const candidates = [
+      raw.extensions && raw.extensions.regex_scripts,
+      preset.extensions && preset.extensions.regex_scripts,
+      raw.regex_scripts,
+      preset.regex_scripts,
+    ];
+    for (const list of candidates) {
+      if (Array.isArray(list) && list.length > 0) return list;
+    }
+    return [];
+  }
+
+  /**
+   * 三层正则合并（展示层用）：全局剧场正则 → 预设内嵌正则 → 角色卡正则。
+   * 只影响渲染，绝不写回消息正文与发给模型的历史。
+   */
+  function mergeRegexScripts(globalList, preset, cardList) {
+    const globalScripts = Array.isArray(globalList) ? globalList : [];
+    const cardScripts = Array.isArray(cardList) ? cardList : [];
+    return globalScripts
+      .concat(extractPresetRegexScripts(preset))
+      .concat(cardScripts);
+  }
+
   return {
     SAMPLING_KEYS,
     MARKER_LABEL_MAP,
@@ -326,5 +357,7 @@
     coercePreset,
     resolvePromptOrder,
     buildMessagesWithPreset,
+    extractPresetRegexScripts,
+    mergeRegexScripts,
   };
 });

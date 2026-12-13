@@ -174,6 +174,7 @@ public class NativeLlmPlugin extends Plugin {
     private void runStream(String requestId, String urlStr, JSObject headersObj, String body,
                            ActiveStream slot) {
         StringBuilder full = new StringBuilder();
+        StringBuilder reasoning = new StringBuilder();
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -253,16 +254,27 @@ public class NativeLlmPlugin extends Plugin {
                                 emitDelta(requestId, piece);
                             }
                         }
+                        // 思考模型：reasoning_content / reasoning 单独累计，不拼进正文
+                        String reasoningPiece = delta.isNull("reasoning_content")
+                                ? "" : delta.optString("reasoning_content", "");
+                        if (reasoningPiece.isEmpty()) {
+                            reasoningPiece = delta.isNull("reasoning")
+                                    ? "" : delta.optString("reasoning", "");
+                        }
+                        if (!reasoningPiece.isEmpty()) {
+                            reasoning.append(reasoningPiece);
+                            emitReasoning(requestId, reasoningPiece);
+                        }
                     } catch (Exception ignored) {
                         // 跳过非标准心跳或残缺帧
                     }
                 }
             }
 
-            emitDone(requestId, full.toString(), slot.aborted.get());
+            emitDoneWithReasoning(requestId, full.toString(), reasoning.toString(), slot.aborted.get());
         } catch (Exception exc) {
             if (slot.aborted.get()) {
-                emitDone(requestId, full.toString(), true);
+                emitDoneWithReasoning(requestId, full.toString(), reasoning.toString(), true);
             } else {
                 Log.w(TAG, "流式请求异常：" + exc);
                 emitError(requestId, "网络请求失败：" + exc.getMessage());
@@ -303,11 +315,29 @@ public class NativeLlmPlugin extends Plugin {
         notifyListeners(EVENT_CHUNK, ev);
     }
 
+    private void emitReasoning(String requestId, String text) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "reasoning");
+        ev.put("text", text);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
     private void emitDone(String requestId, String text, boolean aborted) {
         JSObject ev = new JSObject();
         ev.put("requestId", requestId);
         ev.put("type", "done");
         ev.put("text", text);
+        ev.put("aborted", aborted);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
+    private void emitDoneWithReasoning(String requestId, String text, String reasoning, boolean aborted) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "done");
+        ev.put("text", text);
+        ev.put("reasoning", reasoning == null ? "" : reasoning);
         ev.put("aborted", aborted);
         notifyListeners(EVENT_CHUNK, ev);
     }

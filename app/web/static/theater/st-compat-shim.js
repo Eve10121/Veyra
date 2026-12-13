@@ -586,6 +586,7 @@
       activeSession: null,
       config: {},
       lorebooks: [],
+      persona: null,
       saveSessionFn: null,
       reloadChatFn: null,
       completeFn: null,
@@ -600,7 +601,36 @@
     let settingsTimer = null;
 
     function getUserName() {
+      const personaName = String((host.persona && host.persona.name) || '').trim();
+      if (personaName) return personaName;
       return String((host.config && host.config.user_name) || '你').trim() || '你';
+    }
+
+    function getUserPersonaText() {
+      const personaText = String((host.persona && host.persona.description) || '').trim();
+      if (personaText) return personaText;
+      return String((host.config && host.config.user_persona) || '').trim();
+    }
+
+    /** 角色卡绑定的主世界书名（source_card_id 精确匹配优先，其次 character_ids 绑定，最后引擎快照）。 */
+    function primaryWorldbookNameFor(card) {
+      const cardId = String((card && card.id) || '');
+      if (!cardId) return '';
+      const books = (host.lorebooks || []).filter((b) => b && b.deleted !== true);
+      const exact = books.find((b) => String(b.source_card_id || '') === cardId);
+      if (exact && exact.name) return String(exact.name);
+      const bound = books.find((b) => Array.isArray(b.character_ids)
+        && b.character_ids.map(String).indexOf(cardId) >= 0);
+      if (bound && bound.name) return String(bound.name);
+      const engine = typeof globalThis !== 'undefined' ? globalThis.VeyraTheater : null;
+      const lb = engine && engine.lorebook;
+      if (lb && typeof lb.buildWorldbookSnapshot === 'function') {
+        try {
+          const snap = lb.buildWorldbookSnapshot(books, card);
+          if (snap && snap.primaryName) return String(snap.primaryName);
+        } catch (_) { /* 忽略 */ }
+      }
+      return '';
     }
 
     function getCharName() {
@@ -611,9 +641,11 @@
     function substituteParams(content) {
       const charName = getCharName();
       const userName = getUserName();
+      const personaText = getUserPersonaText();
       return String(content || '')
         .replace(/\{\{\s*char\s*\}\}/gi, () => charName)
         .replace(/\{\{\s*user\s*\}\}/gi, () => userName)
+        .replace(/\{\{\s*persona\s*\}\}/gi, () => personaText)
         .replace(/<BOT>/g, () => charName)
         .replace(/<USER>/g, () => userName);
     }
@@ -639,13 +671,23 @@
         ? chatArray
         : ((host.activeSession && Array.isArray(host.activeSession.messages)) ? host.activeSession.messages : []);
       const depths = books.map((b) => Number(b && b.scan_depth) || 0);
-      const budgets = books.map((b) => Number(b && b.token_budget) || 0);
+      // token_budget 0 = 不限制（酒馆约定）；null/缺省按没配处理
+      const budgetValues = books
+        .map((b) => {
+          const raw = b ? b.token_budget : undefined;
+          if (raw === undefined || raw === null || raw === '') return NaN;
+          return Number(raw);
+        })
+        .filter((num) => Number.isFinite(num) && num >= 0);
+      const tokenBudget = budgetValues.indexOf(0) >= 0
+        ? 0
+        : Math.max(512, ...(budgetValues.length ? budgetValues : [2048]));
       return engine.evaluateLorebooks({
         books,
         card,
         messages,
         scanDepth: Math.max(4, ...depths),
-        tokenBudget: Math.max(512, ...budgets),
+        tokenBudget,
         recursiveScanning: books.some((b) => !b || b.recursive_scanning !== false),
         substituteParams,
       });
@@ -867,11 +909,22 @@
       get name1() { return getUserName(); },
       get name2() { return getCharName(); },
       get characters() {
-        return (host.cards || []).map((c) => ({
-          name: (c.data && c.data.name) || '角色',
-          avatar: `${c.id}.png`,
-          data: c.data || {},
-        }));
+        return (host.cards || []).map((c) => {
+          const data = c.data || {};
+          const extensions = (data.extensions && typeof data.extensions === 'object')
+            ? Object.assign({}, data.extensions)
+            : {};
+          // MVU 读 card.data.extensions.world 找主世界书，这里按卡的绑定关系补上
+          if (!extensions.world) {
+            const world = primaryWorldbookNameFor(c);
+            if (world) extensions.world = world;
+          }
+          return {
+            name: data.name || '角色',
+            avatar: `${c.id}.png`,
+            data: Object.assign({}, data, { extensions }),
+          };
+        });
       },
       get characterId() {
         if (!host.activeCard || !Array.isArray(host.cards)) return undefined;

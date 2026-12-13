@@ -136,6 +136,32 @@
     return html;
   }
 
+  // ── 思维链（<think> / <thinking> / <reasoning>）──────────────────────────
+  // 展示层折叠用：返回 { reasoning, body, streaming }；落盘原文不动。
+  function extractThinkBlocks(rawText) {
+    const raw = String(rawText || '');
+    const blocks = [];
+    let body = raw.replace(/<(think|thinking|reasoning)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_m, _tag, inner) => {
+      const text = String(inner || '').trim();
+      if (text) blocks.push(text);
+      return '';
+    });
+    // 流式到一半、后面还没闭合的思考块
+    const openMatch = /<(think|thinking|reasoning)\b[^>]*>([\s\S]*)$/i.exec(body);
+    if (openMatch) {
+      const text = String(openMatch[2] || '').trim();
+      if (text) blocks.push(text);
+      body = body.slice(0, openMatch.index);
+      return { reasoning: blocks.join('\n\n').trim(), body: body.trim(), streaming: true };
+    }
+    return { reasoning: blocks.join('\n\n').trim(), body: body.trim(), streaming: false };
+  }
+
+  /** 只要正文（发给下一轮 LLM 用，去掉思考块）。 */
+  function stripThinkBlocks(rawText) {
+    return extractThinkBlocks(rawText).body;
+  }
+
   return {
     escapeHtml,
     renderSafeMarkdown,
@@ -143,5 +169,7 @@
     unregisterDisplayTransform,
     listDisplayTransforms,
     applyDisplayTransforms,
+    extractThinkBlocks,
+    stripThinkBlocks,
   };
 });

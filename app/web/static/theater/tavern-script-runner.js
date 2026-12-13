@@ -51,6 +51,20 @@
 
     const code = escapeScriptClose((script && script.content) || '');
 
+    // 卡内脚本常把「已读并同意」之类写到 localStorage；沙盒没有 allow-same-origin，
+    // 真 localStorage 会抛 SecurityError。垫片必须在桥接与卡脚本之前。
+    let storageShim = '';
+    if (opts.virtualStorage !== false && regexRenderer
+      && typeof regexRenderer.buildVirtualStorageShimScript === 'function') {
+      const cardId = String(opts.cardId
+        || (opts.snapshot && opts.snapshot.cardId)
+        || 'default');
+      const seed = typeof regexRenderer.loadCardVirtualStorage === 'function'
+        ? regexRenderer.loadCardVirtualStorage(cardId)
+        : {};
+      storageShim = regexRenderer.buildVirtualStorageShimScript(cardId, seed);
+    }
+
     // 卡里的 tavern_helper 脚本常用 `$` / `jQuery`：命中才在桥接脚本之前内联注入本地 3.7.1，
     // 保证脚本首次执行时 window.$ 就是真 jQuery，而不是桥接里的兜底桩。
     // （沙盒 iframe 取不到同源 <script src>，所以内联；见 jquery-loader.js 注释。）
@@ -89,6 +103,7 @@
 
     return (
       '<!DOCTYPE html><html><head><meta charset="utf-8" />' +
+      storageShim +
       jqueryTag +
       bridgeTag +
       errTrap +

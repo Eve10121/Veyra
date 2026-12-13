@@ -224,8 +224,9 @@ def save_lorebook(payload: dict[str, Any]) -> dict[str, Any]:
         "scan_depth": _clamp_int(
             book.get("scan_depth", existing.get("scan_depth", 4)), 4, 0, 64
         ),
+        # token_budget：0 = 不限制（酒馆约定）；上限放到 100 万，且不能被 `or 2048` 吞掉 0
         "token_budget": _clamp_int(
-            book.get("token_budget", existing.get("token_budget", 2048)), 2048, 64, 32768
+            book.get("token_budget", existing.get("token_budget", 2048)), 2048, 0, 1_000_000
         ),
         "recursive_scanning": bool(
             book.get("recursive_scanning", existing.get("recursive_scanning", True))
@@ -283,7 +284,7 @@ def apply_sync_record(record: dict[str, Any]) -> bool:
         "enabled": bool(record.get("enabled", (existing or {}).get("enabled", True))),
         "scan_depth": _clamp_int(record.get("scan_depth", (existing or {}).get("scan_depth", 4)), 4, 0, 64),
         "token_budget": _clamp_int(
-            record.get("token_budget", (existing or {}).get("token_budget", 2048)), 2048, 64, 32768
+            record.get("token_budget", (existing or {}).get("token_budget", 2048)), 2048, 0, 1_000_000
         ),
         "recursive_scanning": bool(
             record.get("recursive_scanning", (existing or {}).get("recursive_scanning", True))

@@ -20,6 +20,11 @@
     const storeMod = T.store;
     const jqueryLoader = T.jquery || null;
 
+    // 手机离线页保险：确保 <body class="mode-theater">，否则 ST 扩展挂点会被 CSS 藏掉
+    if (offlineMode && typeof document !== 'undefined' && document.body) {
+      try { document.body.classList.add('mode-theater'); } catch (_) { /* 忽略 */ }
+    }
+
     // 本地 jQuery 3.7.1：只有进剧场才会被调用，伙伴模式一行都不拉（加载器在 jquery-loader.js）。
     async function ensureTheaterJQuery() {
       if (!jqueryLoader || typeof jqueryLoader.ensure !== 'function') return null;
@@ -83,6 +88,11 @@
         ? state.config.regex_scripts
         : [];
       const cardList = getCardRegexScripts(card);
+      // 三层：全局剧场正则 → 预设内嵌正则（社区预设常见）→ 角色卡正则
+      const presetEngine = T.preset;
+      if (presetEngine && typeof presetEngine.mergeRegexScripts === 'function') {
+        return presetEngine.mergeRegexScripts(globalList, activePreset(), cardList);
+      }
       return globalList.concat(cardList);
     }
 
@@ -103,7 +113,7 @@
 
     function buildThSnapshot(card, session, currentIndex) {
       const charName = (card && card.data && card.data.name) || '角色';
-      const userName = (state.config && state.config.user_name) || '你';
+      const userName = userDisplayName(card, session);
       const rawMsgs = Array.isArray(session && session.messages) ? session.messages : [];
       const messages = rawMsgs.map((m, i) => {
         const sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.slice() : [String(m.content || '')];
@@ -135,6 +145,7 @@
         globalVariables: {},
         charName,
         userName,
+        cardId: (card && card.id) || '',
         worldbooks: worldbookSnapshotFor(card),
       };
     }
@@ -157,11 +168,31 @@
       const total = Array.isArray(session && session.messages) ? session.messages.length : 1;
       const depth = Math.max(0, total - 1 - (Number.isFinite(index) ? index : total - 1));
       const mdRender = (md) => transforms.applyDisplayTransforms(md, { card, session, msg, index });
+
+      // 思维链折叠：正文里的 <think>… 与流式回来的 reasoning 一起收进 <details>
+      let displayText = expandedText;
+      let thinkHtml = '';
+      if (msg && msg.role !== 'user' && transforms && typeof transforms.extractThinkBlocks === 'function') {
+        const split = transforms.extractThinkBlocks(expandedText);
+        const streamed = String((msg.reasoning || (msg.extra && msg.extra.reasoning)) || '').trim();
+        const reasoningText = [streamed, split.reasoning].filter(Boolean).join('\n\n').trim();
+        displayText = split.body || expandedText;
+        if (reasoningText) {
+          const label = (isStreaming || split.streaming) && !split.body
+            ? '深度思考（生成中…）'
+            : `深度思考（约 ${reasoningText.length} 字）`;
+          thinkHtml = '<details class="theater-think-block">' +
+            `<summary>${label}</summary>` +
+            `<div class="theater-think-body">${esc(reasoningText)}</div>` +
+          '</details>';
+        }
+      }
+
       if (regexRenderer && typeof regexRenderer.renderMessageWithRegex === 'function') {
         const charName = (card && card.data && card.data.name) || '';
-        const userName = (state.config && state.config.user_name) || '你';
+        const userName = userDisplayName(card, session);
         const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
-        return regexRenderer.renderMessageWithRegex(expandedText, {
+        return thinkHtml + regexRenderer.renderMessageWithRegex(displayText, {
           scripts: collectRegexScripts(card),
           role: (msg && msg.role) || 'assistant',
           depth,
@@ -171,9 +202,10 @@
           isStreaming: Boolean(isStreaming),
           renderMarkdown: mdRender,
           thSnapshot: isStreaming ? null : buildThSnapshot(card, session, index),
+          cardId: (card && card.id) || '',
         });
       }
-      return mdRender(expandedText);
+      return thinkHtml + mdRender(displayText);
     }
 
     try {
@@ -316,8 +348,35 @@
       return (plugins && plugins.NativeExtInstaller) || null;
     }
 
+    /** 当前会话该用哪个马甲：会话显式 → 绑定当前卡 → 默认马甲 → null。 */
+    function activePersonaFor(card, session) {
+      const engine = T.persona;
+      if (!engine || typeof engine.resolveActivePersona !== 'function') return null;
+      const cfg = state.config || {};
+      return engine.resolveActivePersona({
+        personas: cfg.personas,
+        defaultPersonaId: cfg.default_persona_id,
+        sessionPersonaId: session && session.persona_id,
+        cardId: card && card.id,
+      });
+    }
+
+    /** 显示用的玩家名：马甲优先，回落剧场设置里的全局昵称。 */
+    function userDisplayName(card, session) {
+      const persona = activePersonaFor(card, session);
+      const fallback = (state.config && state.config.user_name) || '你';
+      if (persona && T.persona && typeof T.persona.personaDisplayName === 'function') {
+        return T.persona.personaDisplayName(persona, fallback);
+      }
+      return fallback || '你';
+    }
+
     function syncStContext(card, session, emitChatChanged) {
       if (!stCompat) return;
+      const persona = activePersonaFor(card, session);
+      stCompat.configureHost({
+        persona: persona ? { name: persona.name, description: persona.description } : null,
+      });
       stCompat.syncFromSession(session, card, state.cards, state.config);
       if (emitChatChanged && session) {
         stCompat.emit(stCompat.EVENT_TYPES.CHAT_CHANGED, session.id);
@@ -361,6 +420,53 @@
       };
     }
 
+    /**
+     * MVU 兜底：第 0 楼没有 stat_data，但卡绑定的世界书里有 [InitVar] 词条时，
+     * 把初始状态补进第 0 楼的 variables/extra.variables 与 chat_metadata，再照常挂状态栏与脚本。
+     * 已有 live 变量（chat_metadata.variables.stat_data 非空）时绝不覆盖，免得洗掉进度。
+     */
+    async function applyInitVarFallback(card, session) {
+      const engine = T.lorebook;
+      if (!engine || typeof engine.extractInitVarFromWorldbooks !== 'function') return session;
+      const messages = (session && Array.isArray(session.messages)) ? session.messages : [];
+      const floor0 = messages[0];
+      if (!floor0 || floor0.role === 'user') return session;
+
+      const vars0 = (floor0.variables && typeof floor0.variables === 'object') ? floor0.variables : {};
+      const stat0 = vars0.stat_data;
+      if (stat0 && typeof stat0 === 'object' && Object.keys(stat0).length) return session;
+
+      let initVar = null;
+      try {
+        initVar = engine.extractInitVarFromWorldbooks(state.lorebooks, card);
+      } catch (_) {
+        initVar = null;
+      }
+      if (!initVar) return session;
+
+      floor0.variables = Object.assign({}, vars0, { stat_data: initVar });
+      const extra = (floor0.extra && typeof floor0.extra === 'object') ? floor0.extra : {};
+      const extraVars = (extra.variables && typeof extra.variables === 'object') ? extra.variables : {};
+      floor0.extra = Object.assign({}, extra, {
+        variables: Object.assign({}, extraVars, { stat_data: initVar }),
+      });
+
+      const meta = (session.chat_metadata && typeof session.chat_metadata === 'object') ? session.chat_metadata : {};
+      const metaVars = (meta.variables && typeof meta.variables === 'object') ? meta.variables : {};
+      const liveStat = metaVars.stat_data;
+      if (!liveStat || typeof liveStat !== 'object' || !Object.keys(liveStat).length) {
+        session.chat_metadata = Object.assign({}, meta, {
+          variables: Object.assign({}, metaVars, { stat_data: initVar }),
+        });
+      }
+
+      try {
+        return await storage().saveSession(session);
+      } catch (_) {
+        return session;
+      }
+    }
+
     async function openCardChat(cardId, forceNew) {
       const card = findCard(cardId);
       if (!card) return;
@@ -372,12 +478,14 @@
         const savedId = getSavedSessionId();
         const pick = list.find((s) => s.id === savedId) || list[0];
         state.activeSession = await storage().getSession(pick.id);
+        // 老会话没有 stat_data 时用 [InitVar] 补一次
+        state.activeSession = await applyInitVarFallback(card, state.activeSession);
         rememberSession(state.activeSession.id);
       } else {
         const title = `${card.data.name} · 剧场 ${list.length + 1}`;
         const created = await storage().saveSession(createInitialSessionPayload(card, title));
-        state.activeSession = created;
-        rememberSession(created.id);
+        state.activeSession = await applyInitVarFallback(card, created);
+        rememberSession(state.activeSession.id);
         state.sessions = await storage().listSessions(card.id);
       }
       setPanel('theater-chat');
@@ -450,6 +558,9 @@
         rememberSession(state.activeSession.id);
       }
 
+      // 每次进剧场都补一次：第 0 楼已有 stat_data 会立刻返回，不会动玩家的实时进度
+      state.activeSession = await applyInitVarFallback(card, state.activeSession);
+
       // 严格顺序：st-compat-shim（静态脚本，早已挂载）→ 本地 jQuery → 第三方剧场扩展。
       // 必须在画消息之前挂好：状态栏 iframe 要用加载器缓存的那份源码做内联注入。
       await ensureTheaterJQuery();
@@ -496,7 +607,7 @@
 
     function paintTheaterStage(card, session) {
       const charName = (card.data && card.data.name) || '角色';
-      const userName = (state.config && state.config.user_name) || '你';
+      const userName = userDisplayName(card, session);
       const avatarHtml = card.avatar_data_url
         ? `<img class="th-avatar-img" src="${card.avatar_data_url}" alt="${esc(charName)}" />`
         : `<span class="th-avatar-fallback">${esc(charName.slice(0, 1))}</span>`;
@@ -521,6 +632,22 @@
         )))
         .join('');
 
+      // 顶栏马甲切换（没有马甲就不显示）
+      const personaEngine = T.persona;
+      const personaList = (personaEngine && typeof personaEngine.listPersonas === 'function')
+        ? personaEngine.listPersonas((state.config && state.config.personas) || [])
+        : [];
+      const autoPersonaName = userDisplayName(card, session);
+      const personaSelectHtml = personaList.length
+        ? '<select class="th-session-select" id="thPersonaSelect" title="切换当前会话的玩家马甲">' +
+            [`<option value="">跟随自动（${esc(autoPersonaName)}）</option>`]
+              .concat(personaList.map((p) => (
+                `<option value="${esc(p.id)}"${String(session.persona_id || '') === p.id ? ' selected' : ''}>${esc(p.name)}</option>`
+              )))
+              .join('') +
+          '</select>'
+        : '';
+
       panelEl.innerHTML =
         `<div class="th-stage${session.bg_data_url ? ' has-bg' : ''}" id="thStage"${bgStyle}>` +
           '<div class="th-bg-scrim" aria-hidden="true"></div>' +
@@ -534,14 +661,18 @@
             '</div>' +
             '<div class="th-topbar-actions" id="thTopActions">' +
               `<select class="th-session-select" id="thPresetSelect" title="酒馆预设（采样参数与提示词顺序）">${presetOpts}</select>` +
+              personaSelectHtml +
               `<select class="th-session-select" id="thSessionSelect" title="切换剧场存档">${sessionOpts}</select>` +
               '<button type="button" class="th-btn-sm" id="thNewSession" title="开启新剧本">新剧本</button>' +
               reloadScriptBtn +
               '<button type="button" class="th-btn-sm" id="thBgBtn" title="设置或清除聊天背景图">背景</button>' +
               `<button type="button" class="th-btn-sm" id="thBgClear"${session.bg_data_url ? '' : ' hidden'}>清除背景</button>` +
               '<button type="button" class="th-btn-sm" id="thSwitchCard">换角色</button>' +
+              '<button type="button" class="th-btn-sm" id="thImportJsonl">导入酒馆记录 (.jsonl)</button>' +
+              '<button type="button" class="th-btn-sm" id="thExportJsonl">导出记录 (.jsonl)</button>' +
               '<button type="button" class="th-btn-sm th-more-del" id="thDelSessionMenu">删除当前存档</button>' +
               '<input type="file" id="thBgFile" accept="image/png,image/jpeg,image/webp" hidden />' +
+              '<input type="file" id="thJsonlFile" accept=".jsonl,application/jsonl,text/plain" hidden />' +
             '</div>' +
             '<button type="button" class="th-btn-sm th-more-toggle" id="thMoreToggle" aria-expanded="false" aria-label="剧场操作">⋯</button>' +
           '</div>' +
@@ -642,7 +773,7 @@
 
     function bindStageEvents(card, session) {
       const charName = (card.data && card.data.name) || '角色';
-      const userName = (state.config && state.config.user_name) || '你';
+      const userName = userDisplayName(card, session);
       const logEl = document.getElementById('thLog');
       const inputEl = document.getElementById('send_textarea');
       const sendBtn = document.getElementById('thSend');
@@ -661,6 +792,18 @@
           } catch (err) {
             if (statusEl) statusEl.textContent = `预设保存失败：${err.message || err}`;
           }
+        };
+      }
+
+      // 顶栏马甲切换：写进会话（persona_id），立刻刷新 {{user}} 显示与提示词注入
+      const personaSelectEl = document.getElementById('thPersonaSelect');
+      if (personaSelectEl) {
+        personaSelectEl.onchange = async () => {
+          session.persona_id = String(personaSelectEl.value || '');
+          state.activeSession = await storage().saveSession(session);
+          session = state.activeSession;
+          syncStContext(card, session, false);
+          paintTheaterStage(card, session);
         };
       }
 
@@ -713,6 +856,10 @@
           card,
           session: { ...session, messages: historyBefore },
           settings: state.config || {},
+          userPersona: (function () {
+            const persona = activePersonaFor(card, session);
+            return persona ? { name: persona.name, description: persona.description } : undefined;
+          })(),
           lorebooks: state.lorebooks,
           preset: activePreset(),
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
@@ -767,11 +914,27 @@
               logEl.scrollTop = logEl.scrollHeight;
             }
           },
-          async onDone(finalText, aborted) {
+          onReasoning(_piece, fullReasoning) {
+            // 思考过程单独存，气泡里折叠展示，不拼进正文
+            targetMsg.reasoning = fullReasoning;
+            if (bubbleBody) {
+              const expanded = pipeline.replaceMacros(targetMsg.content || '', { charName, userName });
+              const curIdx = session.messages.indexOf(targetMsg);
+              bubbleBody.innerHTML = renderBubbleHtml(expanded, {
+                card,
+                session,
+                msg: targetMsg,
+                index: curIdx >= 0 ? curIdx : session.messages.length - 1,
+                isStreaming: true,
+              });
+            }
+          },
+          async onDone(finalText, aborted, finalReasoning) {
             state.streaming = false;
             state.activeRequestId = '';
             updateSendBtn();
             targetMsg.content = finalText;
+            if (finalReasoning) targetMsg.reasoning = finalReasoning;
             if (Array.isArray(targetMsg.swipes)) {
               targetMsg.swipes[targetMsg.swipe_id] = finalText;
             }
@@ -1000,10 +1163,11 @@
 
       selectEl.onchange = async () => {
         const picked = await storage().getSession(selectEl.value);
-        state.activeSession = picked;
-        rememberSession(picked.id);
-        paintTheaterStage(card, picked);
-        syncStContext(card, picked, true);
+        // 切到老存档时也补一次 [InitVar]，保证状态栏有初始数据
+        state.activeSession = await applyInitVarFallback(card, picked);
+        rememberSession(state.activeSession.id);
+        paintTheaterStage(card, state.activeSession);
+        syncStContext(card, state.activeSession, true);
       };
 
       document.getElementById('thNewSession').onclick = () => openCardChat(card.id, true);
@@ -1036,6 +1200,81 @@
       document.getElementById('thDelSession').onclick = deleteCurrentSession;
       const delMenuBtn = document.getElementById('thDelSessionMenu');
       if (delMenuBtn) delMenuBtn.onclick = deleteCurrentSession;
+
+      // 酒馆 .jsonl 记录导入 / 导出
+      const jsonlFileEl = document.getElementById('thJsonlFile');
+      const importJsonlBtn = document.getElementById('thImportJsonl');
+      if (importJsonlBtn && jsonlFileEl) {
+        importJsonlBtn.onclick = () => jsonlFileEl.click();
+        jsonlFileEl.onchange = async () => {
+          const file = (jsonlFileEl.files || [])[0];
+          if (!file) return;
+          try {
+            const text = await file.text();
+            const parser = T.stJsonl;
+            if (!parser || typeof parser.parseSillyTavernJsonl !== 'function') {
+              throw new Error('缺少 .jsonl 解析模块');
+            }
+            const parsed = parser.parseSillyTavernJsonl(text);
+            if (!parsed.messages.length) throw new Error('文件里没有可用消息');
+            const title = `${charName} · 导入 ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
+            const created = await storage().saveSession({
+              card_id: card.id,
+              title,
+              messages: parsed.messages,
+              chat_metadata: parsed.chatMeta || {},
+            });
+            state.sessions = await storage().listSessions(card.id);
+            state.activeSession = created;
+            rememberSession(created.id);
+            paintTheaterStage(card, created);
+            syncStContext(card, created, true);
+            if (statusEl) statusEl.textContent = `已导入 ${parsed.messages.length} 条记录`;
+          } catch (err) {
+            if (statusEl) statusEl.textContent = `导入失败：${err.message || err}`;
+          } finally {
+            jsonlFileEl.value = '';
+          }
+        };
+      }
+
+      const exportJsonlBtn = document.getElementById('thExportJsonl');
+      if (exportJsonlBtn) {
+        exportJsonlBtn.onclick = async () => {
+          try {
+            const builder = T.stJsonl;
+            if (!builder || typeof builder.buildSillyTavernJsonl !== 'function') {
+              throw new Error('缺少 .jsonl 导出模块');
+            }
+            const text = builder.buildSillyTavernJsonl({
+              card,
+              session,
+              config: state.config || {},
+              userName,
+            });
+            const filename = `${String(charName || 'theater').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.jsonl`;
+            const canDownload = typeof document !== 'undefined'
+              && typeof URL !== 'undefined'
+              && typeof URL.createObjectURL === 'function';
+            if (canDownload) {
+              const blob = new Blob([text], { type: 'application/jsonl' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = filename;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
+            } else if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(text);
+            }
+            if (statusEl) statusEl.textContent = `已导出 ${filename}`;
+          } catch (err) {
+            if (statusEl) statusEl.textContent = `导出失败：${err.message || err}`;
+          }
+        };
+      }
 
       const moreBtn = document.getElementById('thMoreToggle');
       const actionsBox = document.getElementById('thTopActions');
@@ -1244,9 +1483,10 @@
               : `<div class="th-card-placeholder">${esc((d.name || '?').slice(0, 1))}</div>`;
             const rawPreview = [
               d.description,
+              d.creator_notes,
               d.scenario,
-              d.personality,
               d.first_mes,
+              d.personality,
               Array.isArray(d.alternate_greetings) ? d.alternate_greetings[0] : '',
             ].map((s) => String(s || '').replace(/<(style|script|ap_status)[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).find(Boolean) || '暂无简介';
             const desc = rawPreview.slice(0, 140);
@@ -1785,9 +2025,15 @@
         if (nextBtn) nextBtn.disabled = page >= pages;
       }
 
+      function bookBudgetLabel(book) {
+        const value = Number(book && book.token_budget);
+        return Number.isFinite(value) && value > 0 ? `预算 ${value}` : '预算 不限制';
+      }
+
       function detailHtml(book) {
         const entries = rawBookEntries(book);
         const cardName = lorebookCardName(book);
+        const budgetValue = Number.isFinite(Number(book.token_budget)) ? Number(book.token_budget) : 2048;
         const scopeTag = book.scope === 'character'
           ? `<span class="th-lb-tag is-bound">绑定角色：${esc(cardName || '未知角色')}</span>`
           : '<span class="th-lb-tag is-global">全局生效</span>';
@@ -1806,7 +2052,7 @@
               `<span class="th-lb-book-name" title="${esc(book.name || '')}">${esc(book.name || '未命名世界书')}</span>` +
               scopeTag +
               `<span class="th-lb-tag">${entries.length} 条词条</span>` +
-              `<span class="th-lb-tag">预算 ${Number(book.token_budget) || 2048}</span>` +
+              `<span class="th-lb-tag">${bookBudgetLabel(book)}</span>` +
             '</div>' +
             '<div class="th-lb-card-row2">' +
               `<button type="button" class="th-btn-sm" data-lb-act="scope">${book.scope === 'character' ? '改为全局' : '仅绑角色'}</button>` +
@@ -1815,7 +2061,8 @@
                 `<input type="number" min="0" max="64" step="1" data-lb-field="scan_depth" value="${Number.isFinite(Number(book.scan_depth)) ? Number(book.scan_depth) : 4}" />` +
               '</label>' +
               '<label class="th-lb-num">Token 预算' +
-                `<input type="number" min="64" max="32768" step="64" data-lb-field="token_budget" value="${Number(book.token_budget) || 2048}" />` +
+                `<input type="number" min="0" max="1000000" step="256" data-lb-field="token_budget" value="${budgetValue}" />` +
+                '<span class="th-lb-num-hint">0 = 不限制</span>' +
               '</label>' +
             '</div>' +
           '</section>' +
@@ -1996,7 +2243,10 @@
             if (key === 'scan_depth') {
               next.scan_depth = Number.isFinite(num) ? Math.max(0, Math.min(64, Math.trunc(num))) : 4;
             } else if (key === 'token_budget') {
-              next.token_budget = Number.isFinite(num) ? Math.max(64, Math.min(32768, Math.trunc(num))) : 2048;
+              // 0 = 不限制，千万别写 `num || 2048`（会把 0 吞掉）
+              next.token_budget = Number.isFinite(num) && num >= 0
+                ? Math.min(1000000, Math.floor(num))
+                : 2048;
             } else {
               return;
             }
@@ -2105,8 +2355,22 @@
           '</label>';
       // 手机端是否能直接装扩展：需要 Capacitor 的 NativeExtInstaller 原生插件
       const directInstaller = offlineMode ? nativeExtInstaller() : null;
+      // Android App 注入的 VeyraAndroidNet：电脑在线时也能一键横跳到本地离线剧场
+      const androidNet = (!offlineMode && typeof window !== 'undefined' && window.VeyraAndroidNet
+        && typeof window.VeyraAndroidNet.openOfflineTheater === 'function')
+        ? window.VeyraAndroidNet
+        : null;
       panelEl.innerHTML =
         '<h2>剧场设置</h2>' +
+        (androidNet
+          ? '<div class="form-card th-device-switch">' +
+              '<h3 class="sub">手机本地剧场</h3>' +
+              '<p class="muted">当前是手机 App 打开的电脑页面；点下面可直接切到手机内置的离线剧场（电脑在线时也能用，随时能切回来）。</p>' +
+              '<div class="form-actions">' +
+                '<button type="button" class="primary" id="thGoOfflineTheater">切换至手机离线剧场</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
         syncCardHtml +
         '<div class="form-card">' +
           `<p class="th-iso-note">${isoNotice}</p>` +
@@ -2150,6 +2414,15 @@
             '<button type="button" class="th-btn-sm" id="thOpenLorebooks">打开世界书库</button>' +
           '</div>' +
           '<p class="muted">角色卡内嵌的 character_book 导入时会自动提取成世界书（来源卡记在 source_card_id 上，不会重复注入）；外部世界书按关键词触发。管理、词条开关与编辑都在「世界书」页面。</p>' +
+        '</div>' +
+        '<div class="form-card">' +
+          '<div class="th-rx-head">' +
+            '<span>玩家马甲（User Persona）</span>' +
+            '<button type="button" class="th-btn-sm" id="thPersonaAdd">新建马甲</button>' +
+          '</div>' +
+          '<p class="muted">取名字与人设的顺序：会话显式选择 → 绑定当前角色卡 → 默认马甲 → 上面的全局昵称。</p>' +
+          '<div class="th-rx-list" id="thPersonaList"></div>' +
+          '<span class="status" id="thPersonaStatus"></span>' +
         '</div>' +
         '<div class="form-card">' +
           '<div class="th-rx-head">' +
@@ -2257,6 +2530,144 @@
       const openLorebooksBtn = document.getElementById('thOpenLorebooks');
       if (openLorebooksBtn) {
         openLorebooksBtn.onclick = () => setPanel('theater-lorebooks');
+      }
+
+      const goOfflineBtn = document.getElementById('thGoOfflineTheater');
+      if (goOfflineBtn && androidNet) {
+        goOfflineBtn.onclick = () => {
+          try {
+            androidNet.openOfflineTheater();
+          } catch (_) { /* 非 Android 环境忽略 */ }
+        };
+      }
+
+      // ── 玩家马甲管理 ────────────────────────────────────────────────────
+      const personaListEl = document.getElementById('thPersonaList');
+      const personaStatusEl = document.getElementById('thPersonaStatus');
+      const personaEngine = T.persona || null;
+
+      function setPersonaStatus(text, isErr) {
+        if (!personaStatusEl) return;
+        personaStatusEl.textContent = text || '';
+        personaStatusEl.className = 'status' + (isErr ? ' err' : ' ok');
+      }
+
+      function currentPersonas() {
+        const cfgPersonas = (state.config && Array.isArray(state.config.personas)) ? state.config.personas : [];
+        return personaEngine ? personaEngine.listPersonas(cfgPersonas) : [];
+      }
+
+      function renderPersonaList() {
+        if (!personaListEl) return;
+        const personas = currentPersonas();
+        const defaultId = String((state.config && state.config.default_persona_id) || '');
+        if (!personas.length) {
+          personaListEl.innerHTML = '<p class="muted">还没有马甲。点「新建马甲」给不同角色卡配不同的玩家身份。</p>';
+          return;
+        }
+        personaListEl.innerHTML = personas.map((persona) => {
+          const bindOptions = (state.cards || []).map((card) => {
+            const cardName = (card.data && card.data.name) || card.id;
+            const sel = persona.bound_card_ids.indexOf(String(card.id)) >= 0 ? ' selected' : '';
+            return `<option value="${esc(card.id)}"${sel}>${esc(cardName)}</option>`;
+          }).join('');
+          return (
+            `<div class="th-persona-item" data-persona-id="${esc(persona.id)}">` +
+              '<div class="th-persona-head">' +
+                `<input type="text" class="th-persona-name" data-persona-field="name" value="${esc(persona.name)}" placeholder="马甲名字" />` +
+                `<label class="check-inline"><input type="radio" name="thPersonaDefault" data-persona-act="default"${persona.id === defaultId ? ' checked' : ''} /> 默认</label>` +
+                '<button type="button" class="th-btn-sm danger" data-persona-act="del">删除</button>' +
+              '</div>' +
+              `<textarea rows="2" data-persona-field="description" placeholder="这个马甲的设定 / 身份（会进 {{persona}} 与预设的玩家人设槽）">${esc(persona.description)}</textarea>` +
+              `<label class="th-persona-bind"><span>绑定角色卡（可多选）</span>` +
+                `<select multiple size="3" data-persona-field="bound_card_ids">${bindOptions}</select>` +
+              '</label>' +
+            '</div>'
+          );
+        }).join('');
+      }
+
+      async function persistPersonas(nextPersonas, nextDefaultId, okText) {
+        try {
+          const saved = await storage().saveConfig({
+            personas: nextPersonas,
+            default_persona_id: nextDefaultId === undefined
+              ? String((state.config && state.config.default_persona_id) || '')
+              : nextDefaultId,
+          });
+          state.config = saved || state.config;
+          renderPersonaList();
+          if (stCompat) stCompat.configureHost({ config: state.config });
+          setPersonaStatus(okText || '马甲已保存', false);
+        } catch (err) {
+          setPersonaStatus(err && err.message ? err.message : String(err), true);
+        }
+      }
+
+      renderPersonaList();
+
+      const personaAddBtn = document.getElementById('thPersonaAdd');
+      if (personaAddBtn) {
+        personaAddBtn.onclick = async () => {
+          const personas = currentPersonas();
+          const next = personas.concat([{
+            id: `persona_${Date.now().toString(36)}`,
+            name: `马甲 ${personas.length + 1}`,
+            description: '',
+            avatar: '',
+            bound_card_ids: [],
+            updated_at: Date.now(),
+            deleted: false,
+          }]);
+          await persistPersonas(next, undefined, '已新建马甲');
+        };
+      }
+
+      if (personaListEl) {
+        personaListEl.addEventListener('change', async (ev) => {
+          const item = ev.target.closest('.th-persona-item');
+          if (!item) return;
+          const personaId = item.dataset.personaId;
+          const personas = currentPersonas();
+          const target = personas.find((p) => p.id === personaId);
+          if (!target) return;
+
+          const act = ev.target.closest('input[data-persona-act="default"]');
+          if (act) {
+            await persistPersonas(personas, personaId, '已设为默认马甲');
+            return;
+          }
+
+          const field = ev.target.closest('[data-persona-field]');
+          if (!field) return;
+          const key = field.dataset.personaField;
+          if (key === 'bound_card_ids') {
+            const selected = Array.from(field.selectedOptions || []).map((opt) => String(opt.value));
+            target.bound_card_ids = selected;
+          } else if (key === 'name') {
+            target.name = String(field.value || '').trim();
+          } else if (key === 'description') {
+            target.description = String(field.value || '');
+          } else {
+            return;
+          }
+          target.updated_at = Date.now();
+          await persistPersonas(personas, undefined, '马甲已保存');
+        });
+
+        personaListEl.addEventListener('click', async (ev) => {
+          const btn = ev.target.closest('button[data-persona-act="del"]');
+          if (!btn) return;
+          const item = btn.closest('.th-persona-item');
+          const personaId = item ? item.dataset.personaId : '';
+          const personas = currentPersonas();
+          const target = personas.find((p) => p.id === personaId);
+          if (!target) return;
+          if (!(await confirmDialog(`删除马甲「${target.name || '未命名'}」？`))) return;
+          const next = personas.filter((p) => p.id !== personaId);
+          const defaultId = String((state.config && state.config.default_persona_id) || '');
+          await persistPersonas(next, defaultId === personaId ? '' : defaultId, '马甲已删除');
+        });
       }
 
       // ── 酒馆预设管理 ────────────────────────────────────────────────────

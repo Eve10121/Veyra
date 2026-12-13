@@ -146,6 +146,36 @@ def test_session_swipes_and_config_secret_isolation():
         assert fetched["messages"][0]["content"] == "版2"
         assert fetched["messages"][0]["swipe_id"] == 1
 
+        # 会话显式选择的玩家马甲要能落盘（空值表示自动匹配）
+        with_persona = theater.save_session({"id": sess["id"], "persona_id": "persona_abc"})
+        assert with_persona["persona_id"] == "persona_abc"
+        assert theater.get_session(sess["id"])["persona_id"] == "persona_abc"
+
+        # 多玩家马甲 + 默认马甲：保存后读回、脏数据被过滤
+        personas_cfg = theater.save_config({
+            "personas": [
+                {"id": "persona_abc", "name": "风早神人", "description": "高三学生", "bound_card_ids": [card["id"]]},
+                {"id": "persona_blank", "name": "  ", "description": "没有名字的会被丢掉"},
+                {"id": "persona_del", "name": "删掉的", "deleted": True},
+            ],
+            "default_persona_id": "persona_abc",
+        })
+        assert len(personas_cfg["personas"]) == 2
+        assert personas_cfg["personas"][0]["name"] == "风早神人"
+        assert personas_cfg["personas"][0]["bound_card_ids"] == [card["id"]]
+        assert personas_cfg["default_persona_id"] == "persona_abc"
+        assert theater.get_config()["personas"][0]["description"] == "高三学生"
+
+        # assistant 正文里的 <think> 只从"发给模型的历史"里剥离，落盘原文保留
+        assert theater.strip_think_blocks("前<think>想</think>后") == "前后"
+        assert theater.strip_think_blocks("只有<thinking>没闭合") == "只有"
+        sanitized = theater._sanitize_messages_for_llm([
+            {"role": "assistant", "content": "<think>内心</think>你好"},
+            {"role": "user", "content": "<think>用户自己写的不动</think>"},
+        ])
+        assert sanitized[0]["content"] == "你好"
+        assert sanitized[1]["content"] == "<think>用户自己写的不动</think>"
+
         cfg = theater.save_config({
             "use_companion_api": False,
             "base_url": "https://example.com/v1",
@@ -596,6 +626,19 @@ def test_lorebook_crud_soft_delete_and_character_scope():
         assert updated["source_card_id"] == "card_abc", "没传时保留原来源卡"
         # 没传 entries 时保留原词条
         assert len(updated["entries"]) == 1
+
+        # token_budget：0 = 不限制（不能被 `or 2048` 吞成 2048），上限放到 100 万
+        zero_budget = theater_lorebooks.save_lorebook({"id": book["id"], "token_budget": 0})
+        assert zero_budget["token_budget"] == 0, "0 必须是 0，不能变回 2048"
+        assert theater_lorebooks.get_lorebook(book["id"])["token_budget"] == 0
+        big_budget = theater_lorebooks.save_lorebook({"id": book["id"], "token_budget": 131072})
+        assert big_budget["token_budget"] == 131072, "131072 不该再被截断成 32768"
+        assert theater_lorebooks.apply_sync_record({
+            "id": book["id"],
+            "token_budget": 0,
+            "updated_at": int(big_budget["updated_at"]) + 5,
+        }) is True
+        assert theater_lorebooks.get_lorebook(book["id"])["token_budget"] == 0
 
         assert theater_lorebooks.delete_lorebook(book["id"]) is True
         assert [b["id"] for b in theater_lorebooks.list_lorebooks()] == []
@@ -1089,8 +1132,23 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     index = (mobile_www / "index.html").read_text(encoding="utf-8")
     assert './jquery-loader.js' in index
     assert index.index("jquery-loader.js") < index.index("regex-renderer.js")
+    # 离线页 <body> 必须带 mode-theater：否则 theater.css 的 body:not(.mode-theater)
+    # 规则会把 ST 扩展挂点（#top-settings-holder / #extensionsMenu）整块 display:none
+    assert '<body class="mode-theater">' in index
     assert (mobile_www / "jquery-loader.js").is_file()
     assert (mobile_www / "vendor" / "jquery-3.7.1.min.js").is_file()
+
+    # 680px 手机端：扩展入口在「更多」下拉里占满整行、与其它按钮同高
+    css = (root / "app" / "web" / "static" / "theater" / "theater.css").read_text(encoding="utf-8")
+    mobile_start = css.index("@media (max-width: 680px)")
+    mobile_block = css[mobile_start:css.index("@media (max-width: 640px)")]
+    assert ".th-topbar-actions .th-st-anchors" in mobile_block
+    assert ".th-topbar-actions .th-st-ext-menu" in mobile_block
+    assert "height: 34px" in mobile_block
+    # 保险：离线存储模块里也有补 class 的兜底函数
+    offline_js = (root / "app" / "web" / "static" / "theater" / "theater-offline.js").read_text(encoding="utf-8")
+    assert "ensureTheaterModeClass" in offline_js
+    assert "classList.add('mode-theater')" in offline_js
 
     # 共享目录才是源：mobile/www/theater 由 build-apk.ps1 整目录覆盖同步
     build = (root / "mobile" / "build-apk.ps1").read_text(encoding="utf-8-sig")

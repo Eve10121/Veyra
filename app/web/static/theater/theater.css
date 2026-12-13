@@ -404,6 +404,51 @@ body.mode-theater .bond-detail {
   margin: 0 0 8px;
 }
 
+/* 思维链折叠（<think> 与 reasoning_content）：默认收起，点开看过程 */
+.theater-think-block {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-strong);
+  background: color-mix(in srgb, var(--panel-2) 72%, transparent);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.theater-think-block > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-soft);
+  list-style: none;
+  user-select: none;
+}
+
+.theater-think-block > summary::-webkit-details-marker {
+  display: none;
+}
+
+.theater-think-block > summary::before {
+  content: '▸';
+  display: inline-block;
+  width: 14px;
+  transition: transform 0.15s ease;
+}
+
+.theater-think-block[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.theater-think-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-subtle);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
 .th-bubble-body p:last-child {
   margin-bottom: 0;
 }
@@ -1080,6 +1125,12 @@ body.mode-theater .bond-detail {
   font-family: var(--font-mono);
 }
 
+.th-lb-num-hint {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 /* 词条工具栏（固定在滚动区上方，不随词条滚动） */
 .th-lb-entries-toolbar {
   display: flex;
@@ -1295,6 +1346,65 @@ body.mode-theater .bond-detail {
 .th-lb-entry-body textarea {
   resize: vertical;
   min-height: 64px;
+}
+
+/* 玩家马甲管理 */
+.th-persona-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+}
+
+.th-persona-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.th-persona-name {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.th-persona-item textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.th-persona-bind {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.th-persona-bind select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 12px;
 }
 
 /* 酒馆预设：提示词块列表 */
@@ -1524,6 +1634,55 @@ body:not(.mode-theater) #extensionsMenu {
     width: 100%;
     height: 34px;
     text-align: left;
+  }
+
+  /* ST 扩展入口（#extensionsMenu / #top-settings-holder）在手机下拉里占满整行、与其它按钮同高，
+     不再因为 inline-flex 只挤在角落或被裁掉 */
+  .th-topbar-actions .th-st-anchors,
+  .th-topbar-actions .th-st-ext-menu {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .th-topbar-actions .th-st-anchors:empty,
+  .th-topbar-actions .th-st-ext-menu:empty {
+    display: none;
+  }
+
+  .th-topbar-actions .th-st-anchors > *,
+  .th-topbar-actions .th-st-ext-menu > * {
+    width: 100%;
+    height: 34px;
+    min-height: 34px;
+    margin: 0;
+    padding: 0 10px;
+    justify-content: flex-start;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 酒馆扩展自己的图标/图片尺寸不一，统一约束，避免把行撑高或撑出容器 */
+  .th-topbar-actions .th-st-anchors > * > i,
+  .th-topbar-actions .th-st-ext-menu > * > i,
+  .th-topbar-actions .th-st-anchors > * > svg,
+  .th-topbar-actions .th-st-ext-menu > * > svg,
+  .th-topbar-actions .th-st-anchors > * > img,
+  .th-topbar-actions .th-st-ext-menu > * > img {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+  }
+
+  /* 扩展多的时候下拉可以滚，不会被视口底部裁掉 */
+  .th-topbar-actions {
+    max-height: calc(100vh - 120px);
+    overflow-y: auto;
   }
 
   .th-more-del {

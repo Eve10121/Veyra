@@ -21,11 +21,21 @@
     if (!raw) return '';
     const charName = String((vars && vars.charName) || '角色');
     const userName = String((vars && vars.userName) || '你');
+    const personaText = String((vars && vars.personaDescription) || '');
     return raw
       .replace(/\{\{\s*char\s*\}\}/gi, charName)
       .replace(/\{\{\s*user\s*\}\}/gi, userName)
+      .replace(/\{\{\s*persona\s*\}\}/gi, personaText)
       .replace(/<BOT>/g, charName)
       .replace(/<USER>/g, userName);
+  }
+
+  /** 剥掉 assistant 正文里的 <think> 思考块（落盘保留，发给模型的不带，省 token 防污染）。 */
+  function stripThinkBlocks(text) {
+    return String(text || '')
+      .replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+      .replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*$/i, '')
+      .trim();
   }
 
   function activeMessageContent(msg) {
@@ -56,7 +66,8 @@
       (opts.userPersona && opts.userPersona.description) || settings.user_persona || ''
     ).trim();
 
-    const vars = { charName, userName };
+    const vars = { charName, userName, personaDescription: userBio };
+
     const macro = (s) => replaceMacros(s, vars).trim();
 
     // ── 世界书（Lorebook / World Info）──────────────────────────────────────
@@ -72,13 +83,23 @@
         : (engine && typeof engine.evaluateLorebooks === 'function' ? engine.evaluateLorebooks : null);
       if (typeof evaluate === 'function') {
         const depths = books.map((b) => Number(b && b.scan_depth) || 0);
-        const budgets = books.map((b) => Number(b && b.token_budget) || 0);
+        // token_budget 0 = 不限制（酒馆约定）；null/缺省按没配处理，不能被 `|| 2048` 或 Number(null)=0 带偏
+        const budgetValues = books
+          .map((b) => {
+            const raw = b ? b.token_budget : undefined;
+            if (raw === undefined || raw === null || raw === '') return NaN;
+            return Number(raw);
+          })
+          .filter((num) => Number.isFinite(num) && num >= 0);
+        const tokenBudget = budgetValues.indexOf(0) >= 0
+          ? 0
+          : Math.max(512, ...(budgetValues.length ? budgetValues : [2048]));
         lore = evaluate({
           books,
           card,
           messages: Array.isArray(session.messages) ? session.messages : [],
           scanDepth: Math.max(4, ...depths),
-          tokenBudget: Math.max(512, ...budgets),
+          tokenBudget,
           recursiveScanning: books.some((b) => !b || b.recursive_scanning !== false),
           substituteParams: macro,
         });
@@ -102,7 +123,8 @@
           if (!msg || typeof msg !== 'object') continue;
           const role = msg.role === 'user' || msg.role === 'assistant' ? msg.role : '';
           if (!role) continue;
-          const content = macro(activeMessageContent(msg));
+          let content = macro(activeMessageContent(msg));
+          if (role === 'assistant') content = stripThinkBlocks(content);
           if (!content) continue;
           historyMessages.push({ role, content });
         }
@@ -199,7 +221,8 @@
       if (!msg || typeof msg !== 'object') continue;
       const role = msg.role === 'user' || msg.role === 'assistant' ? msg.role : '';
       if (!role) continue;
-      const content = macro(activeMessageContent(msg));
+      let content = macro(activeMessageContent(msg));
+      if (role === 'assistant') content = stripThinkBlocks(content);
       if (!content) continue;
       historyMsgs.push({ role, content });
     }
@@ -262,6 +285,7 @@
   return {
     DEFAULT_SYSTEM_HEADER,
     replaceMacros,
+    stripThinkBlocks,
     activeMessageContent,
     buildTheaterRequest,
   };

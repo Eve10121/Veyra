@@ -542,6 +542,94 @@
     };
   }
 
+  /**
+   * 汇总多本世界书的 token 预算：0 表示「不限制」（酒馆约定），优先于其它值。
+   * 注意不能用 `budget || 2048`：那会把 0 吞成 2048。
+   */
+  function resolveTokenBudget(books, fallback, minimum) {
+    const list = Array.isArray(books) ? books : [];
+    const floor = Number.isFinite(Number(minimum)) ? Number(minimum) : 512;
+    const values = list
+      .map((book) => {
+        const raw = book ? book.token_budget : undefined;
+        // null / undefined / 空串表示「没配」，按缺省处理；只有数字 0 才是「不限制」
+        if (raw === undefined || raw === null || raw === '') return NaN;
+        return Number(raw);
+      })
+      .filter((num) => Number.isFinite(num) && num >= 0);
+    if (!values.length) {
+      const fb = Number(fallback);
+      return Number.isFinite(fb) && fb >= 0 ? fb : 2048;
+    }
+    if (values.indexOf(0) >= 0) return 0;
+    return Math.max(floor, ...values);
+  }
+
+  // ── MVU 的 [InitVar] 初始变量词条 ────────────────────────────────────────
+  const INIT_VAR_MARK = /\[\s*init\s*var\s*\]/i;
+
+  /** 解析 [InitVar] 正文：支持裸 JSON 与 ```json 代码块围栏。 */
+  function parseInitVarJson(raw) {
+    let text = String(raw || '').trim();
+    if (!text) return null;
+    const fenced = /^```[^\n]*\n([\s\S]*?)\n?```$/.exec(text);
+    if (fenced) text = fenced[1].trim();
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (_) {
+      // 不是合法 JSON 就当没有初始变量
+    }
+    return null;
+  }
+
+  /**
+   * 从角色卡绑定的世界书里找 comment/name 含 [InitVar] 的词条（含停用词条），
+   * 解析成初始变量对象；找不到或正文不是 JSON 对象时返回 null。
+   */
+  function extractInitVarFromWorldbooks(books, card) {
+    const list = Array.isArray(books) ? books : [];
+    let snapshot = null;
+    try {
+      snapshot = buildWorldbookSnapshot(list, card);
+    } catch (_) {
+      snapshot = null;
+    }
+
+    const seen = new Set();
+    const ordered = [];
+    const push = (book) => {
+      if (!book || !book.name || seen.has(book.name)) return;
+      seen.add(book.name);
+      ordered.push(book);
+    };
+
+    // 先卡绑定的书（主书 + 附加书），再兜底全库：MVU 的 [InitVar] 词条辨识度足够高
+    const boundNames = [];
+    if (snapshot) {
+      if (snapshot.primaryName) boundNames.push(snapshot.primaryName);
+      (snapshot.additionalNames || []).forEach((name) => boundNames.push(name));
+    }
+    boundNames.forEach((name) => push({ name, entries: (snapshot && snapshot.booksByName[name]) || [] }));
+    list.filter((b) => b && b.deleted !== true).forEach((book) => {
+      const entries = Array.isArray(book.entries)
+        ? book.entries
+        : (book.entries && typeof book.entries === 'object' ? Object.values(book.entries) : []);
+      push({ name: String(book.name || '').trim(), entries });
+    });
+
+    for (const book of ordered) {
+      for (const entry of book.entries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const label = `${entry.comment || ''} ${entry.name || ''}`;
+        if (!INIT_VAR_MARK.test(label)) continue;
+        const parsed = parseInitVarJson(entry.content);
+        if (parsed) return parsed;
+      }
+    }
+    return null;
+  }
+
   return {
     TOKEN_CHARS,
     POSITION_LABELS,
@@ -555,6 +643,9 @@
     findCardsNeedingExtraction,
     buildWorldbookSnapshot,
     worldbookEntryForSnapshot,
+    resolveTokenBudget,
+    parseInitVarJson,
+    extractInitVarFromWorldbooks,
     evaluateLorebooks,
     coerceImportedBook,
   };

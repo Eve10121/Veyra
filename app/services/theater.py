@@ -55,6 +55,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "proxy_url": "",
     "regex_scripts": [],
     "active_preset_id": "",
+    "personas": [],
+    "default_persona_id": "",
 }
 
 _ACTIVE_LOCK = threading.Lock()
@@ -305,6 +307,9 @@ def _clean_messages(raw: Any) -> list[dict[str, Any]]:
             msg["send_date"] = str(item["send_date"])[:80]
         if item.get("name"):
             msg["name"] = str(item["name"])[:120]
+        # 思考模型的思考过程（reasoning_content）单独存，展示层折叠用
+        if item.get("reasoning"):
+            msg["reasoning"] = str(item["reasoning"])[:200000]
         cleaned.append(msg)
     return cleaned
 
@@ -343,6 +348,12 @@ def save_session(payload: dict[str, Any]) -> dict[str, Any]:
         "messages": messages,
         "bg_data_url": bg_url,
         "chat_metadata": chat_meta,
+        # 当前会话显式选择的玩家马甲（空 = 按绑定/默认规则自动挑）
+        "persona_id": str(
+            payload.get("persona_id")
+            if "persona_id" in payload
+            else (existing.get("persona_id") or "")
+        ).strip()[:80],
         "created_at": int(existing.get("created_at") or payload.get("created_at") or now),
         "updated_at": now,
         "deleted": False,
@@ -438,6 +449,32 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
     if "active_preset_id" in payload:
         # 空字符串表示「默认无预设」
         cfg["active_preset_id"] = str(payload.get("active_preset_id") or "").strip()[:80]
+    if "personas" in payload:
+        raw_list = payload.get("personas")
+        if not isinstance(raw_list, list):
+            raise ValueError("personas 必须是数组")
+        personas: list[dict[str, Any]] = []
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()[:60]
+            if not name:
+                continue
+            bound = item.get("bound_card_ids")
+            personas.append({
+                "id": str(item.get("id") or f"persona_{uuid.uuid4().hex[:10]}").strip()[:80],
+                "name": name,
+                "description": str(item.get("description") or "")[:4000],
+                "avatar": str(item.get("avatar") or "")[:200000],
+                "bound_card_ids": [str(x)[:80] for x in bound][:200] if isinstance(bound, list) else [],
+                "updated_at": int(item.get("updated_at") or _now_ms()),
+                "deleted": bool(item.get("deleted")),
+            })
+            if len(personas) >= 100:
+                break
+        cfg["personas"] = personas
+    if "default_persona_id" in payload:
+        cfg["default_persona_id"] = str(payload.get("default_persona_id") or "").strip()[:80]
 
     _atomic_write_json(_config_file(), cfg)
 
@@ -507,6 +544,27 @@ def abort_request(request_id: str) -> bool:
     return True
 
 
+_THINK_BLOCK_RE = re.compile(
+    r"<(think|thinking|reasoning)\b[^>]*>[\s\S]*?</\1\s*>",
+    re.IGNORECASE,
+)
+_THINK_OPEN_TAIL_RE = re.compile(
+    r"<(think|thinking|reasoning)\b[^>]*>[\s\S]*$",
+    re.IGNORECASE,
+)
+
+
+def strip_think_blocks(text: Any) -> str:
+    """剥掉模型写在正文里的思考块（发给下一轮 LLM 用，落盘/展示保原文）。"""
+    value = str(text or "")
+    if not value:
+        return ""
+    cleaned = _THINK_BLOCK_RE.sub("", value)
+    # 未闭合的思考块（断流/截断）整段去掉
+    cleaned = _THINK_OPEN_TAIL_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _sanitize_messages_for_llm(raw_messages: Any) -> list[dict[str, str]]:
     if not isinstance(raw_messages, list):
         raise ValueError("messages 必须是数组")
@@ -518,6 +576,9 @@ def _sanitize_messages_for_llm(raw_messages: Any) -> list[dict[str, str]]:
         if role not in {"system", "user", "assistant"}:
             continue
         content = str(item.get("content") or "")
+        # 只给 assistant 剥思考块：system/user 里的 <think> 可能是角色设定本身
+        if role == "assistant":
+            content = strip_think_blocks(content)
         if not content and role == "system":
             continue
         out.append({"role": role, "content": content})
@@ -585,6 +646,7 @@ def stream_completion(
         _ACTIVE_ABORTS[rid] = abort_event
 
     full_parts: list[str] = []
+    reasoning_parts: list[str] = []
     aborted = False
     try:
         proxy_kw = net_proxy.httpx_kwargs(
@@ -630,12 +692,27 @@ def stream_completion(
                     delta = choices[0].get("delta")
                     if not isinstance(delta, dict):
                         continue
+                    # 思考模型（DeepSeek R1 / Claude / Gemini）把思考放在 reasoning_content
+                    reasoning = delta.get("reasoning_content")
+                    if not isinstance(reasoning, str) or not reasoning:
+                        reasoning = delta.get("reasoning")
+                    if isinstance(reasoning, str) and reasoning:
+                        reasoning_parts.append(reasoning)
+                        yield ("reasoning", {"text": reasoning})
                     piece = delta.get("content")
                     if isinstance(piece, str) and piece:
                         full_parts.append(piece)
                         yield ("delta", {"text": piece})
 
-        yield ("done", {"text": "".join(full_parts), "aborted": aborted, "request_id": rid})
+        yield (
+            "done",
+            {
+                "text": "".join(full_parts),
+                "reasoning": "".join(reasoning_parts),
+                "aborted": aborted,
+                "request_id": rid,
+            },
+        )
     except httpx.HTTPError as exc:
         logger.warning("剧场流式请求网络异常：%s", exc)
         yield ("error", {"error": f"网络请求失败：{exc}"})
