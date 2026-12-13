@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Veyra 宣传片动效工坊 · 1080p 导出模板</title>
+  <link rel="stylesheet" href="./studio.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-icon" src="../assets/icon-source.png" alt="Veyra" />
+        <div>
+          <h1>Veyra 宣传片动效工坊</h1>
+          <p>1920×1080 · 60fps · B站横屏可导出模板</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="toggle-chip" title="显示 B 站播放器标题与底部进度条安全区">
+          <input type="checkbox" id="toggleSafeZone" />
+          <span>安全区参考线</span>
+        </label>
+        <button id="btnSnapshot" class="btn btn-secondary" title="导出当前画面作为 B 站封面 PNG">
+          导出当前封面 PNG
+        </button>
+        <button id="btnExport" class="btn btn-primary">
+          导出 1080p 视频
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="sidebar-left">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>分镜时间线</h2>
+            <span id="totalDurationBadge" class="badge">60.0s</span>
+          </div>
+          <div class="duration-bar">
+            <div class="preset-row">
+              <button type="button" class="btn btn-ghost btn-xs duration-preset" data-total="60">60s</button>
+              <button type="button" class="btn btn-ghost btn-xs duration-preset" data-total="90">90s</button>
+              <button type="button" class="btn btn-ghost btn-xs duration-preset" data-total="120">120s</button>
+              <button type="button" class="btn btn-ghost btn-xs duration-preset" data-total="180">180s</button>
+            </div>
+            <div class="custom-total-row">
+              <input id="inputTotalDuration" type="number" min="20" max="600" step="1" value="60" title="输入目标总时长（秒）" />
+              <button id="btnApplyTotalDuration" type="button" class="btn btn-secondary btn-xs">按比例调整总时长</button>
+            </div>
+          </div>
+          <div id="sceneList" class="scene-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>背景音乐 / 配音</h2>
+            <span id="audioStatus" class="muted-small">未加载</span>
+          </div>
+          <div class="audio-box">
+            <label class="file-drop" for="audioFileInput">
+              <span id="audioFileLabel">点击或拖入 BGM / 旁白音频（MP3 / WAV）</span>
+              <input id="audioFileInput" type="file" accept="audio/*" hidden />
+            </label>
+            <div class="audio-controls">
+              <label>
+                <span>音量</span>
+                <input id="audioVolume" type="range" min="0" max="1" step="0.05" value="0.85" />
+              </label>
+              <button id="btnClearAudio" class="btn btn-ghost btn-xs">移除</button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="stage-column">
+        <div class="canvas-stage">
+          <canvas id="promoCanvas" width="1920" height="1080"></canvas>
+          <div id="exportOverlay" class="export-overlay hidden">
+            <div class="export-card">
+              <div class="spinner"></div>
+              <h3 id="exportTitle">正在渲染 1080p 视频…</h3>
+              <p id="exportDetail">请保持当前标签页在前台，渲染完成后自动下载</p>
+              <div class="progress-track">
+                <div id="exportProgressBar" class="progress-bar"></div>
+              </div>
+              <button id="btnCancelExport" class="btn btn-ghost btn-xs">取消导出</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="transport-bar">
+          <div class="transport-left">
+            <button id="btnPlayPause" class="btn btn-primary btn-sm">播放</button>
+            <button id="btnRestart" class="btn btn-secondary btn-sm">重头开始</button>
+            <span id="timeReadout" class="time-readout">00:00.0 / 01:00.0</span>
+          </div>
+          <div class="scrubber-wrap">
+            <input id="timelineScrubber" type="range" min="0" max="60" step="0.02" value="0" />
+            <div id="timelineTicks" class="timeline-ticks"></div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="sidebar-right">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>当前分镜编辑</h2>
+            <span id="activeSceneTag" class="badge">镜头 1</span>
+          </div>
+
+          <div class="form-stack">
+            <label class="field">
+              <span>小标签</span>
+              <input id="inputBadge" type="text" />
+            </label>
+            <label class="field">
+              <span>主标题</span>
+              <input id="inputTitle" type="text" />
+            </label>
+            <label class="field">
+              <span>副标题</span>
+              <textarea id="inputSubtitle" rows="2"></textarea>
+            </label>
+            <label class="field">
+              <span>分镜时长（秒）</span>
+              <input id="inputDuration" type="number" min="3" max="180" step="0.5" />
+            </label>
+          </div>
+        </section>
+
+        <section class="panel" id="mediaSlotPanel">
+          <div class="panel-head">
+            <h2>录屏 / 截图素材槽</h2>
+            <span id="slotNameBadge" class="muted-small">默认截图</span>
+          </div>
+
+          <p id="slotHint" class="slot-hint"></p>
+
+          <label class="file-drop" id="mediaDropZone" for="mediaFileInput">
+            <span id="mediaDropLabel">点击或拖入 MP4 / WebM 录屏，或 PNG 截图</span>
+            <input id="mediaFileInput" type="file" accept="video/*,image/*" hidden />
+          </label>
+
+          <div class="slot-actions">
+            <button id="btnMatchVideoDur" class="btn btn-secondary btn-xs" disabled>按视频时长对齐</button>
+            <button id="btnResetSlot" class="btn btn-ghost btn-xs">恢复默认素材</button>
+          </div>
+          <div class="slot-status-line">
+            <span id="slotStatus" class="muted-small">使用内置演示图</span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>脚本与配置</h2>
+          </div>
+          <div class="config-actions">
+            <button id="btnExportConfig" class="btn btn-secondary btn-xs">导出文案 JSON</button>
+            <label class="btn btn-secondary btn-xs" for="configImportInput">
+              导入文案 JSON
+              <input id="configImportInput" type="file" accept="application/json" hidden />
+            </label>
+            <button id="btnResetAll" class="btn btn-ghost btn-xs">恢复默认文案</button>
+          </div>
+          <p class="tip-text">
+            提示：导出格式优先选择浏览器原生 MP4 或高码率 WebM，可直接拖入剪映、PR 或 B 站网页端投稿。
+          </p>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="./scenes.js"></script>
+  <script src="./studio.js"></script>
+</body>
+</html>
