@@ -1,0 +1,1043 @@
+// 轻量 SillyTavern 扩展兼容壳（仅作用于剧场模式，零外部依赖，PC 与 Node 测试共用）
+// 对齐社区 Shadow DOM 插件（如柏宝书 ST-BaiBai-Book）所需的 window.SillyTavern.getContext() 契约。
+(function (root, factory) {
+  const api = factory(root);
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.VeyraTheater = root.VeyraTheater || {};
+    root.VeyraTheater.stCompat = api;
+    // 在任何已启用扩展加载前暴露 SillyTavern 全局入口
+    root.SillyTavern = {
+      getContext: () => api.getContext(),
+    };
+    if (typeof root.toastr === 'undefined') {
+      root.toastr = {
+        info: (m) => console.info('[TheaterExt]', m),
+        success: (m) => console.info('[TheaterExt]', m),
+        warning: (m) => console.warn('[TheaterExt]', m),
+        error: (m) => console.error('[TheaterExt]', m),
+      };
+    }
+    // 轻量零依赖 jQuery($) 垫片：供柏宝书等 Shadow DOM 扩展使用 $(fn) / $(sel).append/on/hide
+    if (typeof root.$ === 'undefined' && typeof document !== 'undefined') {
+      const wrapElements = (list) => {
+        const els = Array.from(list || []).filter(Boolean);
+        const obj = {
+          length: els.length,
+          each(fn) { els.forEach((el, i) => fn.call(el, i, el)); return obj; },
+          get(i) { return i === undefined ? els.slice() : els[i]; },
+          first() { return wrapElements(els.slice(0, 1)); },
+          find(sel) {
+            const out = [];
+            els.forEach((el) => { if (el.querySelectorAll) out.push(...el.querySelectorAll(sel)); });
+            return wrapElements(out);
+          },
+          on(events, handler) {
+            String(events || '').split(/\s+/).filter(Boolean).forEach((ev) => {
+              const name = ev.split('.')[0];
+              els.forEach((el) => el.addEventListener && el.addEventListener(name, handler));
+            });
+            return obj;
+          },
+          off(events, handler) {
+            String(events || '').split(/\s+/).filter(Boolean).forEach((ev) => {
+              const name = ev.split('.')[0];
+              els.forEach((el) => el.removeEventListener && el.removeEventListener(name, handler));
+            });
+            return obj;
+          },
+          trigger(evName) {
+            els.forEach((el) => el.dispatchEvent && el.dispatchEvent(new Event(evName, { bubbles: true })));
+            return obj;
+          },
+          append(child) {
+            els.forEach((el) => {
+              if (!el.append) return;
+              if (typeof child === 'string') el.insertAdjacentHTML('beforeend', child);
+              else if (child && child.length !== undefined && !child.nodeType) {
+                for (let i = 0; i < child.length; i++) if (child[i]) el.append(child[i]);
+              } else if (child) el.append(child);
+            });
+            return obj;
+          },
+          prepend(child) {
+            els.forEach((el) => {
+              if (!el.prepend) return;
+              if (typeof child === 'string') el.insertAdjacentHTML('afterbegin', child);
+              else if (child && child.length !== undefined && !child.nodeType) {
+                for (let i = child.length - 1; i >= 0; i--) if (child[i]) el.prepend(child[i]);
+              } else if (child) el.prepend(child);
+            });
+            return obj;
+          },
+          remove() { els.forEach((el) => el.remove && el.remove()); return obj; },
+          empty() { els.forEach((el) => { if ('innerHTML' in el) el.innerHTML = ''; }); return obj; },
+          hide() {
+            els.forEach((el) => {
+              // Veyra 顶栏的 #extensionsMenu 为常驻内联槽位，忽略插件用于关闭酒馆弹窗菜单的 hide() 调用
+              if (el && el.id === 'extensionsMenu') return;
+              if (el.style) el.style.display = 'none';
+            });
+            return obj;
+          },
+          show() { els.forEach((el) => { if (el.style) el.style.display = ''; }); return obj; },
+          addClass(c) { els.forEach((el) => el.classList && String(c).split(/\s+/).filter(Boolean).forEach((k) => el.classList.add(k))); return obj; },
+          removeClass(c) { els.forEach((el) => el.classList && String(c).split(/\s+/).filter(Boolean).forEach((k) => el.classList.remove(k))); return obj; },
+          toggleClass(c, f) { els.forEach((el) => el.classList && el.classList.toggle(c, f)); return obj; },
+          attr(k, v) {
+            if (v === undefined) return els[0] && els[0].getAttribute ? els[0].getAttribute(k) : undefined;
+            els.forEach((el) => el.setAttribute && el.setAttribute(k, String(v)));
+            return obj;
+          },
+          css(k, v) {
+            if (typeof k === 'object' && k) {
+              els.forEach((el) => { if (el.style) Object.assign(el.style, k); });
+            } else if (v !== undefined) {
+              els.forEach((el) => { if (el.style) el.style[k] = v; });
+            }
+            return obj;
+          },
+          text(v) {
+            if (v === undefined) return els[0] ? els[0].textContent : '';
+            els.forEach((el) => { el.textContent = String(v); });
+            return obj;
+          },
+          html(v) {
+            if (v === undefined) return els[0] ? els[0].innerHTML : '';
+            els.forEach((el) => { el.innerHTML = String(v); });
+            return obj;
+          },
+          val(v) {
+            if (v === undefined) return els[0] ? els[0].value : undefined;
+            els.forEach((el) => { if ('value' in el) el.value = String(v); });
+            return obj;
+          },
+        };
+        els.forEach((el, i) => { obj[i] = el; });
+        return obj;
+      };
+
+      const miniJq = function (sel) {
+        if (typeof sel === 'function') {
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sel, { once: true });
+          else Promise.resolve().then(sel);
+          return wrapElements([document]);
+        }
+        if (!sel) return wrapElements([]);
+        if (typeof sel === 'string') {
+          const trimmed = sel.trim();
+          if (trimmed.startsWith('<')) {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = trimmed;
+            return wrapElements(tpl.content.children);
+          }
+          try {
+            return wrapElements(document.querySelectorAll(trimmed));
+          } catch (_) {
+            return wrapElements([]);
+          }
+        }
+        if (sel === window || sel === document || sel.nodeType) return wrapElements([sel]);
+        if (typeof sel.length === 'number') return wrapElements(sel);
+        return wrapElements([]);
+      };
+      root.$ = miniJq;
+      if (typeof root.jQuery === 'undefined') root.jQuery = miniJq;
+    }
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
+  'use strict';
+
+  const EVENT_TYPES = Object.freeze({
+    APP_READY: 'app_ready',
+    CHAT_CHANGED: 'chat_id_changed',
+    USER_MESSAGE_RENDERED: 'user_message_rendered',
+    CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+    MESSAGE_SENT: 'message_sent',
+    GENERATION_STARTED: 'generation_started',
+    GENERATION_ENDED: 'generation_ended',
+    MESSAGE_SWIPED: 'message_swiped',
+    MESSAGE_EDITED: 'message_edited',
+    MESSAGE_DELETED: 'message_deleted',
+  });
+
+  // ── 轻量 MVU 变量工具与 <UpdateVariable> 解析器（PC / 离线手机 / Node 共用）──
+  function cloneDeep(val) {
+    if (val === null || typeof val !== 'object') return val;
+    if (Array.isArray(val)) return val.map(cloneDeep);
+    const out = {};
+    for (const k of Object.keys(val)) out[k] = cloneDeep(val[k]);
+    return out;
+  }
+
+  function isPlainObject(v) {
+    return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  }
+
+  function splitPath(path) {
+    if (Array.isArray(path)) return path.map(String);
+    const raw = String(path || '').trim();
+    if (!raw) return [];
+    const tokens = [];
+    const re = /[^.[\]]+|\[(?:'([^']*)'|"([^"]*)"|([^\]]+))\]/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      tokens.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : m[0])));
+    }
+    return tokens;
+  }
+
+  function getPath(obj, path, defVal) {
+    const keys = splitPath(path);
+    let cur = obj;
+    for (const k of keys) {
+      if (cur === null || cur === undefined || typeof cur !== 'object' || !(k in cur)) return defVal;
+      cur = cur[k];
+    }
+    return cur === undefined ? defVal : cur;
+  }
+
+  function setPath(obj, path, val) {
+    if (!obj || typeof obj !== 'object') return obj;
+    const keys = splitPath(path);
+    if (!keys.length) return obj;
+    let cur = obj;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const k = keys[i];
+      const nextIsIdx = /^\d+$/.test(keys[i + 1]);
+      if (cur[k] === null || typeof cur[k] !== 'object') {
+        cur[k] = nextIsIdx ? [] : {};
+      }
+      cur = cur[k];
+    }
+    cur[keys[keys.length - 1]] = cloneDeep(val);
+    return obj;
+  }
+
+  function unsetPath(obj, path) {
+    if (!obj || typeof obj !== 'object') return false;
+    const keys = splitPath(path);
+    if (!keys.length) return false;
+    let cur = obj;
+    for (let i = 0; i < keys.length - 1; i++) {
+      if (cur === null || typeof cur !== 'object') return false;
+      cur = cur[keys[i]];
+    }
+    const last = keys[keys.length - 1];
+    if (cur && typeof cur === 'object' && last in cur) {
+      if (Array.isArray(cur) && /^\d+$/.test(last)) cur.splice(Number(last), 1);
+      else delete cur[last];
+      return true;
+    }
+    return false;
+  }
+
+  function mergeDeep(target, source) {
+    if (!isPlainObject(target)) target = {};
+    if (!isPlainObject(source)) return target;
+    for (const k of Object.keys(source)) {
+      const sv = source[k];
+      if (isPlainObject(sv) && isPlainObject(target[k])) {
+        mergeDeep(target[k], sv);
+      } else {
+        target[k] = cloneDeep(sv);
+      }
+    }
+    return target;
+  }
+
+  function parseLooseValue(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try { return JSON.parse(s); } catch (_) { /* 继续尝试单引号与简单字面量 */ }
+    if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+      return s.slice(1, -1).replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\n/g, '\n');
+    }
+    if (s === 'true') return true;
+    if (s === 'false') return false;
+    if (s === 'null') return null;
+    if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+    // 尝试将单引号 JSON 风格对象/数组转为合法 JSON
+    try {
+      const normalized = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_, inner) => JSON.stringify(inner.replace(/\\'/g, "'")));
+      return JSON.parse(normalized);
+    } catch (_) {
+      return s;
+    }
+  }
+
+  function splitTopLevelArgs(argStr) {
+    const args = [];
+    let buf = '';
+    let depth = 0;
+    let quote = '';
+    let esc = false;
+    for (let i = 0; i < argStr.length; i++) {
+      const ch = argStr[i];
+      if (esc) { buf += ch; esc = false; continue; }
+      if (quote) {
+        buf += ch;
+        if (ch === '\\') esc = true;
+        else if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; buf += ch; continue; }
+      if (ch === '(' || ch === '[' || ch === '{') { depth++; buf += ch; continue; }
+      if (ch === ')' || ch === ']' || ch === '}') { depth = Math.max(0, depth - 1); buf += ch; continue; }
+      if (ch === ',' && depth === 0) { args.push(buf.trim()); buf = ''; continue; }
+      buf += ch;
+    }
+    if (buf.trim()) args.push(buf.trim());
+    return args;
+  }
+
+  function extractCallArgs(text, startIdx) {
+    let depth = 1;
+    let quote = '';
+    let esc = false;
+    let i = startIdx;
+    while (i < text.length && depth > 0) {
+      const ch = text[i];
+      if (esc) { esc = false; i++; continue; }
+      if (quote) {
+        if (ch === '\\') esc = true;
+        else if (ch === quote) quote = '';
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; i++; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      i++;
+    }
+    return depth === 0 ? { inner: text.slice(startIdx, i - 1), end: i } : null;
+  }
+
+  /**
+   * 解析正文中的 <UpdateVariable>...</UpdateVariable> 块，基于 baseVars 克隆生成新变量快照。
+   * 支持 _.set / _.assign / _.merge / _.unset / _.remove 与纯 JSON 补丁对象。
+   */
+  function applyUpdateVariableBlock(baseVars, rawText) {
+    const next = cloneDeep(isPlainObject(baseVars) ? baseVars : {});
+    const text = String(rawText || '');
+    if (!text) return { changed: false, variables: next };
+
+    const blockRe = /<(?:UpdateVariable|update_variable)\b[^>]*>([\s\S]*?)<\/(?:UpdateVariable|update_variable)>/gi;
+    let changed = false;
+    let bm;
+    while ((bm = blockRe.exec(text)) !== null) {
+      const body = String(bm[1] || '').trim();
+      if (!body) continue;
+
+      // 1. 尝试直接解析为 JSON 补丁对象
+      if (body.startsWith('{') && body.endsWith('}')) {
+        try {
+          const patch = JSON.parse(body);
+          if (isPlainObject(patch)) {
+            mergeDeep(next, patch);
+            changed = true;
+            continue;
+          }
+        } catch (_) { /* 继续按指令解析 */ }
+      }
+
+      // 2. 解析 _.set(...) / _.assign(...) / _.merge(...) / _.unset(...) / _.remove(...)
+      const callRe = /_\.(set|assign|merge|unset|remove)\s*\(/g;
+      let cm;
+      while ((cm = callRe.exec(body)) !== null) {
+        const op = cm[1];
+        const parsed = extractCallArgs(body, callRe.lastIndex);
+        if (!parsed) break;
+        callRe.lastIndex = parsed.end;
+        const args = splitTopLevelArgs(parsed.inner);
+        if (op === 'set' && args.length >= 2) {
+          const p = String(parseLooseValue(args[0]) || '').trim();
+          if (p) {
+            setPath(next, p, parseLooseValue(args[1]));
+            changed = true;
+          }
+        } else if ((op === 'assign' || op === 'merge') && args.length >= 1) {
+          if (args.length >= 2) {
+            const p = String(parseLooseValue(args[0]) || '').trim();
+            const val = parseLooseValue(args[1]);
+            if (p && isPlainObject(val)) {
+              const cur = getPath(next, p);
+              setPath(next, p, mergeDeep(isPlainObject(cur) ? cloneDeep(cur) : {}, val));
+              changed = true;
+            }
+          } else {
+            const val = parseLooseValue(args[0]);
+            if (isPlainObject(val)) {
+              mergeDeep(next, val);
+              changed = true;
+            }
+          }
+        } else if ((op === 'unset' || op === 'remove') && args.length >= 1) {
+          const p = String(parseLooseValue(args[0]) || '').trim();
+          if (p && unsetPath(next, p)) {
+            changed = true;
+          }
+        }
+      }
+    }
+
+    return { changed, variables: next };
+  }
+
+  /**
+   * 兼容解析角色卡 data.extensions.tavern_helper 的两种常见格式：
+   * 1) 元组数组格式（新版 JS-Slash-Runner）：[["scripts", [...]], ["variables", {...}]]
+   * 2) 对象格式：{ scripts: [...], variables: {...} }
+   */
+  function parseTavernHelperExtension(card) {
+    const d = (card && card.data) || {};
+    const ext = (d.extensions && typeof d.extensions === 'object') ? d.extensions : {};
+    const rawTh = ext.tavern_helper || ext.TavernHelper || null;
+
+    let rawScripts = [];
+    let rawVars = null;
+
+    if (Array.isArray(rawTh)) {
+      for (const entry of rawTh) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const key = String(entry[0] || '').trim().toLowerCase();
+        if (key === 'scripts' && Array.isArray(entry[1])) rawScripts = entry[1];
+        else if (key === 'variables') rawVars = entry[1];
+      }
+    } else if (isPlainObject(rawTh)) {
+      if (Array.isArray(rawTh.scripts)) rawScripts = rawTh.scripts;
+      if ('variables' in rawTh) rawVars = rawTh.variables;
+    }
+
+    const scripts = [];
+    for (let i = 0; i < rawScripts.length; i++) {
+      const s = rawScripts[i];
+      if (!s || typeof s !== 'object') continue;
+      scripts.push({
+        id: String(s.id || `th_script_${i}`),
+        name: String(s.name || `脚本 ${i + 1}`).trim(),
+        content: typeof s.content === 'string' ? s.content : '',
+        enabled: s.enabled !== false,
+        info: typeof s.info === 'string' ? s.info : '',
+        button: s.button || null,
+      });
+    }
+
+    const variables = {};
+    if (isPlainObject(rawVars)) {
+      mergeDeep(variables, rawVars);
+    } else if (Array.isArray(rawVars)) {
+      for (const item of rawVars) {
+        if (Array.isArray(item) && item.length >= 2 && typeof item[0] === 'string') {
+          setPath(variables, item[0], item[1]);
+        } else if (isPlainObject(item) && typeof item.name === 'string') {
+          setPath(variables, item.name, item.value);
+        }
+      }
+    }
+
+    return { scripts, variables };
+  }
+
+  /**
+   * 写回单个脚本的启用/禁用状态，保持角色卡原有的元组数组或对象格式不变。
+   */
+  function updateCardScriptEnabled(card, scriptId, enabled) {
+    if (!card || !card.data || !card.data.extensions) return false;
+    const rawTh = card.data.extensions.tavern_helper || card.data.extensions.TavernHelper;
+    let list = null;
+    if (Array.isArray(rawTh)) {
+      const found = rawTh.find((e) => Array.isArray(e) && String(e[0] || '').toLowerCase() === 'scripts');
+      if (found && Array.isArray(found[1])) list = found[1];
+    } else if (isPlainObject(rawTh) && Array.isArray(rawTh.scripts)) {
+      list = rawTh.scripts;
+    }
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') continue;
+      const curId = String(item.id || `th_script_${i}`);
+      if (curId === String(scriptId)) {
+        item.enabled = Boolean(enabled);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 扫描角色卡内嵌 character_book 中带 [initvar] 标记的条目，解析初始 stat_data。
+   */
+  function extractCharacterBookInitVars(card) {
+    const out = {};
+    const book = card && card.data && card.data.character_book;
+    const entries = book && Array.isArray(book.entries) ? book.entries : [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.enabled === false) continue;
+      const label = String(entry.comment || entry.name || '').toLowerCase();
+      if (!label.includes('[initvar]')) continue;
+      const raw = String(entry.content || '').trim();
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (isPlainObject(parsed)) mergeDeep(out, parsed);
+      } catch (_) { /* 忽略非 JSON 格式条目 */ }
+    }
+    return out;
+  }
+
+  /**
+   * 从角色卡 data.extensions.tavern_helper.variables、character_book [initvar] 及开场白提取初始变量快照。
+   */
+  function extractInitialCardVariables(card) {
+    const parsed = parseTavernHelperExtension(card);
+    let vars = parsed.variables;
+    const bookInit = extractCharacterBookInitVars(card);
+    if (Object.keys(bookInit).length) {
+      if (!isPlainObject(vars.stat_data)) vars.stat_data = {};
+      mergeDeep(vars.stat_data, bookInit);
+    }
+    const d = (card && card.data) || {};
+    if (typeof d.first_mes === 'string' && d.first_mes) {
+      const applied = applyUpdateVariableBlock(vars, d.first_mes);
+      if (applied.changed) vars = applied.variables;
+    }
+    return vars;
+  }
+
+  const variableUtils = {
+    cloneDeep,
+    isPlainObject,
+    getPath,
+    setPath,
+    unsetPath,
+    mergeDeep,
+    applyUpdateVariableBlock,
+    parseTavernHelperExtension,
+    updateCardScriptEnabled,
+    extractInitialCardVariables,
+  };
+
+  function createEventBus() {
+    const map = new Map();
+    const bus = {
+      on(event, fn) {
+        if (!event || typeof fn !== 'function') return bus;
+        if (!map.has(event)) map.set(event, new Set());
+        map.get(event).add(fn);
+        return bus;
+      },
+      once(event, fn) {
+        if (!event || typeof fn !== 'function') return bus;
+        const wrap = (...args) => {
+          bus.off(event, wrap);
+          fn(...args);
+        };
+        return bus.on(event, wrap);
+      },
+      off(event, fn) {
+        const set = map.get(event);
+        if (set) set.delete(fn);
+        return bus;
+      },
+      removeListener(event, fn) {
+        return bus.off(event, fn);
+      },
+      emit(event, ...args) {
+        const set = map.get(event);
+        if (!set) return;
+        for (const fn of Array.from(set)) {
+          try {
+            fn(...args);
+          } catch (err) {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn(`[STCompat] event listener error (${event}):`, err);
+            }
+          }
+        }
+      },
+      async emitAwait(event, ...args) {
+        const set = map.get(event);
+        if (!set) return;
+        for (const fn of Array.from(set)) {
+          try {
+            await fn(...args);
+          } catch (err) {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn(`[STCompat] async listener error (${event}):`, err);
+            }
+          }
+        }
+      },
+    };
+    return bus;
+  }
+
+  function createCompatInstance() {
+    const eventSource = createEventBus();
+    const extensionPrompts = new Map();
+
+    const host = {
+      cards: [],
+      activeCard: null,
+      activeSession: null,
+      config: {},
+      lorebooks: [],
+      saveSessionFn: null,
+      reloadChatFn: null,
+      completeFn: null,
+      saveSettingsFn: null,
+    };
+
+    let extensionSettings = {};
+    let settingsLoaded = false;
+    let chatArray = [];
+    let chatMetadata = {};
+    let metaTimer = null;
+    let settingsTimer = null;
+
+    function getUserName() {
+      return String((host.config && host.config.user_name) || '你').trim() || '你';
+    }
+
+    function getCharName() {
+      const card = host.activeCard;
+      return String((card && card.data && card.data.name) || '角色').trim() || '角色';
+    }
+
+    function substituteParams(content) {
+      const charName = getCharName();
+      const userName = getUserName();
+      return String(content || '')
+        .replace(/\{\{\s*char\s*\}\}/gi, () => charName)
+        .replace(/\{\{\s*user\s*\}\}/gi, () => userName)
+        .replace(/<BOT>/g, () => charName)
+        .replace(/<USER>/g, () => userName);
+    }
+
+    /** 页面侧的世界书快照（与 iframe 注入的是同一份构造逻辑）。 */
+    function currentWorldbooks() {
+      const engine = (root && root.VeyraTheater && root.VeyraTheater.lorebook) || null;
+      if (engine && typeof engine.buildWorldbookSnapshot === 'function') {
+        return engine.buildWorldbookSnapshot(host.lorebooks || [], host.activeCard);
+      }
+      return { primaryName: null, additionalNames: [], globalNames: [], booksByName: {} };
+    }
+
+    /** 当前会话的世界书求值（供 ST 兼容层 getWorldInfoPrompt 与 UI 共用同一套引擎）。 */
+    function evaluateWorldInfo() {
+      const engine = (root && root.VeyraTheater && root.VeyraTheater.lorebook) || null;
+      if (!engine || typeof engine.evaluateLorebooks !== 'function') return null;
+      const books = Array.isArray(host.lorebooks) ? host.lorebooks : [];
+      const card = host.activeCard;
+      const embedded = card && card.data && card.data.character_book;
+      if (!books.length && !embedded) return null;
+      const messages = chatArray.length
+        ? chatArray
+        : ((host.activeSession && Array.isArray(host.activeSession.messages)) ? host.activeSession.messages : []);
+      const depths = books.map((b) => Number(b && b.scan_depth) || 0);
+      const budgets = books.map((b) => Number(b && b.token_budget) || 0);
+      return engine.evaluateLorebooks({
+        books,
+        card,
+        messages,
+        scanDepth: Math.max(4, ...depths),
+        tokenBudget: Math.max(512, ...budgets),
+        recursiveScanning: books.some((b) => !b || b.recursive_scanning !== false),
+        substituteParams,
+      });
+    }
+
+    function toStMessage(msg) {
+      const isUser = msg.role === 'user';
+      const isSystem = msg.role === 'system';
+      const swipes = Array.isArray(msg.swipes) && msg.swipes.length ? msg.swipes.slice() : [String(msg.content || '')];
+      const swipeId = Math.max(0, Math.min(swipes.length - 1, Number(msg.swipe_id) || 0));
+      return {
+        id: msg.id,
+        name: msg.name || (isUser ? getUserName() : getCharName()),
+        is_user: isUser,
+        is_system: isSystem,
+        mes: swipes[swipeId],
+        swipes,
+        swipe_id: swipeId,
+        send_date: msg.send_date || new Date(msg.created_at || Date.now()).toISOString(),
+        extra: (msg.extra && typeof msg.extra === 'object') ? msg.extra : {},
+      };
+    }
+
+    function syncFromSession(session, card, cards, config) {
+      if (Array.isArray(cards)) host.cards = cards;
+      if (card !== undefined) host.activeCard = card;
+      if (config !== undefined) host.config = config || {};
+      host.activeSession = session || null;
+
+      const rawMsgs = (session && Array.isArray(session.messages)) ? session.messages : [];
+      chatArray = rawMsgs.map((m) => toStMessage(m));
+      if (session) {
+        if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+          session.chat_metadata = {};
+        }
+        chatMetadata = session.chat_metadata;
+      } else {
+        chatMetadata = {};
+      }
+    }
+
+    function applyChatArrayBackToSession() {
+      const sess = host.activeSession;
+      if (!sess) return;
+      const prevById = new Map((sess.messages || []).map((m) => [m.id, m]));
+      sess.messages = chatArray.map((stMsg, idx) => {
+        const orig = (stMsg.id && prevById.get(stMsg.id)) || (sess.messages && sess.messages[idx]) || {};
+        const role = stMsg.is_user ? 'user' : (stMsg.is_system ? 'system' : 'assistant');
+        const mesText = String(stMsg.mes || '');
+        let swipes = Array.isArray(stMsg.swipes) && stMsg.swipes.length ? stMsg.swipes.map((s) => String(s || '')) : null;
+        let swipeId = swipes ? Math.max(0, Math.min(swipes.length - 1, Number(stMsg.swipe_id) || 0)) : 0;
+        if (swipes) {
+          swipes[swipeId] = mesText;
+        }
+        const merged = Object.assign({}, orig, {
+          id: orig.id || stMsg.id || `m_${Date.now()}_${idx}`,
+          role,
+          content: mesText,
+          name: stMsg.name || orig.name,
+          send_date: stMsg.send_date || orig.send_date,
+          extra: (stMsg.extra && typeof stMsg.extra === 'object') ? Object.assign({}, stMsg.extra) : {},
+        });
+        if (orig.variables && typeof orig.variables === 'object') {
+          merged.variables = cloneDeep(orig.variables);
+        }
+        if (swipes) {
+          merged.swipes = swipes;
+          merged.swipe_id = swipeId;
+        }
+        return merged;
+      });
+      sess.chat_metadata = chatMetadata;
+    }
+
+    async function saveChat() {
+      if (!host.activeSession) return;
+      applyChatArrayBackToSession();
+      if (typeof host.saveSessionFn === 'function') {
+        const saved = await host.saveSessionFn(host.activeSession);
+        if (saved) host.activeSession = saved;
+      }
+    }
+
+    async function saveMetadata() {
+      if (!host.activeSession) return;
+      host.activeSession.chat_metadata = chatMetadata;
+      if (typeof host.saveSessionFn === 'function') {
+        const saved = await host.saveSessionFn(host.activeSession);
+        if (saved) host.activeSession = saved;
+      }
+    }
+
+    function saveMetadataDebounced() {
+      if (metaTimer) clearTimeout(metaTimer);
+      metaTimer = setTimeout(() => {
+        metaTimer = null;
+        saveMetadata().catch(() => {});
+      }, 250);
+    }
+
+    async function saveSettingsNow() {
+      if (!settingsLoaded) return;
+      if (typeof host.saveSettingsFn === 'function') {
+        await host.saveSettingsFn(extensionSettings);
+        return;
+      }
+      if (typeof fetch === 'function') {
+        await fetch('/api/theater/extension-settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settings: extensionSettings }),
+        });
+      }
+    }
+
+    function saveSettingsDebounced() {
+      if (!settingsLoaded) return;
+      if (settingsTimer) clearTimeout(settingsTimer);
+      settingsTimer = setTimeout(() => {
+        settingsTimer = null;
+        saveSettingsNow().catch(() => {});
+      }, 250);
+    }
+
+    function setExtensionPrompt(key, value, position, depth, scan, role, filter) {
+      const k = String(key || '').trim();
+      if (!k) return;
+      const val = String(value || '');
+      if (!val) {
+        extensionPrompts.delete(k);
+        return;
+      }
+      extensionPrompts.set(k, {
+        key: k,
+        value: val,
+        position: Number.isFinite(Number(position)) ? Number(position) : 1,
+        depth: Number.isFinite(Number(depth)) ? Number(depth) : 4,
+        scan: Boolean(scan),
+        role: role === undefined ? 0 : role,
+        filter: typeof filter === 'function' ? filter : null,
+      });
+    }
+
+    function getExtensionPrompts() {
+      return Array.from(extensionPrompts.values());
+    }
+
+    async function generateRaw(opts) {
+      const options = opts || {};
+      const msgs = [];
+      if (options.systemPrompt) {
+        msgs.push({ role: 'system', content: substituteParams(options.systemPrompt) });
+      }
+      if (Array.isArray(options.prompt)) {
+        for (const item of options.prompt) {
+          if (item && typeof item === 'object' && item.content) {
+            msgs.push({ role: item.role || 'user', content: substituteParams(item.content) });
+          }
+        }
+      } else {
+        msgs.push({ role: 'user', content: substituteParams(options.prompt || '') });
+      }
+      if (options.prefill) {
+        msgs.push({ role: 'assistant', content: String(options.prefill) });
+      }
+      const sampling = {};
+      if (Number.isFinite(Number(options.responseLength)) && Number(options.responseLength) > 0) {
+        sampling.max_tokens = Number(options.responseLength);
+      }
+
+      if (typeof host.completeFn === 'function') {
+        return String(await host.completeFn(msgs, sampling) || '');
+      }
+      if (typeof fetch === 'function') {
+        const resp = await fetch('/api/theater/chat/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: msgs, sampling }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+          throw new Error(data.error || `生成失败（HTTP ${resp.status}）`);
+        }
+        return String(data.text || '');
+      }
+      throw new Error('当前环境不支持 generateRaw');
+    }
+
+    async function runGenerateInterceptors(interceptorNames, type) {
+      let aborted = false;
+      const abortFn = (flag) => {
+        if (flag !== false) aborted = true;
+      };
+      const names = Array.isArray(interceptorNames) ? interceptorNames : [];
+      for (const fnName of names) {
+        const name = String(fnName || '').trim();
+        if (!name) continue;
+        const fn = root && typeof root[name] === 'function' ? root[name] : null;
+        if (!fn) continue;
+        try {
+          await fn(chatArray, ctx.maxContext, abortFn, type || 'normal');
+        } catch (err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn(`[STCompat] generate_interceptor (${name}) 异常:`, err);
+          }
+        }
+        if (aborted) return { aborted: true };
+      }
+      return { aborted: false };
+    }
+
+    const ctx = {
+      get chat() { return chatArray; },
+      set chat(v) { if (Array.isArray(v)) chatArray = v; },
+      get chatMetadata() { return chatMetadata; },
+      set chatMetadata(v) { if (v && typeof v === 'object') chatMetadata = v; },
+      get extensionSettings() { return extensionSettings; },
+      set extensionSettings(v) { if (v && typeof v === 'object') extensionSettings = v; },
+      get name1() { return getUserName(); },
+      get name2() { return getCharName(); },
+      get characters() {
+        return (host.cards || []).map((c) => ({
+          name: (c.data && c.data.name) || '角色',
+          avatar: `${c.id}.png`,
+          data: c.data || {},
+        }));
+      },
+      get characterId() {
+        if (!host.activeCard || !Array.isArray(host.cards)) return undefined;
+        const idx = host.cards.findIndex((c) => c.id === host.activeCard.id);
+        return idx >= 0 ? idx : undefined;
+      },
+      groupId: undefined,
+      maxContext: 32768,
+      eventSource,
+      eventTypes: EVENT_TYPES,
+      event_types: EVENT_TYPES,
+      getCurrentChatId: () => (host.activeSession && host.activeSession.id) || undefined,
+      getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+      reloadCurrentChat: async () => {
+        if (typeof host.reloadChatFn === 'function') await host.reloadChatFn();
+      },
+      saveChat,
+      saveMetadata,
+      saveMetadataDebounced,
+      saveSettingsDebounced,
+      setExtensionPrompt,
+      generateRaw,
+      substituteParams,
+      executeSlashCommandsWithOptions: async () => ({ pipe: '' }),
+      getWorldInfoPrompt: async () => {
+        const res = evaluateWorldInfo();
+        if (!res) {
+          return { worldInfoString: '', worldInfoBefore: '', worldInfoAfter: '', worldInfoDepth: [] };
+        }
+        return {
+          worldInfoString: res.beforeChar.concat(res.afterChar).join('\n'),
+          worldInfoBefore: res.beforeChar.join('\n'),
+          worldInfoAfter: res.afterChar.join('\n'),
+          worldInfoDepth: res.atDepth.map((d) => ({
+            depth: d.depth,
+            role: d.role === 'user' ? 1 : (d.role === 'assistant' ? 2 : 0),
+            entries: [d.content],
+          })),
+        };
+      },
+      getWorldInfoNames: () => (Array.isArray(host.lorebooks) ? host.lorebooks : [])
+        .filter((b) => b && b.enabled !== false && b.deleted !== true)
+        .map((b) => String(b.name || ''))
+        .filter(Boolean),
+      // 世界书读取（MVU / 酒馆助手在页面侧也会用到同名接口）
+      getCharWorldbookNames: () => {
+        const snap = currentWorldbooks();
+        return { primary: snap.primaryName, additional: snap.additionalNames.slice() };
+      },
+      getCurrentCharPrimaryLorebook: () => currentWorldbooks().primaryName,
+      getGlobalWorldbookNames: () => currentWorldbooks().globalNames.slice(),
+      getWorldbookNames: () => Object.keys(currentWorldbooks().booksByName),
+      getLorebooks: () => Object.keys(currentWorldbooks().booksByName),
+      getWorldbook: async (name) => {
+        const snap = currentWorldbooks();
+        const key = String(name === undefined || name === null ? '' : name).trim();
+        const list = key ? snap.booksByName[key] : null;
+        return Array.isArray(list) ? cloneDeep(list) : [];
+      },
+      getLorebookEntries: async (name) => {
+        const snap = currentWorldbooks();
+        const key = String(name === undefined || name === null ? '' : name).trim();
+        const list = key ? snap.booksByName[key] : null;
+        return Array.isArray(list) ? cloneDeep(list) : [];
+      },
+      getChatWorldbookName: async () => currentWorldbooks().primaryName || '',
+    };
+
+    const Mvu = {
+      events: {
+        COMMAND_PARSED: 'mag_command_parsed',
+        VARIABLE_INITIALIZED: 'mag_variable_initialized',
+        VARIABLE_UPDATE_STARTED: 'mag_variable_update_started',
+        VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended',
+        SINGLE_VARIABLE_UPDATED: 'mag_single_variable_updated',
+      },
+      async getMvuData(option) {
+        const opt = (option && typeof option === 'object') ? option : { type: 'chat' };
+        const sess = host.activeSession;
+        if (!sess) return {};
+        if (opt.type === 'message') {
+          const msgs = Array.isArray(sess.messages) ? sess.messages : [];
+          if (!msgs.length) return {};
+          const rawId = opt.message_id;
+          const n = Number(rawId);
+          const idx = Number.isFinite(n)
+            ? (n < 0 ? Math.max(0, msgs.length + n) : Math.max(0, Math.min(msgs.length - 1, Math.floor(n))))
+            : msgs.length - 1;
+          const m = msgs[idx];
+          const v = (m && m.variables && typeof m.variables === 'object' && Object.keys(m.variables).length)
+            ? m.variables
+            : ((sess.chat_metadata && sess.chat_metadata.variables) || {});
+          return cloneDeep(v);
+        }
+        return cloneDeep((sess.chat_metadata && sess.chat_metadata.variables) || {});
+      },
+      async replaceMvuData(data, option) {
+        const opt = (option && typeof option === 'object') ? option : { type: 'chat' };
+        const sess = host.activeSession;
+        if (!sess) return false;
+        const next = isPlainObject(data) ? cloneDeep(data) : {};
+        if (!sess.chat_metadata || typeof sess.chat_metadata !== 'object') sess.chat_metadata = {};
+        if (opt.type === 'message') {
+          const msgs = Array.isArray(sess.messages) ? sess.messages : [];
+          const n = Number(opt.message_id);
+          const idx = Number.isFinite(n)
+            ? (n < 0 ? Math.max(0, msgs.length + n) : Math.max(0, Math.min(msgs.length - 1, Math.floor(n))))
+            : Math.max(0, msgs.length - 1);
+          if (msgs[idx]) {
+            msgs[idx].variables = next;
+            // 与 iframe 桥接保持一致：extra.variables 同步一份，第 0 楼再镜像聊天级变量
+            if (!msgs[idx].extra || typeof msgs[idx].extra !== 'object') msgs[idx].extra = {};
+            msgs[idx].extra.variables = cloneDeep(next);
+            if (idx === 0 || idx === msgs.length - 1) sess.chat_metadata.variables = cloneDeep(next);
+          }
+        } else {
+          sess.chat_metadata.variables = next;
+        }
+        if (typeof host.saveSessionFn === 'function') {
+          const saved = await host.saveSessionFn(sess);
+          if (saved) host.activeSession = saved;
+        }
+        return true;
+      },
+      async parseMessage(text, prevData) {
+        return applyUpdateVariableBlock(prevData || {}, text).variables;
+      },
+      async reloadInitVar(draft) {
+        const target = isPlainObject(draft) ? draft : { stat_data: {} };
+        if (!isPlainObject(target.stat_data)) target.stat_data = {};
+        const bookInit = extractCharacterBookInitVars(host.activeCard);
+        if (Object.keys(bookInit).length) {
+          mergeDeep(target.stat_data, bookInit);
+        }
+        return target;
+      },
+    };
+
+    return {
+      EVENT_TYPES,
+      Mvu,
+      getContext: () => ctx,
+      configureHost(partial) {
+        Object.assign(host, partial || {});
+      },
+      setLoadedExtensionSettings(obj) {
+        extensionSettings = (obj && typeof obj === 'object') ? obj : {};
+        settingsLoaded = true;
+      },
+      syncFromSession,
+      getExtensionPrompts,
+      runGenerateInterceptors,
+      saveSettingsNow,
+      emit: (ev, ...args) => eventSource.emit(ev, ...args),
+    };
+  }
+
+  const defaultInstance = createCompatInstance();
+  defaultInstance.createCompatInstance = createCompatInstance;
+  defaultInstance.variables = variableUtils;
+  if (root) {
+    root.VeyraTheater = root.VeyraTheater || {};
+    root.VeyraTheater.variables = variableUtils;
+    if (typeof root.Mvu === 'undefined') {
+      root.Mvu = defaultInstance.Mvu;
+    }
+  }
+  return defaultInstance;
+});

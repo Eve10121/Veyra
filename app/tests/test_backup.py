@@ -172,7 +172,7 @@ def test_describe_for_ui():
         filled = backup.describe()
         assert filled["count"] == 1
         assert filled["newest"]["mb"] >= 0
-        assert set(filled["backup_dirs"]) == {"memory", "persona", "config", "extensions"}
+        assert set(filled["backup_dirs"]) == {"memory", "persona", "config", "extensions", "theater"}
     finally:
         undo()
 

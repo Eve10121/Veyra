@@ -21,4 +21,5 @@ STYLE_LAYERS = (
     "styles/polish-and-motion.css", # 动效与外观收口（含生物钟、夜间色温）
     "styles/bond.css",              # 羁绊球与浮窗
     "styles/models-and-combo.css",  # 模型下拉与组合控件
+    "theater/theater.css",          # 双模切换器、二级页签与剧场模式样式
 )

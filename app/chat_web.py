@@ -136,6 +136,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         web_router.dispatch(self, "POST")
 
+    def do_PUT(self) -> None:  # noqa: N802
+        if not auth.guard(self):
+            return
+        web_router.dispatch(self, "PUT")
+
     def do_DELETE(self) -> None:  # noqa: N802
         if not auth.guard(self):
             return

@@ -1,5 +1,5 @@
 {
-    "versionCode": 63,
-    "versionName": "0.3.10",
-    "notes": "接入 Jev System One 决策小模型（含 Keep-Alive 连接复用、开始面板独立配置与一键测试）；新增可扩展多游戏 AI 伴侣游玩框架 game_player 与《杀戮尖塔》适配器，支持异步人设桌宠实况解说、策略备忘刷新、实时聊天插嘴指导及防死循环/防空过/防漏捡战利品保护。"
+    "versionCode":  69,
+    "versionName":  "0.3.10",
+    "notes":  "手机端直接粘贴 Git 链接安装/更新/卸载扩展（原生下载解压 + IndexedDB 缓存热加载）；MVU 世界书桥接；两行卡片排版"
 }

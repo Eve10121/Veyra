@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+<title>Veyra · 离线剧场</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --rail-bg: #e7ebf2;
+    --canvas-bg: #f1f3f8;
+    --card-bg: #ffffff;
+    --bg: var(--canvas-bg);
+    --panel: #ffffff;
+    --panel-2: #eff2f6;
+    --panel-hover: #e8ecf3;
+    --surface-input: #f8f9fb;
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.045);
+    --shadow-xs: 0 1px 2px rgba(17, 24, 39, 0.04);
+    --line: #e5e7eb;
+    --line-strong: #d7dce4;
+    --line-subtle: #eef1f5;
+    --text: #141821;
+    --text-soft: #3a4252;
+    --muted: #6b7280;
+    --accent: #3b6ef6;
+    --accent-fill: #3b6ef6;
+    --on-accent: #ffffff;
+    --good: #16a34a;
+    --bad: #e11d48;
+    --bot-bg: #ffffff;
+    --r-sm: 10px;
+    --r-md: 14px;
+    --r-lg: 18px;
+    --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    --font-mono: ui-monospace, Consolas, monospace;
+    --duration-fast: 150ms;
+    --duration-spring-snappy: 280ms;
+    --ease-spring-snappy: cubic-bezier(0.34, 1.45, 0.64, 1);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --rail-bg: #12161e;
+      --canvas-bg: #0f131a;
+      --card-bg: #171c26;
+      --bg: var(--canvas-bg);
+      --panel: #171c26;
+      --panel-2: #1f2633;
+      --panel-hover: #273040;
+      --surface-input: #141923;
+      --line: #283140;
+      --line-strong: #354154;
+      --line-subtle: #202836;
+      --text: #e6eaf2;
+      --text-soft: #c4ccda;
+      --muted: #8b97a8;
+      --accent: #5b8cff;
+      --accent-fill: #4f7ef8;
+      --bot-bg: #1b2230;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    background: var(--canvas-bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    display: flex;
+    flex-direction: column;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .m-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    background: var(--card-bg);
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .m-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--line-subtle);
+    gap: 2px;
+  }
+  .m-mode-pill button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .m-mode-pill button.is-offline {
+    opacity: 0.6;
+  }
+  .m-mode-pill button.active {
+    background: var(--card-bg);
+    color: var(--text);
+    box-shadow: var(--shadow-xs);
+  }
+  .m-badge {
+    font-size: 11.5px;
+    color: var(--muted);
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--panel-2);
+  }
+  .m-panel {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 14px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .m-panel.panel-theater-stage {
+    padding: 0 !important;
+    overflow: hidden;
+  }
+  .m-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    padding: 5px 10px;
+    background: var(--card-bg);
+    border-top: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .m-nav button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 6px;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .m-nav button.active {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  /* 表单基础样式，与 PC 端 panels-core.css 对齐 */
+  button { font-family: inherit; }
+  button.primary {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+    border: 0;
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.danger {
+    background: color-mix(in srgb, var(--bad) 14%, transparent);
+    color: var(--bad);
+    border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
+    border-radius: 10px;
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+  .form-card {
+    background: var(--card-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .form-grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .form-grid input, .form-grid select {
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-input);
+    color: var(--text);
+    font-size: 13.5px;
+  }
+  .form-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+  }
+  .muted { color: var(--muted); font-size: 12.5px; margin: 0; }
+  .status { font-size: 12.5px; color: var(--muted); }
+  .status.ok { color: var(--good); }
+  .status.err { color: var(--bad); }
+  .sub { margin: 0 0 6px; font-size: 14px; }
+  .th-topbar { padding: 10px 12px; }
+  .th-log { padding: 14px 12px; }
+  .th-composer-wrap { padding: 8px 10px 10px; }
+  .th-row { max-width: 96%; }
+</style>
+<link rel="stylesheet" href="./theater.css" />
+</head>
+<body>
+<header class="m-header">
+  <div class="m-mode-pill" role="tablist" aria-label="模式切换">
+    <button type="button" class="is-offline" id="btnCompanion" title="电脑离线，点击前往连接页">伙伴 · 离线</button>
+    <button type="button" class="active" aria-selected="true">剧场</button>
+  </div>
+  <span class="m-badge">离线独立模式</span>
+</header>
+
+<section class="m-panel panel" id="panel"></section>
+
+<nav class="m-nav" aria-label="剧场导航">
+  <button type="button" class="active" data-tab="theater-chat">剧场对话</button>
+  <button type="button" data-tab="theater-cards">角色卡库</button>
+  <button type="button" data-tab="theater-lorebooks">世界书</button>
+  <button type="button" data-tab="theater-settings">剧场设置</button>
+</nav>
+
+<script src="./jquery-loader.js"></script>
+<script src="./png-card-parser.js"></script>
+<script src="./prompt-pipeline.js"></script>
+<script src="./lorebook-engine.js"></script>
+<script src="./preset-engine.js"></script>
+<script src="./msg-edit.js"></script>
+<script src="./display-transforms.js"></script>
+<script src="./regex-renderer.js"></script>
+<script src="./st-compat-shim.js"></script>
+<script src="./tavern-script-runner.js"></script>
+<script src="./theater-extensions.js"></script>
+<script src="./theater-store.js"></script>
+<script src="./theater-offline.js"></script>
+<script src="./theater-ui.js"></script>
+<script>
+(() => {
+  // 同步系统深浅色到 data-theme，便于 iframe 状态栏正确识别暗色主题
+  const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+  const syncTheme = () => {
+    document.documentElement.dataset.theme = (mq && mq.matches) ? 'dark' : 'light';
+  };
+  syncTheme();
+  if (mq && mq.addEventListener) mq.addEventListener('change', syncTheme);
+
+  const panelEl = document.getElementById('panel');
+  const navBtns = Array.from(document.querySelectorAll('.m-nav button[data-tab]'));
+
+  // 挂载离线 IndexedDB 存储 + Android 原生流式桥接
+  const T = window.VeyraTheater;
+  const offlineStorage = T.offline.createIndexedDbStorage();
+  const offlineTransport = T.offline.createNativeLlmTransport(offlineStorage);
+  T.store.setStorage(offlineStorage);
+  T.store.setTransport(offlineTransport);
+
+  let ctrl = null;
+  function setPanel(name) {
+    navBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    if (name !== 'theater-chat') panelEl.classList.remove('panel-theater-stage');
+    if (name === 'theater-chat') return ctrl.renderTheaterChat();
+    if (name === 'theater-cards') return ctrl.renderTheaterCards();
+    if (name === 'theater-lorebooks') return ctrl.renderTheaterLorebooks();
+    if (name === 'theater-settings') return ctrl.renderTheaterSettings();
+  }
+
+  ctrl = T.createController({
+    panelEl,
+    setPanel,
+    offlineMode: true,
+    confirmDialog: (msg) => Promise.resolve(window.confirm(msg)),
+  });
+
+  navBtns.forEach((b) => {
+    b.addEventListener('click', () => setPanel(b.dataset.tab));
+  });
+
+  document.getElementById('btnCompanion').addEventListener('click', () => {
+    location.href = '../index.html';
+  });
+
+  setPanel('theater-chat');
+})();
+</script>
+</body>
+</html>

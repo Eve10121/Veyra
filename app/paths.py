@@ -48,6 +48,8 @@ SESSION_DIR = MEMORY_DIR / "sessions"
 ARCHIVE_DIR = MEMORY_DIR / "archive"
 # 人格：改了这里就换了她的说话方式，与 .env / 程序目录无关
 PERSONA_DIR = DATA_DIR / "persona"
+# 剧场模式：与伙伴主记忆彻底隔离的角色卡与独立剧本会话
+THEATER_DIR = DATA_DIR / "theater"
 
 # 静态资源
 WEB_DIR = APP_DIR / "web"

@@ -20,6 +20,7 @@ from . import (
     routes_proactive,
     routes_schedules,
     routes_sessions,
+    routes_theater,
     routes_tts,
     routes_ui,
     routes_versions,
@@ -46,6 +47,7 @@ routes_versions.register(router)
 routes_backup.register(router)
 routes_proactive.register(router)
 routes_schedules.register(router)
+routes_theater.register(router)
 routes_app.register(router)
 
 __all__ = ["router"]

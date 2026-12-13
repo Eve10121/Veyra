@@ -34,13 +34,31 @@ $env:ANDROID_HOME = Join-Path $here '.toolchain\android-sdk'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:ANDROID_USER_HOME = Join-Path $here '.toolchain\android-home'
 $env:GRADLE_USER_HOME = Join-Path $here '.toolchain\gradle-home'
+# AGP 的 compressDebugAssets 会在 java.io.tmpdir 里建临时文件；本机 %TEMP% 带沙箱 ACL
+# 时那一步会抛 java.nio.file.AccessDeniedException（2026-12-13 实测），指到项目内目录即可
+$gradleTmp = Join-Path $here '.toolchain\tmp'
+New-Item -ItemType Directory -Force -Path $gradleTmp | Out-Null
+$env:GRADLE_OPTS = "-Djava.io.tmpdir=$gradleTmp"
 
 Write-Host "打包 v$name（versionCode=$code）…" -ForegroundColor Cyan
-# 同步连接页到 Android assets，避免只改了 www\index.html 却打进旧页面
+# 同步共享剧场前端（app\web\static\theater\）到 mobile\www\theater\，保证 PC 与手机离线端共用同一份代码
+$sharedTheater = Join-Path (Split-Path $here -Parent) 'app\web\static\theater'
+$wwwTheater = Join-Path $here 'www\theater'
+if (Test-Path $sharedTheater) {
+    New-Item -ItemType Directory -Force -Path $wwwTheater | Out-Null
+    Copy-Item (Join-Path $sharedTheater '*') $wwwTheater -Recurse -Force
+}
+# 同步连接页与离线剧场目录到 Android assets，避免打进旧页面
+$publicDir = Join-Path $here 'android\app\src\main\assets\public'
 $wwwIndex = Join-Path $here 'www\index.html'
-$publicIndex = Join-Path $here 'android\app\src\main\assets\public\index.html'
+$publicIndex = Join-Path $publicDir 'index.html'
 if (Test-Path $wwwIndex) {
     Copy-Item $wwwIndex $publicIndex -Force
+}
+$publicTheater = Join-Path $publicDir 'theater'
+if (Test-Path $wwwTheater) {
+    New-Item -ItemType Directory -Force -Path $publicTheater | Out-Null
+    Copy-Item (Join-Path $wwwTheater '*') $publicTheater -Recurse -Force
 }
 Push-Location (Join-Path $here 'android')
 $prevEap = $ErrorActionPreference

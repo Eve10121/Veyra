@@ -208,9 +208,9 @@ if ('serviceWorker' in navigator) {
 
   // 选项卡滑动指示胶囊（2026-12-10）：自动托管所有分段选项卡，无需各面板手写位移
   (function initSegmentedGlider() {
-    const panel = document.getElementById('panel');
-    if (!panel) return;
-    const SELECTOR = '.hb-tabs, .ext-tabs, .appearance-mode, .bubble-styles';
+    const root = document.querySelector('.shell') || document.getElementById('panel');
+    if (!root) return;
+    const SELECTOR = '.hb-tabs, .ext-tabs, .appearance-mode, .bubble-styles, .mode-switch, .vp-subtabs';
     let rafId = 0;
 
     const place = (container, immediate) => {
@@ -252,7 +252,7 @@ if ('serviceWorker' in navigator) {
     };
 
     const syncAll = (immediate) => {
-      panel.querySelectorAll(SELECTOR).forEach((el) => place(el, immediate));
+      root.querySelectorAll(SELECTOR).forEach((el) => place(el, immediate));
     };
 
     const scheduleSync = (immediate) => {
@@ -278,17 +278,18 @@ if ('serviceWorker' in navigator) {
           return;
         }
       });
-      obs.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+      obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
     }
 
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(() => scheduleSync(true));
-      ro.observe(panel);
+      ro.observe(root);
     }
     window.addEventListener('resize', () => scheduleSync(true));
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => scheduleSync(true));
     }
+    scheduleSync(true);
   })();
 
   // 搜索框按需清除按钮（2026-12-10）：有字时平滑浮现，点 × 清空并触发 input 事件
@@ -990,20 +991,146 @@ if ('serviceWorker' in navigator) {
     games: 'Veyra · 游戏',
     settings: 'Veyra · 设置',
     sessions: 'Veyra · 会话',
+    'theater-chat': 'Veyra · 剧场对话',
+    'theater-cards': 'Veyra · 角色卡库',
+    'theater-lorebooks': 'Veyra · 世界书',
+    'theater-settings': 'Veyra · 剧场设置',
   };
 
+  // 伙伴侧边栏 4+1 收口后的二级页签映射（保持原有 12 个面板 ID 全部兼容）
+  const SUBTAB_GROUPS = {
+    appearance: [
+      { id: 'appearance', label: '主题与气泡' },
+      { id: 'models', label: '形象与桌宠' },
+    ],
+    settings: [
+      { id: 'settings', label: '常规与备份' },
+      { id: 'start', label: '模型连接' },
+      { id: 'persona', label: '人格' },
+      { id: 'voice', label: '语音' },
+      { id: 'habits', label: '习惯与定时' },
+      { id: 'extensions', label: '扩展与 MCP' },
+      { id: 'usage', label: '用量' },
+    ],
+  };
+
+  const PANEL_PARENT_RAIL = {
+    models: 'appearance',
+    start: 'settings',
+    persona: 'settings',
+    voice: 'settings',
+    habits: 'settings',
+    extensions: 'settings',
+    usage: 'settings',
+  };
+
+  const subtabsBarEl = document.getElementById('panelSubtabs');
+  const modeSwitchEl = document.getElementById('modeSwitch');
+  let appMode = 'companion';
+
+  const theaterCtrl = (window.VeyraTheater && typeof window.VeyraTheater.createController === 'function')
+    ? window.VeyraTheater.createController({ panelEl, setPanel, confirmDialog })
+    : null;
+
+  function isTheaterPanel(name) {
+    return typeof name === 'string' && name.startsWith('theater-');
+  }
+
+  function renderSubtabs(panelName) {
+    if (!subtabsBarEl) return;
+    const parent = PANEL_PARENT_RAIL[panelName] || panelName;
+    const tabs = SUBTAB_GROUPS[parent];
+    if (!tabs || isTheaterPanel(panelName)) {
+      subtabsBarEl.hidden = true;
+      subtabsBarEl.innerHTML = '';
+      return;
+    }
+    subtabsBarEl.hidden = false;
+    let wrap = subtabsBarEl.querySelector('.vp-subtabs');
+    if (!wrap || wrap.dataset.group !== parent) {
+      subtabsBarEl.innerHTML =
+        `<div class="vp-subtabs" data-group="${parent}" role="tablist">` +
+        tabs.map((t) => `<button type="button" data-subpanel="${t.id}" role="tab">${t.label}</button>`).join('') +
+        '</div>';
+      wrap = subtabsBarEl.querySelector('.vp-subtabs');
+      wrap.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-subpanel]');
+        if (btn) setPanel(btn.dataset.subpanel);
+      });
+    }
+    wrap.querySelectorAll('button[data-subpanel]').forEach((btn) => {
+      const on = btn.dataset.subpanel === panelName;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function setAppMode(nextMode, options = {}) {
+    const mode = nextMode === 'theater' ? 'theater' : 'companion';
+    appMode = mode;
+    document.body.classList.toggle('mode-theater', mode === 'theater');
+    try { localStorage.setItem('veyra_app_mode', mode); } catch (_) { /* 忽略 */ }
+
+    if (modeSwitchEl) {
+      modeSwitchEl.querySelectorAll('button[data-app-mode]').forEach((btn) => {
+        const on = btn.dataset.appMode === mode;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    document.querySelectorAll('.rail-item[data-mode-group]').forEach((btn) => {
+      btn.hidden = btn.dataset.modeGroup !== mode;
+    });
+
+    if (mode === 'theater') {
+      // 剧场专用：本地打包的 jQuery 3.7.1（伙伴模式一行都不加载）。
+      // 这里只负责“一进剧场就开始拉”，等它挂好再跑扩展的时序在 theater-ui / theater-extensions 里。
+      const jq = window.VeyraTheater && window.VeyraTheater.jquery;
+      if (jq && typeof jq.ensure === 'function') {
+        jq.ensure().catch((err) => console.warn('[Theater] 本地 jQuery 加载失败：', err));
+      }
+    }
+
+    if (!options.skipPanel) {
+      const cur = panelEl.dataset.panel || 'chat';
+      if (mode === 'theater' && !isTheaterPanel(cur)) {
+        setPanel('theater-chat');
+      } else if (mode === 'companion' && isTheaterPanel(cur)) {
+        if (theaterCtrl && typeof theaterCtrl.destroyRunners === 'function') {
+          theaterCtrl.destroyRunners();
+        }
+        setPanel('chat');
+      }
+    }
+  }
+
+  if (modeSwitchEl) {
+    modeSwitchEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-app-mode]');
+      if (btn) setAppMode(btn.dataset.appMode);
+    });
+  }
+
   function setPanel(name, options = {}) {
+    if (isTheaterPanel(name) && appMode !== 'theater') {
+      setAppMode('theater', { skipPanel: true });
+    } else if (!isTheaterPanel(name) && appMode !== 'companion') {
+      setAppMode('companion', { skipPanel: true });
+    }
     if (mobileBack) mobileBack.notePanel(name, Boolean(options && options.fromBack));
     stopGamesPoll();
     panelEl.dataset.panel = name;
+    if (name !== 'theater-chat') panelEl.classList.remove('panel-theater-stage');
     document.title = PANEL_TITLES[name] || 'Veyra · 本地对话';
+    const railTarget = PANEL_PARENT_RAIL[name] || name;
     document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.panel === name);
+      btn.classList.toggle('active', btn.dataset.panel === railTarget);
     });
     const chat = name === 'chat';
     logEl.hidden = !chat;
     footerEl.hidden = !chat;
     panelEl.hidden = chat;
+    renderSubtabs(name);
     if (chat) {
       panelEl.classList.remove('is-entering');
       if (chatBottomPending) {
@@ -1020,6 +1147,10 @@ if ('serviceWorker' in navigator) {
     panelEl.classList.remove('is-entering');
     void panelEl.offsetWidth;
     panelEl.classList.add('is-entering');
+    if (name === 'theater-chat') return theaterCtrl && theaterCtrl.renderTheaterChat();
+    if (name === 'theater-cards') return theaterCtrl && theaterCtrl.renderTheaterCards();
+    if (name === 'theater-lorebooks') return theaterCtrl && theaterCtrl.renderTheaterLorebooks();
+    if (name === 'theater-settings') return theaterCtrl && theaterCtrl.renderTheaterSettings();
     if (name === 'start') return renderStart();
     if (name === 'habits') return renderHabits();
     if (name === 'appearance') return renderAppearance();
@@ -1215,7 +1346,10 @@ if ('serviceWorker' in navigator) {
     connect();
     ping();
     input.focus();
-    // 支持用 #settings 直接打开设置（也方便截图/排查）
+    // 支持用 #settings / #theater 直接打开对应模式（也方便截图/排查）
+    let savedMode = 'companion';
+    try { savedMode = localStorage.getItem('veyra_app_mode') || 'companion'; } catch (_) { /* 忽略 */ }
     if (location.hash === '#settings') openSettings();
+    else if (location.hash === '#theater' || savedMode === 'theater') setAppMode('theater');
   })();
 })();

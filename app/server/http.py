@@ -33,6 +33,9 @@ class Router:
     def post(self, path: str):
         return self._register("POST", path)
 
+    def put(self, path: str):
+        return self._register("PUT", path)
+
     def delete(self, path: str):
         return self._register("DELETE", path)
 

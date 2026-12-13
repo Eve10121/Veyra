@@ -9,3 +9,6 @@ dist/
 
 # 机器相关的 SDK 路径
 android/local.properties
+
+# 构建/调试输出（不提交）
+*.log

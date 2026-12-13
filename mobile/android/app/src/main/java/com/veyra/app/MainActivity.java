@@ -32,8 +32,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        // 局域网自动发现走 Capacitor 插件（LanFinderPlugin）：必须在 super.onCreate 之前注册
+        // 局域网自动发现、离线剧场流式直连、离线扩展直装走 Capacitor 插件：必须在 super.onCreate 之前注册
         registerPlugin(LanFinderPlugin.class);
+        registerPlugin(NativeLlmPlugin.class);
+        registerPlugin(NativeExtInstallerPlugin.class);
         super.onCreate(savedInstanceState);
         attachNativeMicBridge();
         clearPageCacheOnUpgrade();
@@ -134,7 +136,7 @@ public class MainActivity extends BridgeActivity {
             endpointSwitcher.probeOnResume();
         }
         resync();
-        checkUpdate(); // 内部有一小时节流，回前台顺手看一眼
+        checkUpdate(); // 内部有 5 分钟节流，回前台顺手看一眼
     }
 
     /** 路由探活器选出可用地址：按当前页面状态决定是否无感切源并弹 2 秒轻提示。 */
@@ -149,6 +151,12 @@ public class MainActivity extends BridgeActivity {
         }
         String local = bridge.getLocalUrl();
         String cur = web.getUrl();
+        boolean onOfflineTheater = cur != null && cur.contains("/theater/");
+        if (onOfflineTheater) {
+            initialAutoConnectPending = false;
+            showSwitchBanner("电脑已上线，可随时切回伙伴模式");
+            return;
+        }
         boolean onConnectPage = local != null && cur != null && cur.startsWith(local);
 
         if (onConnectPage) {

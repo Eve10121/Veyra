@@ -36,7 +36,7 @@ from paths import DATA_DIR
 ROOT = DATA_DIR / "backups"
 
 # 进备份的顶层目录（相对 data\）
-BACKUP_DIRS = ("memory", "persona", "config", "extensions")
+BACKUP_DIRS = ("memory", "persona", "config", "extensions", "theater")
 
 # 在 config\ 里永远不带的两个：密钥和访问令牌
 SKIP_NAMES = {"secret.json", "server.token"}
@@ -68,7 +68,7 @@ def _should_skip(rel: Path) -> bool:
     if any(part in SKIP_PARTS for part in parts):
         return True
     name = rel.name
-    if parts[0] == "config" and name in SKIP_NAMES:
+    if parts[0] in {"config", "theater"} and name in SKIP_NAMES:
         return True
     if ".bak-" in name:
         return True

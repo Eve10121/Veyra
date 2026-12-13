@@ -39,7 +39,9 @@ final class UpdateChecker {
     private static final String TAG = "VeyraUpdate";
     private static final String PREFS = "CapacitorStorage";
     private static final String KEY_URL = "server_url";
-    private static final long THROTTLE_MS = 60L * 60L * 1000L; // 一小时最多查一次
+    // 进程活着时最多每 5 分钟查一次（以前是 1 小时：电脑刚打完包、手机又在后台挂着时，
+    // 回前台那次检查会被节流掉，看起来像「没收到更新推送」）。进程被杀重开时会立刻查。
+    private static final long THROTTLE_MS = 5L * 60L * 1000L;
     private static final String GITHUB_LATEST =
             "https://api.github.com/repos/Eve10121/Veyra/releases/latest";
     private static final String UA = "Veyra-Android";

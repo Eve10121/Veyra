@@ -1,0 +1,338 @@
+package com.veyra.app;
+
+import android.util.Log;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 原生 OpenAI 兼容 SSE 流式请求桥（供离线手机剧场直连任意大模型 API）。
+ *
+ * 彻底绕过 Android WebView 的 CORS 跨域拦截，不引入任何第三方依赖。
+ * 通过 notifyListeners("llmChunk", ...) 逐块回传 delta / done / error 事件。
+ */
+@CapacitorPlugin(name = "NativeLlm")
+public class NativeLlmPlugin extends Plugin {
+
+    private static final String TAG = "VeyraNativeLlm";
+    private static final String EVENT_CHUNK = "llmChunk";
+
+    private static final class ActiveStream {
+        final AtomicBoolean aborted = new AtomicBoolean(false);
+        volatile HttpURLConnection conn;
+    }
+
+    private final ConcurrentHashMap<String, ActiveStream> active = new ConcurrentHashMap<>();
+
+    @PluginMethod
+    public void stream(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            call.reject("缺少请求地址 url");
+            return;
+        }
+        String url = rawUrl.trim();
+        String body = call.getString("body", "");
+        JSObject headersObj = call.getObject("headers", new JSObject());
+        String reqId = call.getString("requestId", "");
+        if (reqId == null || reqId.trim().isEmpty()) {
+            reqId = "mth_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        }
+        final String requestId = reqId.trim();
+
+        ActiveStream slot = new ActiveStream();
+        active.put(requestId, slot);
+
+        JSObject ack = new JSObject();
+        ack.put("started", true);
+        ack.put("requestId", requestId);
+        call.resolve(ack);
+
+        Thread worker = new Thread(() -> runStream(requestId, url, headersObj, body, slot),
+                "veyra-llm-" + requestId);
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    @PluginMethod
+    public void abort(PluginCall call) {
+        String reqId = call.getString("requestId", "");
+        boolean cancelled = false;
+        if (reqId != null && !reqId.trim().isEmpty()) {
+            ActiveStream slot = active.get(reqId.trim());
+            if (slot != null) {
+                slot.aborted.set(true);
+                cancelled = true;
+                HttpURLConnection conn = slot.conn;
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("aborted", cancelled);
+        call.resolve(ret);
+    }
+
+    /**
+     * 通用原生 HTTP JSON 请求桥（供 Phase 3 手机离线剧场向电脑端执行增量同步与配置导入，
+     * 绕过 WebView 跨源限制，且不附带浏览器 Origin 头）。
+     */
+    @PluginMethod
+    public void request(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            call.reject("缺少请求地址 url");
+            return;
+        }
+        final String urlStr = rawUrl.trim();
+        final String method = call.getString("method", "GET").trim().toUpperCase();
+        final JSObject headersObj = call.getObject("headers", new JSObject());
+        final String body = call.getString("body", "");
+
+        Thread worker = new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod(method);
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(45_000);
+                conn.setDoInput(true);
+                if (headersObj != null) {
+                    Iterator<String> keys = headersObj.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        String v = headersObj.optString(k, "");
+                        if (k != null && !k.trim().isEmpty() && v != null && !v.isEmpty()) {
+                            conn.setRequestProperty(k.trim(), v);
+                        }
+                    }
+                }
+                if ("POST".equals(method) || "PUT".equals(method)) {
+                    conn.setDoOutput(true);
+                    byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(payload.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(payload);
+                        out.flush();
+                    }
+                }
+                int status = conn.getResponseCode();
+                InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                if (stream != null) {
+                    try (BufferedReader r = new BufferedReader(
+                            new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = r.readLine()) != null) {
+                            sb.append(line).append('\n');
+                        }
+                    }
+                }
+                JSObject res = new JSObject();
+                res.put("status", status);
+                res.put("body", sb.toString().trim());
+                call.resolve(res);
+            } catch (Exception exc) {
+                Log.w(TAG, "原生 HTTP 请求异常：" + exc);
+                call.reject("无法连接电脑端：" + exc.getMessage());
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }, "veyra-sync-http");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void runStream(String requestId, String urlStr, JSObject headersObj, String body,
+                           ActiveStream slot) {
+        StringBuilder full = new StringBuilder();
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            slot.conn = conn;
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(20_000);
+            conn.setReadTimeout(120_000);
+            conn.setDoInput(true);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "text/event-stream");
+
+            if (headersObj != null) {
+                Iterator<String> keys = headersObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = headersObj.optString(k, "");
+                    if (k != null && !k.trim().isEmpty() && v != null && !v.isEmpty()) {
+                        conn.setRequestProperty(k.trim(), v);
+                    }
+                }
+            }
+
+            byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+                out.flush();
+            }
+
+            int status = conn.getResponseCode();
+            if (status >= 400) {
+                String errBody = readError(conn.getErrorStream());
+                String msg = "模型接口返回错误（HTTP " + status + "）"
+                        + (errBody.isEmpty() ? "" : "：" + errBody);
+                emitError(requestId, msg);
+                return;
+            }
+
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (slot.aborted.get()) {
+                        break;
+                    }
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.startsWith(":")) {
+                        continue;
+                    }
+                    if (!trimmed.startsWith("data:")) {
+                        continue;
+                    }
+                    String dataStr = trimmed.substring(5).trim();
+                    if ("[DONE]".equals(dataStr)) {
+                        break;
+                    }
+                    try {
+                        JSONObject chunk = new JSONObject(dataStr);
+                        JSONArray choices = chunk.optJSONArray("choices");
+                        if (choices == null || choices.length() == 0) {
+                            continue;
+                        }
+                        JSONObject first = choices.optJSONObject(0);
+                        if (first == null) {
+                            continue;
+                        }
+                        JSONObject delta = first.optJSONObject("delta");
+                        if (delta == null) {
+                            continue;
+                        }
+                        if (!delta.isNull("content")) {
+                            String piece = delta.optString("content", "");
+                            if (!piece.isEmpty()) {
+                                full.append(piece);
+                                emitDelta(requestId, piece);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // 跳过非标准心跳或残缺帧
+                    }
+                }
+            }
+
+            emitDone(requestId, full.toString(), slot.aborted.get());
+        } catch (Exception exc) {
+            if (slot.aborted.get()) {
+                emitDone(requestId, full.toString(), true);
+            } else {
+                Log.w(TAG, "流式请求异常：" + exc);
+                emitError(requestId, "网络请求失败：" + exc.getMessage());
+            }
+        } finally {
+            active.remove(requestId);
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private String readError(InputStream errStream) {
+        if (errStream == null) {
+            return "";
+        }
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(errStream, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null && sb.length() < 320) {
+                sb.append(line);
+            }
+            return sb.toString().trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private void emitDelta(String requestId, String text) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "delta");
+        ev.put("text", text);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
+    private void emitDone(String requestId, String text, boolean aborted) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "done");
+        ev.put("text", text);
+        ev.put("aborted", aborted);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
+    private void emitError(String requestId, String error) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "error");
+        ev.put("error", error);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        for (ActiveStream slot : active.values()) {
+            slot.aborted.set(true);
+            HttpURLConnection conn = slot.conn;
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        active.clear();
+        super.handleOnDestroy();
+    }
+}

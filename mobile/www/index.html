@@ -78,12 +78,34 @@
   .hint code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
   .err { margin-top: 14px; font-size: 13px; color: #d9534f; }
   .cur { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); word-break: break-all; }
+  .offline-box {
+    margin-bottom: 20px;
+    padding: 14px;
+    border-radius: 14px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .offline-box .offline-title { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
+  .offline-box .offline-desc { font-size: 12px; color: var(--muted); margin: 0; }
+  .offline-box button { flex: 0 0 auto; padding: 9px 14px; font-size: 13.5px; }
 </style>
 </head>
 <body>
 <main class="card">
   <h1>Veyra</h1>
-  <p class="sub">连到电脑上那台 Veyra。手机和电脑共用同一段对话。</p>
+  <p class="sub">连到电脑进入伙伴模式；电脑离线时，可直接进入手机本地离线剧场。</p>
+
+  <div class="offline-box">
+    <div>
+      <p class="offline-title">离线剧场模式</p>
+      <p class="offline-desc">无需电脑开机，本地导入酒馆角色卡直连大模型聊天</p>
+    </div>
+    <button id="openOfflineTheater" type="button">进入剧场</button>
+  </div>
 
   <div class="slot">
     <label for="lan" id="lanLabel">局域网地址（在家优先）</label>
@@ -249,6 +271,12 @@
 
   $lanGo.addEventListener('click', () => connect('lan'));
   $tsGo.addEventListener('click', () => connect('ts'));
+  const $openTheater = document.getElementById('openOfflineTheater');
+  if ($openTheater) {
+    $openTheater.addEventListener('click', () => {
+      location.href = './theater/index.html';
+    });
+  }
 
   // —— 局域网自动发现 ——
   // 电脑每 3 秒往 udp/47667 广播一次自己的地址；原生插件 LanFinder 收到就返回。

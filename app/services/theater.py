@@ -1,0 +1,934 @@
+r"""剧场模式（Theater / RP）后端服务：与伙伴主记忆与现实工具彻底隔离。
+
+设计原则：
+- 零新增 Python 依赖：直接使用标准库与现有 httpx + agent_core.proxy。
+- 彻底隔离：绝不导入 agent_service、memory、session_service、pet_controller、
+  proactive_web 或任何工具注册表；请求大模型时绝不传 tools。
+- 无损存盘：角色卡按同步外层包装存放在 data/theater/cards/<id>.json，
+  原样保留整个 Card V2/V3 data 对象（包括 character_book、alternate_greetings、
+  system_prompt、post_history_instructions、extensions 等未知字段）。
+- 密钥隔离：剧场独立 API Key 单独存放在 data/theater/secret.json，不随备份导出，
+  接口只返回掩码与 has_api_key 标记。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+import httpx
+
+from agent_core import proxy as net_proxy
+from agent_core.config import completions_url
+from paths import THEATER_DIR
+from services import theater_lorebooks, theater_presets
+
+logger = logging.getLogger("services.theater")
+
+# 测试中可 monkeypatch theater.ROOT 以完全隔离在临时目录
+ROOT: Path = THEATER_DIR
+
+_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+MAX_AVATAR_URL_CHARS = 10_000_000  # ~7.5 MB base64 Data URL
+MAX_BG_URL_CHARS = 10_000_000      # ~7.5 MB base64 Data URL
+MAX_CARD_JSON_BYTES = 50 * 1024 * 1024
+MAX_SESSION_JSON_BYTES = 50 * 1024 * 1024
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "use_companion_api": True,
+    "base_url": "",
+    "model": "",
+    "temperature": 0.9,
+    "top_p": 0.95,
+    "max_tokens": 2048,
+    "user_name": "你",
+    "user_persona": "",
+    "system_override": "",
+    "proxy_mode": "system",
+    "proxy_url": "",
+    "regex_scripts": [],
+    "active_preset_id": "",
+}
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_ABORTS: dict[str, threading.Event] = {}
+
+
+def _root() -> Path:
+    return Path(ROOT)
+
+
+def _cards_dir() -> Path:
+    return _root() / "cards"
+
+
+def _sessions_dir() -> Path:
+    return _root() / "sessions"
+
+
+def _config_file() -> Path:
+    return _root() / "config.json"
+
+
+def _secret_file() -> Path:
+    return _root() / "secret.json"
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _clean_id(raw: Any, prefix: str) -> str:
+    text = str(raw or "").strip()
+    if text:
+        if not _SAFE_ID_RE.match(text):
+            raise ValueError(f"非法的 ID 格式：{text!r}")
+        return text
+    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(raw, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json_file(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _mask_secret(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 8:
+        return "****"
+    return f"{text[:4]}…{text[-4:]}"
+
+
+def _clean_data_url(raw: Any, max_chars: int) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if len(text) > max_chars:
+        raise ValueError("图片体积超出限制，请压缩后再试")
+    # 仅允许安全位图 Data URL，拒绝 svg/javascript 等脚本协议
+    lower = text[:40].lower()
+    if not (
+        lower.startswith("data:image/png;base64,")
+        or lower.startswith("data:image/jpeg;base64,")
+        or lower.startswith("data:image/webp;base64,")
+        or lower.startswith("data:image/gif;base64,")
+    ):
+        raise ValueError("仅支持 PNG / JPEG / WebP / GIF 格式图片")
+    return text
+
+
+# ── 角色卡（Card V2 / V3 无损存盘）───────────────────────────────────────────
+
+
+def list_cards(*, include_deleted: bool = False) -> list[dict[str, Any]]:
+    folder = _cards_dir()
+    if not folder.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for file in sorted(folder.glob("*.json")):
+        obj = _read_json_file(file)
+        if not obj or not obj.get("id"):
+            continue
+        if obj.get("deleted") and not include_deleted:
+            continue
+        items.append(obj)
+    items.sort(key=lambda x: int(x.get("updated_at") or 0), reverse=True)
+    return items
+
+
+def get_card(card_id: str) -> dict[str, Any] | None:
+    cid = _clean_id(card_id, "card")
+    return _read_json_file(_cards_dir() / f"{cid}.json")
+
+
+def save_card(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("角色卡数据必须是对象")
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_CARD_JSON_BYTES:
+        raise ValueError("角色卡体积超过 50 MB 上限")
+
+    cid = _clean_id(payload.get("id"), "card")
+    existing = _read_json_file(_cards_dir() / f"{cid}.json") or {}
+
+    raw_data = payload.get("data")
+    if not isinstance(raw_data, dict):
+        raise ValueError("角色卡缺少 data 字段")
+    # 无损保留所有 Card V2 / V3 字段
+    data_copy = dict(raw_data)
+    name = str(data_copy.get("name") or "").strip()
+    if not name:
+        raise ValueError("角色名不能为空")
+    data_copy["name"] = name[:120]
+
+    spec = str(payload.get("spec") or existing.get("spec") or "chara_card_v2").strip()
+    if spec not in {"chara_card_v2", "chara_card_v3"}:
+        spec = "chara_card_v2"
+    spec_version = str(
+        payload.get("spec_version")
+        or existing.get("spec_version")
+        or ("3.0" if spec == "chara_card_v3" else "2.0")
+    ).strip()
+
+    if "avatar_data_url" in payload:
+        avatar_url = _clean_data_url(payload.get("avatar_data_url"), MAX_AVATAR_URL_CHARS)
+    else:
+        avatar_url = str(existing.get("avatar_data_url") or "")
+
+    now = _now_ms()
+    record: dict[str, Any] = {
+        "id": cid,
+        "spec": spec,
+        "spec_version": spec_version,
+        "data": data_copy,
+        "avatar_data_url": avatar_url,
+        "created_at": int(existing.get("created_at") or payload.get("created_at") or now),
+        "updated_at": now,
+        "deleted": False,
+    }
+    _atomic_write_json(_cards_dir() / f"{cid}.json", record)
+    return record
+
+
+def delete_card(card_id: str) -> bool:
+    cid = _clean_id(card_id, "card")
+    path = _cards_dir() / f"{cid}.json"
+    existing = _read_json_file(path)
+    if not existing:
+        return False
+    existing["deleted"] = True
+    existing["updated_at"] = _now_ms()
+    _atomic_write_json(path, existing)
+    return True
+
+
+# ── 剧场独立会话 ─────────────────────────────────────────────────────────────
+
+
+def list_sessions(*, card_id: str = "", include_deleted: bool = False) -> list[dict[str, Any]]:
+    folder = _sessions_dir()
+    if not folder.is_dir():
+        return []
+    filter_cid = str(card_id or "").strip()
+    summaries: list[dict[str, Any]] = []
+    for file in sorted(folder.glob("*.json")):
+        obj = _read_json_file(file)
+        if not obj or not obj.get("id"):
+            continue
+        if obj.get("deleted") and not include_deleted:
+            continue
+        if filter_cid and str(obj.get("card_id") or "") != filter_cid:
+            continue
+        msgs = obj.get("messages") if isinstance(obj.get("messages"), list) else []
+        last_preview = ""
+        if msgs:
+            last = msgs[-1]
+            if isinstance(last, dict):
+                swipes = last.get("swipes")
+                if isinstance(swipes, list) and swipes:
+                    idx = int(last.get("swipe_id") or 0)
+                    idx = max(0, min(len(swipes) - 1, idx))
+                    last_preview = str(swipes[idx] or "")
+                else:
+                    last_preview = str(last.get("content") or "")
+        summaries.append({
+            "id": obj["id"],
+            "card_id": str(obj.get("card_id") or ""),
+            "title": str(obj.get("title") or "未命名剧场"),
+            "message_count": len(msgs),
+            "preview": last_preview.replace("\n", " ").strip()[:80],
+            "created_at": int(obj.get("created_at") or 0),
+            "updated_at": int(obj.get("updated_at") or 0),
+            "deleted": bool(obj.get("deleted")),
+        })
+    summaries.sort(key=lambda x: int(x.get("updated_at") or 0), reverse=True)
+    return summaries
+
+
+def get_session(session_id: str) -> dict[str, Any] | None:
+    sid = _clean_id(session_id, "sess")
+    return _read_json_file(_sessions_dir() / f"{sid}.json")
+
+
+def _clean_messages(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in {"user", "assistant", "system"}:
+            continue
+        content = str(item.get("content") or "")
+        msg: dict[str, Any] = {
+            "id": str(item.get("id") or f"m_{uuid.uuid4().hex[:10]}")[:64],
+            "role": role,
+            "content": content,
+            "created_at": int(item.get("created_at") or _now_ms()),
+        }
+        swipes = item.get("swipes")
+        if isinstance(swipes, list) and swipes:
+            msg["swipes"] = [str(s or "") for s in swipes]
+            idx = int(item.get("swipe_id") or 0)
+            msg["swipe_id"] = max(0, min(len(msg["swipes"]) - 1, idx))
+            msg["content"] = msg["swipes"][msg["swipe_id"]]
+        if item.get("is_greeting"):
+            msg["is_greeting"] = True
+        if isinstance(item.get("extra"), dict):
+            msg["extra"] = dict(item["extra"])
+        if isinstance(item.get("variables"), dict):
+            msg["variables"] = dict(item["variables"])
+        if item.get("send_date"):
+            msg["send_date"] = str(item["send_date"])[:80]
+        if item.get("name"):
+            msg["name"] = str(item["name"])[:120]
+        cleaned.append(msg)
+    return cleaned
+
+
+def save_session(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("会话数据必须是对象")
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_SESSION_JSON_BYTES:
+        raise ValueError("会话体积超过 50 MB 上限")
+
+    sid = _clean_id(payload.get("id"), "sess")
+    existing = _read_json_file(_sessions_dir() / f"{sid}.json") or {}
+    card_id = _clean_id(payload.get("card_id") or existing.get("card_id"), "card")
+    title = str(payload.get("title") or existing.get("title") or "新剧场").strip()[:120]
+    messages = _clean_messages(
+        payload["messages"] if "messages" in payload else existing.get("messages")
+    )
+    if "bg_data_url" in payload:
+        bg_url = _clean_data_url(payload.get("bg_data_url"), MAX_BG_URL_CHARS)
+    else:
+        bg_url = str(existing.get("bg_data_url") or "")
+
+    if "chat_metadata" in payload and isinstance(payload.get("chat_metadata"), dict):
+        chat_meta = dict(payload["chat_metadata"])
+    elif "chatMetadata" in payload and isinstance(payload.get("chatMetadata"), dict):
+        chat_meta = dict(payload["chatMetadata"])
+    else:
+        chat_meta = dict(existing.get("chat_metadata") or {})
+
+    now = _now_ms()
+    record: dict[str, Any] = {
+        "id": sid,
+        "card_id": card_id,
+        "title": title,
+        "messages": messages,
+        "bg_data_url": bg_url,
+        "chat_metadata": chat_meta,
+        "created_at": int(existing.get("created_at") or payload.get("created_at") or now),
+        "updated_at": now,
+        "deleted": False,
+    }
+    _atomic_write_json(_sessions_dir() / f"{sid}.json", record)
+    return record
+
+
+def delete_session(session_id: str) -> bool:
+    sid = _clean_id(session_id, "sess")
+    path = _sessions_dir() / f"{sid}.json"
+    existing = _read_json_file(path)
+    if not existing:
+        return False
+    existing["deleted"] = True
+    existing["updated_at"] = _now_ms()
+    _atomic_write_json(path, existing)
+    return True
+
+
+# ── 剧场独立配置与密钥 ───────────────────────────────────────────────────────
+
+
+def _load_raw_config() -> dict[str, Any]:
+    saved = _read_json_file(_config_file()) or {}
+    merged = dict(DEFAULT_CONFIG)
+    for key, default_val in DEFAULT_CONFIG.items():
+        if key in saved and saved[key] is not None:
+            merged[key] = saved[key]
+    return merged
+
+
+def _load_secret() -> dict[str, str]:
+    saved = _read_json_file(_secret_file()) or {}
+    return {"api_key": str(saved.get("api_key") or "").strip()}
+
+
+def get_config() -> dict[str, Any]:
+    cfg = _load_raw_config()
+    sec = _load_secret()
+    api_key = sec.get("api_key", "")
+    return {
+        **cfg,
+        "has_api_key": bool(api_key),
+        "api_key_masked": _mask_secret(api_key),
+    }
+
+
+def save_config(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("配置必须是对象")
+    cfg = _load_raw_config()
+    if "use_companion_api" in payload:
+        cfg["use_companion_api"] = bool(payload["use_companion_api"])
+    if "base_url" in payload:
+        cfg["base_url"] = str(payload["base_url"] or "").strip()[:300]
+    if "model" in payload:
+        cfg["model"] = str(payload["model"] or "").strip()[:120]
+    if "temperature" in payload:
+        try:
+            cfg["temperature"] = max(0.0, min(2.0, float(payload["temperature"])))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("temperature 必须是 0 到 2 之间的数字") from exc
+    if "top_p" in payload:
+        try:
+            cfg["top_p"] = max(0.01, min(1.0, float(payload["top_p"])))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("top_p 必须是 0.01 到 1 之间的数字") from exc
+    if "max_tokens" in payload:
+        try:
+            cfg["max_tokens"] = max(64, min(32768, int(payload["max_tokens"])))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("max_tokens 必须是 64 到 32768 之间的整数") from exc
+    if "user_name" in payload:
+        cfg["user_name"] = str(payload["user_name"] or "").strip()[:60] or "你"
+    if "user_persona" in payload:
+        cfg["user_persona"] = str(payload["user_persona"] or "").strip()[:4000]
+    if "system_override" in payload:
+        cfg["system_override"] = str(payload["system_override"] or "").strip()[:8000]
+    if "proxy_mode" in payload:
+        cfg["proxy_mode"] = net_proxy.normalize_mode(str(payload["proxy_mode"] or ""))
+    if "proxy_url" in payload:
+        clean_proxy, err = net_proxy.validate_proxy_url(str(payload["proxy_url"] or ""))
+        if err:
+            raise ValueError(err)
+        cfg["proxy_url"] = clean_proxy
+    if "regex_scripts" in payload:
+        raw_scripts = payload.get("regex_scripts")
+        if not isinstance(raw_scripts, list):
+            raise ValueError("regex_scripts 必须是数组")
+        # 原样保留 SillyTavern 正则规则字段，仅过滤非 dict 项
+        cfg["regex_scripts"] = [dict(item) for item in raw_scripts if isinstance(item, dict)][:200]
+    if "active_preset_id" in payload:
+        # 空字符串表示「默认无预设」
+        cfg["active_preset_id"] = str(payload.get("active_preset_id") or "").strip()[:80]
+
+    _atomic_write_json(_config_file(), cfg)
+
+    if "api_key" in payload:
+        raw_key = str(payload.get("api_key") or "").strip()
+        # 传 "__CLEAR__" 时清空，传空字符串时保留原密钥
+        if raw_key == "__CLEAR__":
+            _atomic_write_json(_secret_file(), {"api_key": ""})
+        elif raw_key:
+            _atomic_write_json(_secret_file(), {"api_key": raw_key})
+
+    return get_config()
+
+
+# ── 独立 OpenAI 兼容流式推理（零工具、零主记忆）──────────────────────────────
+
+
+def resolve_endpoint(bridge: Any = None) -> dict[str, Any]:
+    """解析剧场实际使用的 LLM 接口，优先剧场独立配置，未配置时可复用伙伴接口。"""
+    cfg = _load_raw_config()
+    sec = _load_secret()
+
+    base_url = str(cfg.get("base_url") or "").strip()
+    api_key = str(sec.get("api_key") or "").strip()
+    model = str(cfg.get("model") or "").strip()
+    proxy_mode = str(cfg.get("proxy_mode") or "system").strip()
+    proxy_url = str(cfg.get("proxy_url") or "").strip()
+
+    use_companion = bool(cfg.get("use_companion_api", True))
+    if use_companion or (not api_key and not base_url):
+        comp_settings = None
+        if bridge is not None:
+            agent_svc = getattr(bridge, "agent_service", None)
+            comp_settings = getattr(agent_svc, "settings", None) if agent_svc else None
+        if comp_settings is not None:
+            if not base_url or use_companion:
+                base_url = str(getattr(comp_settings, "base_url", "") or base_url).strip()
+            if not api_key or use_companion:
+                api_key = str(getattr(comp_settings, "api_key", "") or api_key).strip()
+            if not model:
+                model = str(getattr(comp_settings, "model", "") or "").strip()
+            if use_companion:
+                proxy_mode = str(getattr(comp_settings, "proxy_mode", proxy_mode) or proxy_mode)
+                proxy_url = str(getattr(comp_settings, "proxy_url", proxy_url) or proxy_url)
+
+    return {
+        "base_url": base_url,
+        "api_key": api_key,
+        "model": model,
+        "temperature": float(cfg.get("temperature", 0.9)),
+        "top_p": float(cfg.get("top_p", 0.95)),
+        "max_tokens": int(cfg.get("max_tokens", 2048)),
+        "proxy_mode": proxy_mode,
+        "proxy_url": proxy_url,
+    }
+
+
+def abort_request(request_id: str) -> bool:
+    rid = str(request_id or "").strip()
+    if not rid:
+        return False
+    with _ACTIVE_LOCK:
+        ev = _ACTIVE_ABORTS.get(rid)
+    if ev is None:
+        return False
+    ev.set()
+    return True
+
+
+def _sanitize_messages_for_llm(raw_messages: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_messages, list):
+        raise ValueError("messages 必须是数组")
+    out: list[dict[str, str]] = []
+    for item in raw_messages:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in {"system", "user", "assistant"}:
+            continue
+        content = str(item.get("content") or "")
+        if not content and role == "system":
+            continue
+        out.append({"role": role, "content": content})
+    if not out:
+        raise ValueError("消息列表不能为空")
+    return out
+
+
+def _apply_sampling_extras(body: dict[str, Any], sampling: Any) -> None:
+    """把预设里的可选采样参数并进请求体（只覆盖传了非空值的字段）。"""
+    if not isinstance(sampling, dict):
+        return
+    for key in ("top_k", "frequency_penalty", "presence_penalty"):
+        raw = sampling.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            body[key] = int(raw) if key == "top_k" else float(raw)
+        except (TypeError, ValueError):
+            continue
+
+
+def stream_completion(
+    messages: list[dict[str, str]],
+    sampling: dict[str, Any] | None = None,
+    *,
+    request_id: str = "",
+    bridge: Any = None,
+    client_factory: Any = None,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """流式调用 OpenAI 兼容 /chat/completions，绝不注入 tools 或伙伴记忆。"""
+    clean_msgs = _sanitize_messages_for_llm(messages)
+    ep = resolve_endpoint(bridge=bridge)
+    if not ep["base_url"] or not ep["model"]:
+        yield ("error", {"error": "请先在「剧场设置」或伙伴「设置 → 模型连接」中配置模型与 API 地址"})
+        return
+
+    samp = sampling if isinstance(sampling, dict) else {}
+    temperature = float(samp.get("temperature", ep["temperature"]))
+    top_p = float(samp.get("top_p", ep["top_p"]))
+    max_tokens = int(samp.get("max_tokens", ep["max_tokens"]))
+    model = str(samp.get("model") or ep["model"]).strip()
+
+    url = completions_url(ep["base_url"])
+    headers = {"Content-Type": "application/json"}
+    if ep["api_key"]:
+        headers["Authorization"] = f"Bearer {ep['api_key']}"
+    if "opencode.ai" in ep["base_url"].lower():
+        headers["x-opencode-session"] = "veyra"
+
+    # 强制零工具：请求体不包含 tools / tool_choice
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": clean_msgs,
+        "temperature": max(0.0, min(2.0, temperature)),
+        "top_p": max(0.01, min(1.0, top_p)),
+        "max_tokens": max(64, min(32768, max_tokens)),
+        "stream": True,
+    }
+    _apply_sampling_extras(body, samp)
+
+    rid = str(request_id or f"th_{uuid.uuid4().hex[:12]}").strip()
+    abort_event = threading.Event()
+    with _ACTIVE_LOCK:
+        _ACTIVE_ABORTS[rid] = abort_event
+
+    full_parts: list[str] = []
+    aborted = False
+    try:
+        proxy_kw = net_proxy.httpx_kwargs(
+            url,
+            mode=ep["proxy_mode"],
+            proxy_url=ep["proxy_url"],
+        )
+        timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)
+        make_client = client_factory or (lambda: httpx.Client(timeout=timeout, **proxy_kw))
+        with make_client() as client:
+            with client.stream("POST", url, headers=headers, json=body) as resp:
+                if resp.status_code >= 400:
+                    detail = ""
+                    try:
+                        detail = resp.read().decode("utf-8", errors="replace")[:300]
+                    except Exception:  # noqa: BLE001
+                        detail = ""
+                    yield (
+                        "error",
+                        {"error": f"模型接口返回错误（HTTP {resp.status_code}）{('：' + detail) if detail else ''}"},
+                    )
+                    return
+
+                for raw_line in resp.iter_lines():
+                    if abort_event.is_set():
+                        aborted = True
+                        break
+                    line = raw_line.strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta")
+                    if not isinstance(delta, dict):
+                        continue
+                    piece = delta.get("content")
+                    if isinstance(piece, str) and piece:
+                        full_parts.append(piece)
+                        yield ("delta", {"text": piece})
+
+        yield ("done", {"text": "".join(full_parts), "aborted": aborted, "request_id": rid})
+    except httpx.HTTPError as exc:
+        logger.warning("剧场流式请求网络异常：%s", exc)
+        yield ("error", {"error": f"网络请求失败：{exc}"})
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("剧场流式请求异常")
+        yield ("error", {"error": f"生成失败：{exc}"})
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_ABORTS.pop(rid, None)
+
+
+# ── Phase 3：PC 端 ↔ 手机端可选双向增量同步（Last-Write-Wins）──────────────
+
+
+def _parse_manifest(raw_list: Any) -> dict[str, dict[str, Any]]:
+    """解析客户端提交的 [{ id, updated_at, deleted }] 摘要列表。"""
+    out: dict[str, dict[str, Any]] = {}
+    if not isinstance(raw_list, list):
+        return out
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("id") or "").strip()
+        if not raw_id or not _SAFE_ID_RE.match(raw_id):
+            continue
+        out[raw_id] = {
+            "id": raw_id,
+            "updated_at": int(item.get("updated_at") or 0),
+            "deleted": bool(item.get("deleted")),
+        }
+    return out
+
+
+def compute_sync_diff(payload: dict[str, Any]) -> dict[str, Any]:
+    """比对客户端摘要与 PC 本地记录，返回需要下发的完整记录与需要客户端上传的 ID 列表。"""
+    client_cards = _parse_manifest(payload.get("cards") if isinstance(payload, dict) else [])
+    client_sessions = _parse_manifest(payload.get("sessions") if isinstance(payload, dict) else [])
+    client_lorebooks = _parse_manifest(payload.get("lorebooks") if isinstance(payload, dict) else [])
+
+    # 卡片比对（包含软删除墓碑）
+    pc_cards = {c["id"]: c for c in list_cards(include_deleted=True)}
+    pull_cards: list[dict[str, Any]] = []
+    need_push_cards: list[str] = []
+
+    for cid, pc_rec in pc_cards.items():
+        pc_ts = int(pc_rec.get("updated_at") or 0)
+        cli = client_cards.get(cid)
+        if cli is None or pc_ts > cli["updated_at"]:
+            pull_cards.append(pc_rec)
+        elif cli["updated_at"] > pc_ts:
+            need_push_cards.append(cid)
+
+    for cid in client_cards:
+        if cid not in pc_cards:
+            need_push_cards.append(cid)
+
+    # 会话比对（包含软删除墓碑）
+    pc_sessions_dir = _sessions_dir()
+    pc_sessions: dict[str, dict[str, Any]] = {}
+    if pc_sessions_dir.is_dir():
+        for file in sorted(pc_sessions_dir.glob("*.json")):
+            obj = _read_json_file(file)
+            if obj and obj.get("id"):
+                pc_sessions[obj["id"]] = obj
+
+    pull_sessions: list[dict[str, Any]] = []
+    need_push_sessions: list[str] = []
+
+    for sid, pc_rec in pc_sessions.items():
+        pc_ts = int(pc_rec.get("updated_at") or 0)
+        cli = client_sessions.get(sid)
+        if cli is None or pc_ts > cli["updated_at"]:
+            pull_sessions.append(pc_rec)
+        elif cli["updated_at"] > pc_ts:
+            need_push_sessions.append(sid)
+
+    for sid in client_sessions:
+        if sid not in pc_sessions:
+            need_push_sessions.append(sid)
+
+    # 世界书比对（同一套 LWW + 墓碑语义）
+    pc_lorebooks = {b["id"]: b for b in theater_lorebooks.list_lorebooks(include_deleted=True)}
+    pull_lorebooks: list[dict[str, Any]] = []
+    need_push_lorebooks: list[str] = []
+
+    for lb_id, pc_rec in pc_lorebooks.items():
+        pc_ts = int(pc_rec.get("updated_at") or 0)
+        cli = client_lorebooks.get(lb_id)
+        if cli is None or pc_ts > cli["updated_at"]:
+            pull_lorebooks.append(pc_rec)
+        elif cli["updated_at"] > pc_ts:
+            need_push_lorebooks.append(lb_id)
+
+    for lb_id in client_lorebooks:
+        if lb_id not in pc_lorebooks:
+            need_push_lorebooks.append(lb_id)
+
+    # 预设比对（同一套 LWW + 墓碑语义）
+    client_presets = _parse_manifest(payload.get("presets") if isinstance(payload, dict) else [])
+    pc_presets = {p["id"]: p for p in theater_presets.list_presets(include_deleted=True)}
+    pull_presets: list[dict[str, Any]] = []
+    need_push_presets: list[str] = []
+
+    for ps_id, pc_rec in pc_presets.items():
+        pc_ts = int(pc_rec.get("updated_at") or 0)
+        cli = client_presets.get(ps_id)
+        if cli is None or pc_ts > cli["updated_at"]:
+            pull_presets.append(pc_rec)
+        elif cli["updated_at"] > pc_ts:
+            need_push_presets.append(ps_id)
+
+    for ps_id in client_presets:
+        if ps_id not in pc_presets:
+            need_push_presets.append(ps_id)
+
+    # 扩展摘要（手机端据此决定拉哪些扩展包、清哪些缓存）
+    try:
+        from services import theater_extensions as _ext  # 局部导入：theater_extensions 依赖本模块
+
+        extensions_meta = _ext.list_extensions_meta()
+    except Exception:  # noqa: BLE001 - 扩展模块异常不该拖垮同步
+        extensions_meta = []
+
+    return {
+        "pull": {
+            "cards": pull_cards,
+            "sessions": pull_sessions,
+            "lorebooks": pull_lorebooks,
+            "presets": pull_presets,
+        },
+        "need_push": {
+            "cards": need_push_cards,
+            "sessions": need_push_sessions,
+            "lorebooks": need_push_lorebooks,
+            "presets": need_push_presets,
+        },
+        "extensions_meta": extensions_meta,
+        "server_time": _now_ms(),
+    }
+
+
+def apply_sync_push(payload: dict[str, Any]) -> dict[str, int]:
+    """按 Last-Write-Wins 将客户端较新的角色卡与会话合并落盘（保留原始 updated_at 与墓碑）。"""
+    if not isinstance(payload, dict):
+        raise ValueError("同步数据必须是对象")
+
+    applied_cards = 0
+    for item in (payload.get("cards") if isinstance(payload.get("cards"), list) else []):
+        if not isinstance(item, dict):
+            continue
+        cid = _clean_id(item.get("id"), "card")
+        in_ts = int(item.get("updated_at") or _now_ms())
+        path = _cards_dir() / f"{cid}.json"
+        existing = _read_json_file(path)
+        if existing and int(existing.get("updated_at") or 0) > in_ts:
+            continue
+
+        is_deleted = bool(item.get("deleted"))
+        raw_data = item.get("data") if isinstance(item.get("data"), dict) else (existing.get("data") if existing else {})
+        avatar_raw = item.get("avatar_data_url")
+        avatar_url = _clean_data_url(avatar_raw, MAX_AVATAR_URL_CHARS) if avatar_raw else ""
+        spec = str(item.get("spec") or "chara_card_v2").strip()
+        if spec not in {"chara_card_v2", "chara_card_v3"}:
+            spec = "chara_card_v2"
+        record = {
+            "id": cid,
+            "spec": spec,
+            "spec_version": str(item.get("spec_version") or ("3.0" if spec == "chara_card_v3" else "2.0")),
+            "data": dict(raw_data),
+            "avatar_data_url": avatar_url,
+            "created_at": int(item.get("created_at") or (existing.get("created_at") if existing else in_ts)),
+            "updated_at": in_ts,
+            "deleted": is_deleted,
+        }
+        _atomic_write_json(path, record)
+        applied_cards += 1
+
+    applied_sessions = 0
+    for item in (payload.get("sessions") if isinstance(payload.get("sessions"), list) else []):
+        if not isinstance(item, dict):
+            continue
+        sid = _clean_id(item.get("id"), "sess")
+        in_ts = int(item.get("updated_at") or _now_ms())
+        path = _sessions_dir() / f"{sid}.json"
+        existing = _read_json_file(path)
+        if existing and int(existing.get("updated_at") or 0) > in_ts:
+            continue
+
+        is_deleted = bool(item.get("deleted"))
+        bg_raw = item.get("bg_data_url")
+        bg_url = _clean_data_url(bg_raw, MAX_BG_URL_CHARS) if bg_raw else ""
+        in_meta = item.get("chat_metadata")
+        if not isinstance(in_meta, dict):
+            in_meta = item.get("chatMetadata") if isinstance(item.get("chatMetadata"), dict) else (existing.get("chat_metadata", {}) if existing else {})
+        record = {
+            "id": sid,
+            "card_id": str(item.get("card_id") or (existing.get("card_id") if existing else "")).strip(),
+            "title": str(item.get("title") or (existing.get("title") if existing else "新剧场")).strip()[:120],
+            "messages": _clean_messages(item.get("messages")) if "messages" in item else (existing.get("messages", []) if existing else []),
+            "bg_data_url": bg_url,
+            "chat_metadata": dict(in_meta),
+            "created_at": int(item.get("created_at") or (existing.get("created_at") if existing else in_ts)),
+            "updated_at": in_ts,
+            "deleted": is_deleted,
+        }
+        _atomic_write_json(path, record)
+        applied_sessions += 1
+
+    applied_lorebooks = 0
+    for item in (payload.get("lorebooks") if isinstance(payload.get("lorebooks"), list) else []):
+        if not isinstance(item, dict):
+            continue
+        if theater_lorebooks.apply_sync_record(item):
+            applied_lorebooks += 1
+
+    applied_presets = 0
+    for item in (payload.get("presets") if isinstance(payload.get("presets"), list) else []):
+        if not isinstance(item, dict):
+            continue
+        if theater_presets.apply_sync_record(item):
+            applied_presets += 1
+
+    return {
+        "cards": applied_cards,
+        "sessions": applied_sessions,
+        "lorebooks": applied_lorebooks,
+        "presets": applied_presets,
+    }
+
+
+def complete_once(
+    messages: list[dict[str, str]],
+    sampling: dict[str, Any] | None = None,
+    *,
+    bridge: Any = None,
+    client_factory: Any = None,
+) -> str:
+    """一次性非流式模型补全（供 ST 兼容层 generateRaw 使用，零工具、零主记忆）。"""
+    clean_msgs = _sanitize_messages_for_llm(messages)
+    ep = resolve_endpoint(bridge=bridge)
+    if not ep["base_url"] or not ep["model"]:
+        raise ValueError("请先在剧场设置或伙伴设置中配置模型与 API 地址")
+
+    samp = sampling if isinstance(sampling, dict) else {}
+    temperature = float(samp.get("temperature", ep["temperature"]))
+    top_p = float(samp.get("top_p", ep["top_p"]))
+    max_tokens = int(samp.get("max_tokens", ep["max_tokens"]))
+    model = str(samp.get("model") or ep["model"]).strip()
+
+    url = completions_url(ep["base_url"])
+    headers = {"Content-Type": "application/json"}
+    if ep["api_key"]:
+        headers["Authorization"] = f"Bearer {ep['api_key']}"
+    if "opencode.ai" in ep["base_url"].lower():
+        headers["x-opencode-session"] = "veyra"
+
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": clean_msgs,
+        "temperature": max(0.0, min(2.0, temperature)),
+        "top_p": max(0.01, min(1.0, top_p)),
+        "max_tokens": max(64, min(32768, max_tokens)),
+        "stream": False,
+    }
+    _apply_sampling_extras(body, samp)
+    proxy_kw = net_proxy.httpx_kwargs(url, mode=ep["proxy_mode"], proxy_url=ep["proxy_url"])
+    timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)
+    make_client = client_factory or (lambda: httpx.Client(timeout=timeout, **proxy_kw))
+    with make_client() as client:
+        resp = client.post(url, headers=headers, json=body)
+        if resp.status_code >= 400:
+            raise ValueError(f"模型接口返回错误（HTTP {resp.status_code}）：{resp.text[:300]}")
+        data = resp.json()
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices:
+            return ""
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        return str((msg or {}).get("content") or "")
+
+
+def export_mobile_api_config(bridge: Any = None) -> dict[str, Any]:
+    """导出可供手机端一键导入的剧场 API 与偏好配置（受 Token 鉴权保护）。"""
+    ep = resolve_endpoint(bridge=bridge)
+    cfg = _load_raw_config()
+    return {
+        "base_url": ep["base_url"],
+        "api_key": ep["api_key"],
+        "model": ep["model"],
+        "temperature": ep["temperature"],
+        "top_p": ep["top_p"],
+        "max_tokens": ep["max_tokens"],
+        "user_name": cfg.get("user_name", "你"),
+        "user_persona": cfg.get("user_persona", ""),
+        "system_override": cfg.get("system_override", ""),
+        "regex_scripts": cfg.get("regex_scripts", []),
+    }

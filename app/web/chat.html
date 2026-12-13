@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="/static/styles/polish-and-motion.css" />
 <link rel="stylesheet" href="/static/styles/bond.css" />
 <link rel="stylesheet" href="/static/styles/models-and-combo.css" />
+<link rel="stylesheet" href="/static/theater/theater.css" />
 </head>
 <body>
 <div class="shell">
@@ -28,19 +29,20 @@
       <span class="brand-main"><img class="brand-logo" src="/static/icons/veyra-logo.png" alt="" /><span class="brand-name">Veyra</span></span>
       <button class="rail-toggle" id="railToggle" type="button" title="收起侧边栏" aria-label="收起侧边栏"></button>
     </div>
-    <button class="rail-item active" data-panel="chat">对话</button>
-    <button class="rail-item" data-panel="start">开始</button>
-    <button class="rail-item" data-panel="habits">习惯</button>
-    <button class="rail-item" data-panel="appearance">外观</button>
-    <button class="rail-item" data-panel="models">形象</button>
-    <button class="rail-item" data-panel="voice">语音</button>
-    <button class="rail-item" data-panel="usage">用量</button>
-    <button class="rail-item" data-panel="persona">人格</button>
-    <button class="rail-item" data-panel="memory">记忆</button>
+    <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="应用模式">
+      <button type="button" class="active" data-app-mode="companion" role="tab" aria-selected="true">伙伴</button>
+      <button type="button" data-app-mode="theater" role="tab" aria-selected="false">剧场</button>
+    </div>
+    <button class="rail-item active" data-panel="chat" data-mode-group="companion">对话</button>
+    <button class="rail-item" data-panel="games" data-mode-group="companion">游戏</button>
+    <button class="rail-item" data-panel="memory" data-mode-group="companion">记忆</button>
+    <button class="rail-item" data-panel="appearance" data-mode-group="companion">外观</button>
+    <button class="rail-item" data-panel="theater-chat" data-mode-group="theater" hidden>剧场对话</button>
+    <button class="rail-item" data-panel="theater-cards" data-mode-group="theater" hidden>角色卡库</button>
+    <button class="rail-item" data-panel="theater-lorebooks" data-mode-group="theater" hidden>世界书</button>
+    <button class="rail-item" data-panel="theater-settings" data-mode-group="theater" hidden>剧场设置</button>
     <div class="rail-spacer"></div>
-    <button class="rail-item" data-panel="extensions">扩展</button>
-    <button class="rail-item" data-panel="games">游戏</button>
-    <button class="rail-item" data-panel="settings">设置</button>
+    <button class="rail-item" data-panel="settings" data-mode-group="companion">设置</button>
     <div class="rail-resizer" id="railResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整侧边栏宽度" title="拖动调整宽度（双击复位）"></div>
   </nav>
   <div class="rail-scrim" id="railScrim" aria-hidden="true"></div>
@@ -85,6 +87,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
     </button>
 
+    <div class="vp-subtabs-bar" id="panelSubtabs" hidden></div>
     <section class="panel" id="panel" hidden></section>
     <div class="hotkey-status" id="hotkeyStatus" role="status" aria-live="polite" hidden>
       <span id="hotkeyStatusText">正在倾听…（松开热键发送）</span>
@@ -207,6 +210,19 @@
 <script src="/static/features/appearance-runtime.js"></script>
 <script src="/static/features/update-prompt.js"></script>
 <script src="/static/features/mobile-back.js"></script>
+<script src="/static/theater/jquery-loader.js"></script>
+<script src="/static/theater/png-card-parser.js"></script>
+<script src="/static/theater/prompt-pipeline.js"></script>
+<script src="/static/theater/lorebook-engine.js"></script>
+<script src="/static/theater/preset-engine.js"></script>
+<script src="/static/theater/msg-edit.js"></script>
+<script src="/static/theater/display-transforms.js"></script>
+<script src="/static/theater/regex-renderer.js"></script>
+<script src="/static/theater/st-compat-shim.js"></script>
+<script src="/static/theater/tavern-script-runner.js"></script>
+<script src="/static/theater/theater-extensions.js"></script>
+<script src="/static/theater/theater-store.js"></script>
+<script src="/static/theater/theater-ui.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
