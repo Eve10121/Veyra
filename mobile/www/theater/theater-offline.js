@@ -29,6 +29,8 @@
     system_override: '',
     regex_scripts: [],
     active_preset_id: '',
+    personas: [],
+    default_persona_id: '',
   };
 
   function capPlugin(name) {
@@ -36,6 +38,27 @@
       && window.Capacitor
       && window.Capacitor.Plugins
       && window.Capacitor.Plugins[name]) || null;
+  }
+
+  /**
+   * 离线剧场的 <body> 必须带 mode-theater：theater.css 里有
+   * `body:not(.mode-theater) #top-settings-holder/#extensionsMenu { display:none!important }`，
+   * 少了这个类，柏宝书等 ST 扩展挂到顶栏的按钮就会被整块藏掉。
+   */
+  function ensureTheaterModeClass(doc) {
+    const target = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
+    if (!target || !target.body || !target.body.classList) return false;
+    try {
+      target.body.classList.add('mode-theater');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  ensureTheaterModeClass();
+  if (typeof document !== 'undefined' && document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => ensureTheaterModeClass(), { once: true });
   }
 
   function makeId(prefix) {
@@ -253,6 +276,10 @@
           chat_metadata: (payload.chat_metadata && typeof payload.chat_metadata === 'object')
             ? Object.assign({}, payload.chat_metadata)
             : (existing.chat_metadata && typeof existing.chat_metadata === 'object' ? Object.assign({}, existing.chat_metadata) : {}),
+          // 当前会话显式选的玩家马甲（空 = 自动匹配）
+          persona_id: 'persona_id' in payload
+            ? String(payload.persona_id || '').trim().slice(0, 80)
+            : String(existing.persona_id || ''),
           created_at: Number(existing.created_at || payload.created_at || now),
           updated_at: now,
           deleted: false,
@@ -313,9 +340,10 @@
           scan_depth: Number.isFinite(Number(incoming.scan_depth))
             ? Math.max(0, Math.min(64, Number(incoming.scan_depth)))
             : (Number(existing.scan_depth) >= 0 ? Number(existing.scan_depth) : 4),
+          // 0 = 不限制（酒馆约定），别用 `|| 2048` 把 0 吞掉
           token_budget: Number.isFinite(Number(incoming.token_budget))
-            ? Math.max(64, Math.min(32768, Number(incoming.token_budget)))
-            : (Number(existing.token_budget) || 2048),
+            ? Math.max(0, Math.min(1000000, Number(incoming.token_budget)))
+            : (Number.isFinite(Number(existing.token_budget)) ? Number(existing.token_budget) : 2048),
           recursive_scanning: 'recursive_scanning' in incoming
             ? Boolean(incoming.recursive_scanning)
             : (existing.recursive_scanning !== false),
@@ -488,6 +516,12 @@
           active_preset_id: 'active_preset_id' in payload
             ? String(payload.active_preset_id || '').trim()
             : (cur.active_preset_id || ''),
+          personas: Array.isArray(payload.personas)
+            ? payload.personas.filter((item) => item && typeof item === 'object')
+            : cur.personas,
+          default_persona_id: 'default_persona_id' in payload
+            ? String(payload.default_persona_id || '').trim()
+            : (cur.default_persona_id || ''),
         });
         await idbPut('meta', { key: 'config', value: next });
 
@@ -591,9 +625,13 @@
         if (ev.type === 'delta' && typeof ev.text === 'string') {
           cb.acc += ev.text;
           if (cb.onDelta) cb.onDelta(ev.text, cb.acc);
+        } else if (ev.type === 'reasoning' && typeof ev.text === 'string') {
+          cb.accReasoning += ev.text;
+          if (cb.onReasoning) cb.onReasoning(ev.text, cb.accReasoning);
         } else if (ev.type === 'done') {
           listeners.delete(ev.requestId);
-          if (cb.onDone) cb.onDone(typeof ev.text === 'string' ? ev.text : cb.acc, Boolean(ev.aborted));
+          if (typeof ev.reasoning === 'string' && ev.reasoning) cb.accReasoning = ev.reasoning;
+          if (cb.onDone) cb.onDone(typeof ev.text === 'string' ? ev.text : cb.acc, Boolean(ev.aborted), cb.accReasoning);
         } else if (ev.type === 'error') {
           listeners.delete(ev.requestId);
           if (cb.onError) cb.onError(new Error(ev.error || '生成失败'));
@@ -603,7 +641,7 @@
 
     return {
       kind: 'native-llm',
-      async stream({ messages, sampling, requestId, onDelta, onDone, onError }) {
+      async stream({ messages, sampling, requestId, onDelta, onReasoning, onDone, onError }) {
         const rid = requestId || makeId('mth');
         let reqSpec;
         try {
@@ -618,7 +656,7 @@
         const nativePlugin = capPlugin('NativeLlm');
         if (nativePlugin && typeof nativePlugin.stream === 'function') {
           ensureNativeListener(nativePlugin);
-          listeners.set(rid, { acc: '', onDelta, onDone, onError });
+          listeners.set(rid, { acc: '', accReasoning: '', onDelta, onReasoning, onDone, onError });
           try {
             await nativePlugin.stream({
               url: reqSpec.url,
@@ -637,6 +675,7 @@
         const ctrl = new AbortController();
         fetchAborts.set(rid, ctrl);
         let acc = '';
+        let accReasoning = '';
         let finished = false;
         try {
           const resp = await fetch(reqSpec.url, {
@@ -664,24 +703,34 @@
               const dataStr = line.slice(5).trim();
               if (dataStr === '[DONE]') {
                 finished = true;
-                if (onDone) onDone(acc, false);
+                if (onDone) onDone(acc, false, accReasoning);
                 return rid;
               }
               try {
                 const chunk = JSON.parse(dataStr);
-                const piece = chunk && chunk.choices && chunk.choices[0]
-                  && chunk.choices[0].delta && chunk.choices[0].delta.content;
-                if (typeof piece === 'string' && piece) {
-                  acc += piece;
-                  if (onDelta) onDelta(piece, acc);
+                const delta = chunk && chunk.choices && chunk.choices[0]
+                  && chunk.choices[0].delta;
+                if (delta && typeof delta === 'object') {
+                  const reasoning = typeof delta.reasoning_content === 'string' && delta.reasoning_content
+                    ? delta.reasoning_content
+                    : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
+                  if (reasoning) {
+                    accReasoning += reasoning;
+                    if (onReasoning) onReasoning(reasoning, accReasoning);
+                  }
+                  const piece = delta.content;
+                  if (typeof piece === 'string' && piece) {
+                    acc += piece;
+                    if (onDelta) onDelta(piece, acc);
+                  }
                 }
               } catch (_) { /* 跳过心跳 */ }
             }
           }
-          if (!finished && onDone) onDone(acc, false);
+          if (!finished && onDone) onDone(acc, false, accReasoning);
         } catch (err) {
           if (err && err.name === 'AbortError') {
-            if (!finished && onDone) onDone(acc, true);
+            if (!finished && onDone) onDone(acc, true, accReasoning);
           } else if (onError) {
             onError(err instanceof Error ? err : new Error(String(err)));
           }
@@ -982,6 +1031,7 @@
     completeWithNative,
     planExtensionSync,
     buildExtensionRecord,
+    ensureTheaterModeClass,
     parsePcServerUrl,
     getSavedPcServerUrl,
     syncWithPc,

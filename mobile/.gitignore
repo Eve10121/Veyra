@@ -12,3 +12,7 @@ android/local.properties
 
 # 构建/调试输出（不提交）
 *.log
+
+# 剧场前端由 build-apk.ps1 从 app/web/static/theater/ 同步，仓库只保留离线入口页
+www/theater/*
+!www/theater/index.html

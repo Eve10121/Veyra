@@ -22,7 +22,23 @@
    * 把 IndexedDB 里的扩展记录整理成「按 loading_order 排好的加载计划」。
    * 只保留启用的、并且真的带入口 js 代码的。
    */
-  function buildOfflineExtensionPlan(records) {
+  /**
+   * 离线扩展的模块地址：手机端没有静态服务器，Blob URL 又没法做相对解析
+   * （new URL('./index.css', blob:...) 直接抛 Invalid URL，柏宝书就是在这一步炸掉、连菜单按钮都来不及插），
+   * 所以把扩展源码里的 import.meta.url 换成一个同源的虚拟地址：
+   * 相对资源能正常解析，真正的文件读取由 installOfflineFetchBridge + 缓存 CSS 注入兜住。
+   */
+  function offlineExtensionBaseUrl(extId, jsPath, origin) {
+    const base = String(origin || (typeof location !== 'undefined' && location.origin) || 'https://veyra.offline.local');
+    return `${base.replace(/\/+$/, '')}/__veyra_ext__/${encodeURIComponent(extId)}/${String(jsPath || 'index.js').replace(/^\/+/, '')}`;
+  }
+
+  function rewriteImportMetaUrl(code, baseUrl) {
+    return String(code || '').replace(/import\.meta\.url/g, JSON.stringify(String(baseUrl || '')));
+  }
+
+  function buildOfflineExtensionPlan(records, options) {
+    const opts = options || {};
     const list = Array.isArray(records) ? records : [];
     return list
       .filter((record) => record && record.id && record.enabled !== false
@@ -32,18 +48,34 @@
         const files = (record.files && typeof record.files === 'object') ? record.files : {};
         const jsPath = stripVer(meta.js);
         const cssPath = stripVer(meta.css);
+        const baseUrl = jsPath ? offlineExtensionBaseUrl(record.id, jsPath, opts.origin) : '';
+        // 很多扩展的 manifest 不填 css（柏宝书就是），但 bundle 里带 dist/index.css：
+        // 先按入口同目录找 index.css，再退到包里任意 .css
+        let cssText = cssPath ? files[cssPath] : undefined;
+        if (typeof cssText !== 'string' && jsPath) {
+          const siblingCss = jsPath.replace(/[^/]+$/, 'index.css');
+          if (typeof files[siblingCss] === 'string') cssText = files[siblingCss];
+        }
+        if (typeof cssText !== 'string') {
+          const anyCss = Object.keys(files).find((rel) => /\.css$/i.test(rel) && typeof files[rel] === 'string');
+          if (anyCss) cssText = files[anyCss];
+        }
         return {
           id: String(record.id),
           meta,
           files,
           jsPath,
           cssPath,
+          baseUrl,
           code: jsPath ? files[jsPath] : undefined,
-          css: cssPath ? files[cssPath] : undefined,
+          css: cssText,
           loadingOrder: Number(meta.loading_order) || 100,
         };
       })
       .filter((item) => typeof item.code === 'string' && item.code.length > 0)
+      .map((item) => Object.assign({}, item, {
+        code: rewriteImportMetaUrl(item.code, item.baseUrl),
+      }))
       .sort((a, b) => a.loadingOrder - b.loadingOrder);
   }
 
@@ -112,6 +144,46 @@
       throw new Error(data.error || `请求失败（HTTP ${resp.status}）`);
     }
     return data;
+  }
+
+  // 记录扩展创建的 shadow root：扩展的 UI 与样式都住在里面，需要按 id 补一份 CSS。
+  // 挂在 root 上而不是模块闭包里，重复注入脚本时两边看到的是同一份清单。
+  function shadowRootRegistry() {
+    if (!root.__veyraShadowRoots) root.__veyraShadowRoots = [];
+    return root.__veyraShadowRoots;
+  }
+
+  function patchAttachShadow() {
+    if (typeof root === 'undefined' || !root.Element || root.__veyraShadowPatched) return;
+    const proto = root.Element.prototype;
+    if (!proto || typeof proto.attachShadow !== 'function') return;
+    root.__veyraShadowPatched = true;
+    const orig = proto.attachShadow;
+    proto.attachShadow = function patchedAttachShadow(init) {
+      const shadow = orig.call(this, init);
+      try {
+        shadowRootRegistry().push(shadow);
+      } catch (_) { /* 忽略 */ }
+      return shadow;
+    };
+  }
+
+  function injectCssIntoShadowRoots(item, fromIndex) {
+    if (!item || !item.css || typeof document === 'undefined') return 0;
+    const all = shadowRootRegistry();
+    const fresh = all.slice(Math.max(0, Number(fromIndex) || 0));
+    let applied = 0;
+    for (const shadow of fresh) {
+      try {
+        if (!shadow || shadow.querySelector(`style[data-veyra-ext-css="${item.id}"]`)) continue;
+        const style = document.createElement('style');
+        style.setAttribute('data-veyra-ext-css', item.id);
+        style.textContent = String(item.css);
+        shadow.appendChild(style);
+        applied += 1;
+      } catch (_) { /* 单个 shadow root 失败不影响其它 */ }
+    }
+    return applied;
   }
 
   function createExtensionLoader() {
@@ -257,6 +329,8 @@
       if (!item || loadedIds.has(item.id)) return;
       loadErrors.delete(item.id);
       try {
+        patchAttachShadow();
+        const shadowCursor = shadowRootRegistry().length;
         if (item.css && typeof document !== 'undefined') {
           const styleId = `veyra-ext-css-${item.id}`;
           if (!document.getElementById(styleId)) {
@@ -273,6 +347,11 @@
 
         const blobUrl = createExtensionBlobUrl(item.code);
         await import(blobUrl);
+        // 扩展常把 UI 放进自己的 shadow root（柏宝书就是），外面的 <style> 进不去，
+        // 而它自己那条 <link> 在离线虚拟地址上取不到文件，这里补一份进去
+        injectCssIntoShadowRoots(item, shadowCursor);
+        setTimeout(() => injectCssIntoShadowRoots(item, shadowCursor), 120);
+        setTimeout(() => injectCssIntoShadowRoots(item, shadowCursor), 600);
         loadedIds.add(item.id);
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
@@ -467,6 +546,9 @@
     buildOfflineExtensionPlan,
     createExtensionBlobUrl,
     matchOfflineFile,
+    offlineExtensionBaseUrl,
+    rewriteImportMetaUrl,
+    injectCssIntoShadowRoots,
   };
   T.extensions = createExtensionLoader();
 })(typeof globalThis !== 'undefined' ? globalThis : this);
