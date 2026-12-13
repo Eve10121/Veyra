@@ -1,5 +1,5 @@
 {
-    "versionCode":  87,
+    "versionCode":  88,
     "versionName":  "0.3.10",
-    "notes":  "沙盒 iframe/脚本运行器补全局 YAML（vendored js-yaml 4.1.0）"
+    "notes":  "TavernHelper 版本号/世界书动态更新 API；YAML 别名 window.YAML"
 }

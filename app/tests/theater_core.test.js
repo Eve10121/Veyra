@@ -1961,7 +1961,30 @@ function buildFakePngWithTextChunk(keyword, text) {
     );
   }
 
-  console.log('ok theater_core: 39/39 passed');
+  // 40. TavernHelper 补丁 API：版本号 + 世界书动态更新
+  {
+    const posts = [];
+    const snap = { worldbooks: { primaryName: '书A', additionalNames: [], globalNames: [], booksByName: { 书A: [{ comment: 'x', enabled: true }, { comment: 'y', enabled: true }] } } };
+    const rt = regexRenderer.createTavernHelperRuntime(snap, (msg) => posts.push(msg));
+    assert.strictEqual(rt.getTavernHelperVersion(), '4.0.0');
+    assert.strictEqual(rt.getSillyTavernVersion(), '1.13.0');
+    assert.strictEqual(rt.getTavernHelperExtensionId(), 'JS-Slash-Runner');
+    assert.strictEqual(rt.errorCatched(() => 1)(), 1);
+    assert.strictEqual(rt.errorCatched(() => { throw new Error('x'); })(), undefined);
+
+    const next = await rt.updateWorldbookWith('书A', (entries) => entries.map((e) => Object.assign({}, e, { enabled: e.comment === 'x' ? false : true })));
+    assert.strictEqual(next.length, 2);
+    assert.strictEqual(next.find((e) => e.comment === 'x').enabled, false);
+    const now = await rt.getWorldbook('书A');
+    assert.strictEqual(now.find((e) => e.comment === 'x').enabled, false, '快照要同步更新');
+    assert.ok(posts.some((m) => m.type === 'veyra-th-worldbook-replace' && m.name === '书A'), '要通知父页面落盘');
+    const created = await rt.createWorldbookEntries('书A', [{ comment: 'z' }]);
+    assert.strictEqual(created.length, 3);
+    const removed = await rt.deleteWorldbookEntries('书A', (e) => e.comment === 'z');
+    assert.strictEqual(removed.length, 2);
+  }
+
+  console.log('ok theater_core: 40/40 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

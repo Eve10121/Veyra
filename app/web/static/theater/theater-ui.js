@@ -1151,6 +1151,43 @@
       // 注册沙盒 iframe 的 TavernHelper 变量写回与 triggerSlash 父页面回调
       if (regexRenderer && typeof regexRenderer.setIframeBridgeHandlers === 'function') {
         regexRenderer.setIframeBridgeHandlers({
+          // 脚本侧 replaceWorldbook / setLorebookEntries 发过来：按名字找到世界书，写回词条并落盘
+          async onWorldbookReplace(name, entries) {
+            const bookName = String(name || '').trim();
+            if (!bookName || !Array.isArray(entries)) return;
+            const books = Array.isArray(state.lorebooks) ? state.lorebooks : [];
+            const book = books.find((b) => b && !b.deleted && String(b.name || '').trim() === bookName);
+            if (!book) return;
+            const nextEntries = entries.map((item, index) => {
+              const src = (item && typeof item === 'object') ? item : {};
+              const name2 = String(src.comment || src.name || '').trim();
+              // 按标题（无标题时按下标）对齐到本地词条，只同步脚本关心的三个字段
+              const existing = book.entries && book.entries.find
+                ? book.entries.find((e, i) => (name2
+                  ? String((e && (e.comment || e.name)) || '').trim() === name2
+                  : i === index))
+                : null;
+              const merged = Object.assign({}, existing || {}, src, { uid: (existing && existing.uid) || src.uid || index + 1 });
+              if (typeof src.enabled === 'boolean') merged.enabled = src.enabled;
+              if (typeof src.content === 'string') merged.content = src.content;
+              if (Array.isArray(src.keys)) merged.keys = src.keys.slice();
+              return merged;
+            });
+            try {
+              const saved = await storage().saveLorebook(Object.assign({}, book, { entries: nextEntries }));
+              state.lorebooks = (await storage().listLorebooks()) || state.lorebooks;
+              // 广播最新快照，其它状态栏 iframe 也跟着刷新
+              if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+                const snap = buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1));
+                regexRenderer.broadcastToIframes({ type: 'snapshot', snapshot: snap });
+              }
+              if (statusEl) statusEl.textContent = `世界书「${bookName}」已更新`;
+              return saved;
+            } catch (err) {
+              if (statusEl) statusEl.textContent = `世界书更新失败：${err && err.message ? err.message : err}`;
+              throw err;
+            }
+          },
           async onVarsUpdate(data) {
             if (!session) return;
             const opt = (data && data.option && typeof data.option === 'object') ? data.option : { type: 'chat' };

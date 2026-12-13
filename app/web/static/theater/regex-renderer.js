@@ -911,6 +911,61 @@
     };
     const getChatWorldbookName = async (_chat) => state.worldbooks.primaryName || '';
 
+    // ── 酒馆助手（JS-Slash-Runner）常用 API ──────────────────────────────
+    const getTavernHelperVersion = () => '4.0.0';
+    const getSillyTavernVersion = () => '1.13.0';
+    const getTavernHelperExtensionId = () => 'JS-Slash-Runner';
+    const getCharAvatarPath = () => String(state.cardAvatar || '');
+    const errorCatched = (fn) => (...args) => {
+      try {
+        return typeof fn === 'function' ? fn(...args) : undefined;
+      } catch (err) {
+        try {
+          if (typeof console !== 'undefined' && console.warn) console.warn('[TavernHelper] errorCatched:', err);
+        } catch (_) { /* 忽略 */ }
+        return undefined;
+      }
+    };
+
+    /** 把新的词条数组写回 state 快照，并通知父页面落盘 */
+    const replaceWorldbook = async (name, entries) => {
+      const key = String(name === undefined || name === null ? '' : name).trim();
+      if (!key) return [];
+      const list = Array.isArray(entries) ? entries.map((item) => Object.assign({}, item)) : [];
+      state.worldbooks.booksByName[key] = list;
+      if (typeof postFn === 'function') {
+        try {
+          postFn({ type: 'veyra-th-worldbook-replace', name: key, entries: cloneDeep(list) });
+        } catch (_) { /* 父页面不在也不影响脚本继续跑 */ }
+      }
+      return list;
+    };
+    const setLorebookEntries = replaceWorldbook;
+
+    const updateWorldbookWith = async (name, updater) => {
+      const entries = await getWorldbook(name);
+      let next = entries;
+      if (typeof updater === 'function') {
+        const result = await updater(entries);
+        if (Array.isArray(result)) next = result;
+      }
+      return replaceWorldbook(name, next);
+    };
+
+    const createWorldbookEntries = async (name, newEntries) => {
+      const add = Array.isArray(newEntries) ? newEntries : (newEntries ? [newEntries] : []);
+      return updateWorldbookWith(name, (entries) => (entries || []).concat(add.map((item) => Object.assign({}, item))));
+    };
+
+    const deleteWorldbookEntries = async (name, predicate) => {
+      const test = (typeof predicate === 'function') ? predicate : ((entry) => (
+        String((entry && (entry.comment || entry.name)) || '') === String(predicate || '')
+      ));
+      return updateWorldbookWith(name, (entries) => (entries || []).filter((entry, index) => {
+        try { return !test(entry, index); } catch (_) { return true; }
+      }));
+    };
+
     const waitGlobalInitialized = (name) => {
       const key = String(name || '').trim();
       if (!key) return Promise.resolve(undefined);
@@ -998,6 +1053,16 @@
       getWorldbook,
       getLorebookEntries: getWorldbook,
       getChatWorldbookName,
+      getTavernHelperVersion,
+      getSillyTavernVersion,
+      getTavernHelperExtensionId,
+      getCharAvatarPath,
+      errorCatched,
+      replaceWorldbook,
+      setLorebookEntries,
+      updateWorldbookWith,
+      createWorldbookEntries,
+      deleteWorldbookEntries,
       eventOn,
       eventMakeFirst,
       eventOnce,
@@ -1091,6 +1156,9 @@
       '"substitudeMacros","substituteMacros","triggerSlash","injectPrompts","uninjectPrompts","waitGlobalInitialized",' +
       '"getCharWorldbookNames","getCharLorebooks","getCurrentCharPrimaryLorebook","getGlobalWorldbookNames","getWorldbookNames",' +
       '"getLorebooks","getWorldbook","getLorebookEntries","getChatWorldbookName",' +
+      '"getTavernHelperVersion","getSillyTavernVersion","getTavernHelperExtensionId","getCharAvatarPath",' +
+      '"errorCatched","replaceWorldbook","setLorebookEntries","updateWorldbookWith",' +
+      '"createWorldbookEntries","deleteWorldbookEntries",' +
       '"eventOn","eventMakeFirst","eventOnce","eventOff","eventEmit"].forEach(function(k){' +
         'if(typeof window[k]==="undefined")window[k]=rt[k];' +
       '});' +
@@ -1271,6 +1339,7 @@
       onSetChatMessages: null,
       onInjectPrompts: null,
       onScriptError: null,
+      onWorldbookReplace: null,
     }, handlers || {});
   }
 
@@ -1338,7 +1407,13 @@
 
   function buildYamlScriptTag(source) {
     if (source) yamlVendorCache.text = String(source);
-    return `<script data-veyra-yaml>${String(source || yamlVendorCache.text || '').replace(/<\/script/gi, '<\\/script')}</script>`;
+    // js-yaml 的浏览器构建只挂 window.jsyaml（小写），酒馆把它别名成 window.YAML；
+    // 不补这一行，脚本里 YAML.load 一定 ReferenceError
+    const alias = '<script data-veyra-yaml-alias>(function(){' +
+      'try{if(typeof window.YAML==="undefined"){' +
+        'window.YAML=window.jsyaml||window.yaml||window.Yaml||null;' +
+      '}}catch(_){}})();</script>';
+    return `<script data-veyra-yaml>${String(source || yamlVendorCache.text || '').replace(/<\/script/gi, '<\\/script')}</script>` + alias;
   }
 
   /**
@@ -1492,6 +1567,23 @@
             data.stack || ''
           );
         } catch (_) { /* 忽略 */ }
+        return;
+      }
+      // 世界书动态更新：脚本侧 replaceWorldbook / setLorebookEntries 发过来，父页面负责落盘
+      if (data && data.type === 'veyra-th-worldbook-replace') {
+        const sink = (bridgeHandlers && typeof bridgeHandlers.onWorldbookReplace === 'function')
+          ? bridgeHandlers.onWorldbookReplace
+          : null;
+        if (sink) {
+          try {
+            Promise.resolve(sink(String(data.name || ''), Array.isArray(data.entries) ? data.entries : []))
+              .catch((err) => {
+                try { console.warn('[theater] 世界书更新落盘失败:', err); } catch (_) {}
+              });
+          } catch (err) {
+            try { console.warn('[theater] 世界书更新失败:', err); } catch (_) {}
+          }
+        }
         return;
       }
       // 虚拟存储：任何活跃剧场 iframe 都能发，先于 frameId 校验处理
