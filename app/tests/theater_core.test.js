@@ -1866,11 +1866,20 @@ function buildFakePngWithTextChunk(keyword, text) {
       frameId: 'f_vue',
       cardId: 'c_vue',
     });
-    assert.ok(doc.includes('data-veyra-vue'), '引用 Vue 的片段要内联 Vue');
+    assert.ok(doc.includes('data-veyra-vue'), '有缓存时一律内联 Vue');
     assert.ok(doc.includes('window.Vue={createApp'), '内联的是 vendored 源码');
-    // 不引用就不该带（省体积）
-    const plain = regexRenderer.buildSandboxedSrcdoc('<div>纯 HTML</div>', { frameId: 'f_plain', cardId: 'c_vue' });
-    assert.strictEqual(plain.includes('data-veyra-vue'), false);
+    // 外挂脚本（<script src>）正文里看不到 Vue，也必须带上；显式 vue:false 才不带
+    const external = regexRenderer.buildSandboxedSrcdoc('<script src="./status.js"></script>', {
+      frameId: 'f_ext',
+      cardId: 'c_vue',
+    });
+    assert.ok(external.includes('data-veyra-vue'), '外挂脚本也要有 Vue');
+    const opted = regexRenderer.buildSandboxedSrcdoc('<div>纯 HTML</div>', {
+      frameId: 'f_plain',
+      cardId: 'c_vue',
+      vue: false,
+    });
+    assert.strictEqual(opted.includes('data-veyra-vue'), false, 'vue:false 才跳过');
   }
 
   console.log('ok theater_core: 38/38 passed');

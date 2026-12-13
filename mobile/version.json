@@ -1,5 +1,5 @@
 {
-    "versionCode":  83,
+    "versionCode":  84,
     "versionName":  "0.3.10",
-    "notes":  "Vue 注入改按任意 Vue 引用探测并改为每次进剧场预读，覆盖状态栏裸引用"
+    "notes":  "状态栏 iframe 一律内联 Vue（外挂脚本也能拿到全局），修 mvu_zod.js 的 Vue is not defined"
 }

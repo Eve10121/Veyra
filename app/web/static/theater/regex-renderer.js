@@ -925,13 +925,13 @@
     const errorTrap = buildCardErrorTrapScript(frameId);
     // jQuery 必须排在 helper 之前：helper 里有个 `$` 兜底桩，
     // 真 jQuery 先到，兜底桩才不会顶掉它（见 buildTavernHelperInlineScript 的 typeof window.$ 判断）。
+    // 卡片的脚本常常是以 <script src> / 动态 import 形式外挂的，正文里看不到 "Vue"，
+    // 靠文本探测会漏（原神卡 mvu_zod.js 就是外部脚本，报 Vue is not defined）。
+    // Vue 一律给；jQuery 仍然按引用判断（87KB × 每个 iframe 太重）。
     const jqueryTag = (opts.jquery === false || !referencesJQuery(htmlFragment))
       ? ''
       : buildJQueryScriptTag({ source: opts.jquerySource });
-    // 片段里用到 Vue.* → 把 vendored Vue 3 一起内联进去（放在 helper 之前，卡片脚本才拿得到全局）
-    const vueTag = (opts.vue === false || !referencesVue(htmlFragment) || !vueVendorCache.text)
-      ? ''
-      : buildVueScriptTag(vueVendorCache.text);
+    const vueTag = (opts.vue === false || !vueVendorCache.text) ? '' : buildVueScriptTag(vueVendorCache.text);
     const headInject = storageShim + errorTrap + jqueryTag + vueTag + baseStyle + helperScript;
 
     const resizeScript =

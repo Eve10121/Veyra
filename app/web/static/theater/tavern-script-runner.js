@@ -51,10 +51,10 @@
 
     const code = escapeScriptClose((script && script.content) || '');
 
-    // 脚本里用全局 Vue 时也内联一份（MVU Zod 这类脚本会直接 new/createApp）
+    // 脚本里可能通过动态 import / <script src> 用到全局 Vue，正文探测会漏：
+    // 只要有缓存就直接给（和酒馆一致），显式 opts.vue === false 才跳过
     let vueTag = '';
-    if (regexRenderer && typeof regexRenderer.referencesVue === 'function'
-      && regexRenderer.referencesVue(code)) {
+    if (opts.vue !== false && regexRenderer && typeof regexRenderer.buildVueScriptTag === 'function') {
       vueTag = regexRenderer.buildVueScriptTag();
     }
     // 真 localStorage 会抛 SecurityError。垫片必须在桥接与卡脚本之前。
