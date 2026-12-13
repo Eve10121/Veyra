@@ -467,6 +467,23 @@
       }
       return t;
     };
+    /** 轻量深比较：脚本里 _.isEqual 主要用于变量快照对比，够用即可 */
+    function _isEqual(a, b) {
+      if (a === b) return true;
+      if (typeof a !== typeof b) return false;
+      if (a === null || b === null) return false;
+      if (typeof a !== 'object') return Number.isNaN(a) && Number.isNaN(b);
+      if (Array.isArray(a) !== Array.isArray(b)) return false;
+      if (Array.isArray(a)) {
+        if (a.length !== b.length) return false;
+        return a.every((item, i) => _isEqual(item, b[i]));
+      }
+      const ka = Object.keys(a);
+      const kb = Object.keys(b);
+      if (ka.length !== kb.length) return false;
+      return ka.every((key) => Object.prototype.hasOwnProperty.call(b, key) && _isEqual(a[key], b[key]));
+    }
+
     const lodash = {
       get: _get,
       set: _set,
@@ -476,6 +493,166 @@
       cloneDeep,
       isPlainObject: isPlain,
       has: (o, p) => _get(o, p, '__VEYRA_MISS__') !== '__VEYRA_MISS__',
+      debounce(fn, wait, options) {
+        let timer = null;
+        let lastArgs = null;
+        let lastThis = null;
+        let result;
+        let lastCallTime = 0;
+        const waitMs = Math.max(0, Number(wait) || 0);
+        const opts = options && typeof options === 'object' ? options : {};
+        const leading = opts.leading === true;
+        const trailing = opts.trailing !== false;
+        let invokedDuringWindow = false;
+
+        const invoke = () => {
+          const args = lastArgs;
+          const thisArg = lastThis;
+          lastArgs = null;
+          lastThis = null;
+          invokedDuringWindow = true;
+          result = typeof fn === 'function' ? fn.apply(thisArg, args || []) : undefined;
+          return result;
+        };
+
+        function debounced(...args) {
+          lastArgs = args;
+          lastThis = this;
+          const now = Date.now();
+          const isFirstCall = !timer;
+          if (isFirstCall && leading && (now - lastCallTime >= waitMs)) {
+            invoke();
+          }
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            timer = null;
+            const shouldTrail = trailing && !(leading && invokedDuringWindow && lastArgs === null);
+            if (shouldTrail && lastArgs) invoke();
+            invokedDuringWindow = false;
+            lastCallTime = Date.now();
+          }, waitMs);
+          if (isFirstCall) invokedDuringWindow = false;
+          lastCallTime = now;
+          return result;
+        }
+
+        debounced.cancel = () => {
+          if (timer) clearTimeout(timer);
+          timer = null;
+          lastArgs = null;
+          lastThis = null;
+          invokedDuringWindow = false;
+        };
+        debounced.flush = () => {
+          if (!timer) return result;
+          clearTimeout(timer);
+          timer = null;
+          if (lastArgs) result = invoke();
+          return result;
+        };
+        debounced.pending = () => Boolean(timer);
+        return debounced;
+      },
+      throttle(fn, wait) {
+        const waitMs = Math.max(0, Number(wait) || 0);
+        let last = 0;
+        let timer = null;
+        let lastArgs = null;
+        let lastThis = null;
+        function throttled(...args) {
+          lastArgs = args;
+          lastThis = this;
+          const now = Date.now();
+          const remaining = waitMs - (now - last);
+          if (remaining <= 0 || remaining > waitMs) {
+            last = now;
+            const args2 = lastArgs;
+            const this2 = lastThis;
+            lastArgs = null;
+            lastThis = null;
+            return typeof fn === 'function' ? fn.apply(this2, args2 || []) : undefined;
+          }
+          if (!timer) {
+            timer = setTimeout(() => {
+              timer = null;
+              last = Date.now();
+              const args2 = lastArgs;
+              const this2 = lastThis;
+              lastArgs = null;
+              lastThis = null;
+              if (args2 && typeof fn === 'function') fn.apply(this2, args2);
+            }, remaining);
+          }
+          return undefined;
+        }
+        throttled.cancel = () => {
+          if (timer) clearTimeout(timer);
+          timer = null;
+          lastArgs = null;
+          lastThis = null;
+          last = 0;
+        };
+        return throttled;
+      },
+      isEqual: _isEqual,
+      isEmpty(value) {
+        if (value === null || value === undefined) return true;
+        if (typeof value === 'string' || Array.isArray(value)) return value.length === 0;
+        if (value instanceof Map || value instanceof Set) return value.size === 0;
+        if (isPlain(value)) return Object.keys(value).length === 0;
+        return !Object.keys(Object(value)).length;
+      },
+      pick(obj, keys) {
+        const src = (obj && typeof obj === 'object') ? obj : {};
+        const list = Array.isArray(keys) ? keys : Array.prototype.slice.call(arguments, 1);
+        const out = {};
+        for (const key of list) {
+          if (Object.prototype.hasOwnProperty.call(src, key)) out[key] = src[key];
+        }
+        return out;
+      },
+      omit(obj, keys) {
+        const src = (obj && typeof obj === 'object') ? obj : {};
+        const list = Array.isArray(keys) ? keys : Array.prototype.slice.call(arguments, 1);
+        const drop = new Set(list.map(String));
+        const out = {};
+        for (const key of Object.keys(src)) {
+          if (!drop.has(String(key))) out[key] = src[key];
+        }
+        return out;
+      },
+      uniq(list) {
+        if (!Array.isArray(list)) return [];
+        return Array.from(new Set(list));
+      },
+      clamp(value, lower, upper) {
+        const num = Number(value);
+        if (!Number.isFinite(num)) return num;
+        let lo = Number(lower);
+        let hi = Number(upper);
+        if (hi === undefined || Number.isNaN(hi)) { hi = lo; lo = undefined; }
+        if (lo !== undefined && !Number.isNaN(lo) && num < lo) return lo;
+        if (hi !== undefined && !Number.isNaN(hi) && num > hi) return hi;
+        return num;
+      },
+      defaultsDeep(target, ...sources) {
+        const base = (target && typeof target === 'object') ? target : {};
+        const fill = (dst, src) => {
+          if (!src || typeof src !== 'object') return dst;
+          for (const key of Object.keys(src)) {
+            const sv = src[key];
+            const dv = dst[key];
+            if (dv === undefined) {
+              dst[key] = cloneDeep(sv);
+            } else if (isPlain(dv) && isPlain(sv)) {
+              fill(dv, sv);
+            }
+          }
+          return dst;
+        };
+        for (const src of sources) fill(base, src);
+        return base;
+      },
     };
 
     const tavern_events = {

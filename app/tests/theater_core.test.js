@@ -1882,7 +1882,76 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.strictEqual(opted.includes('data-veyra-vue'), false, 'vue:false 才跳过');
   }
 
-  console.log('ok theater_core: 38/38 passed');
+  // 39. 沙盒里的 lodash 垫片：debounce（leading/trailing/cancel/flush）与常用小函数
+  {
+    const rt = regexRenderer.createTavernHelperRuntime({ messages: [] });
+    const _ = rt._;
+    assert.strictEqual(typeof _.debounce, 'function');
+    assert.strictEqual(typeof _.throttle, 'function');
+
+    // 基础防抖：连续调用只执行最后一次
+    let calls = 0;
+    const d = _.debounce(() => { calls += 1; }, 30);
+    d(); d(); d();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.strictEqual(calls, 1, '0 延迟窗口内多次调用只执行一次');
+    assert.strictEqual(typeof d.cancel, 'function');
+    assert.strictEqual(typeof d.flush, 'function');
+
+    // cancel：取消后不再执行
+    calls = 0;
+    const d2 = _.debounce(() => { calls += 1; }, 40);
+    d2();
+    d2.cancel();
+    await new Promise((r) => setTimeout(r, 90));
+    assert.strictEqual(calls, 0, 'cancel 后不该执行');
+
+    // flush：立即执行并返回结果
+    calls = 0;
+    const d3 = _.debounce((n) => { calls += 1; return n * 2; }, 40);
+    d3(21);
+    assert.strictEqual(d3.flush(), 42, 'flush 要立刻执行并返回结果');
+    assert.strictEqual(calls, 1);
+
+    // leading：首次立即执行；trailing:false 时尾部不再补一次
+    let lead = 0;
+    const d4 = _.debounce(() => { lead += 1; }, 30, { leading: true, trailing: false });
+    d4();
+    assert.strictEqual(lead, 1, 'leading 首次立即执行');
+    await new Promise((r) => setTimeout(r, 70));
+    assert.strictEqual(lead, 1, 'trailing:false 时不该再执行一次');
+
+    // throttle：高频调用被压到窗口一次，且有 cancel
+    let thr = 0;
+    const t = _.throttle(() => { thr += 1; }, 40);
+    t(); t(); t();
+    await new Promise((r) => setTimeout(r, 90));
+    assert.ok(thr >= 1 && thr <= 2, `throttle 窗口内最多一两次，实际 ${thr}`);
+    assert.strictEqual(typeof t.cancel, 'function');
+    t.cancel();
+
+    // 小函数
+    assert.strictEqual(_.isEqual({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] }), true);
+    assert.strictEqual(_.isEqual({ a: 1 }, { a: 2 }), false);
+    assert.strictEqual(_.isEmpty({}), true);
+    assert.strictEqual(_.isEmpty({ a: 1 }), false);
+    assert.strictEqual(_.isEmpty([]), true);
+    assert.strictEqual(_.isPlainObject({}), true);
+    assert.strictEqual(_.has({ a: { b: 1 } }, 'a.b'), true);
+    assert.deepStrictEqual(_.pick({ a: 1, b: 2, c: 3 }, ['a', 'c']), { a: 1, c: 3 });
+    assert.deepStrictEqual(_.omit({ a: 1, b: 2 }, ['b']), { a: 1 });
+    assert.deepStrictEqual(_.uniq([1, 2, 2, 3, 1]), [1, 2, 3]);
+    assert.strictEqual(_.clamp(15, 0, 10), 10);
+    assert.strictEqual(_.clamp(-3, 0, 10), 0);
+    assert.deepStrictEqual(_.assign({ a: 1 }, { b: 2 }), { a: 1, b: 2 });
+    assert.deepStrictEqual(
+      _.defaultsDeep({ a: { b: 1 } }, { a: { b: 9, c: 2 } }),
+      { a: { b: 1, c: 2 } },
+      'defaultsDeep 只补空缺，不覆盖已有值'
+    );
+  }
+
+  console.log('ok theater_core: 39/39 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

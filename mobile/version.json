@@ -1,5 +1,5 @@
 {
-    "versionCode":  85,
+    "versionCode":  86,
     "versionName":  "0.3.10",
-    "notes":  "iframe 补 SillyTavern/脚本按钮桩、同卡脚本共用一个 runner iframe、COEP 改 credentialless"
+    "notes":  "沙盒 lodash 垫片补 debounce/throttle/isEqual 等常用函数"
 }
