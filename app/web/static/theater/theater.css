@@ -110,21 +110,22 @@
   }
 }
 
-/* 剧场模式激活时，隐藏伙伴专属顶栏控件与羁绊悬浮球 */
+/* 剧场模式激活时，隐藏伙伴专属顶栏控件与羁绊悬浮球。
+   只针对 PC 壳（.app > header）：手机离线剧场自己的 .m-header 要保持原样。 */
 body.mode-theater .bond-ball,
 body.mode-theater .bond-pop,
 body.mode-theater .bond-detail {
   display: none !important;
 }
 
-body.mode-theater header {
+body.mode-theater .app > header {
   display: none !important;
 }
 
 /* 手机端：侧栏是抽屉（@media ≤600px 的 .shell > .rail），汉堡键在 header 里。
    整条 header 藏掉会让抽屉再也没法打开，所以窄屏保留一条只放汉堡键的细栏。 */
 @media (max-width: 600px) {
-  body.mode-theater header {
+  body.mode-theater .app > header {
     display: flex !important;
     min-height: 46px;
     padding: 6px 10px;
@@ -134,7 +135,7 @@ body.mode-theater header {
     box-shadow: none;
   }
 
-  body.mode-theater header > *:not(.rail-open) {
+  body.mode-theater .app > header > *:not(.rail-open) {
     display: none !important;
   }
 
@@ -719,6 +720,42 @@ body.mode-theater header {
   resize: none;
   outline: none;
   max-height: 120px;
+}
+
+/* 输入条只保留外层一层胶囊：内层 textarea 在默认 / 悬停 / 聚焦态都不画任何框
+   （.panel textarea:focus 的 border-color + 3px box-shadow 会套出第二层圈） */
+.th-composer textarea#send_textarea,
+.th-composer .th-input {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  border-radius: 0;
+}
+
+.th-composer textarea#send_textarea:hover,
+.th-composer textarea#send_textarea:focus,
+.th-composer textarea#send_textarea:focus-visible,
+.th-composer .th-input:hover,
+.th-composer .th-input:focus,
+.th-composer .th-input:focus-visible {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+/* 聚焦高光只落在外层胶囊上 */
+.th-composer:focus-within {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+  background: #ffffff;
+}
+
+:root[data-mode="dark"] .th-composer:focus-within {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22);
+  background: var(--surface-input);
 }
 
 .th-send {

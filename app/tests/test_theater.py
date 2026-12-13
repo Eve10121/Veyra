@@ -1165,15 +1165,21 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     assert index.count("<svg viewBox=\"0 0 24 24\"") >= 4
     assert "installKeyboardInsetWatcher" in index
 
-    # 剧场模式会藏掉伙伴顶栏；窄屏必须留一条只放汉堡键的细栏，否则其它剧场面板的侧栏没法打开
-    assert "body.mode-theater header" in css
+    # 剧场模式会藏掉伙伴顶栏；窄屏必须留一条只放汉堡键的细栏，否则其它剧场面板的侧栏没法打开。
+    # 注意必须限定在 PC 壳（.app > header）：离线页自己的 .m-header 不能被一起藏掉，否则顶部空一块。
+    assert "body.mode-theater .app > header" in css
+    assert "body.mode-theater header {" not in css, "不能用裸 header 选择器，会误伤离线页 .m-header"
     assert "body.mode-theater .rail-open" in css
     narrow_start = css.index("@media (max-width: 600px)")
     narrow_block = css[narrow_start:narrow_start + 900]
-    assert "body.mode-theater header" in narrow_block
+    assert "body.mode-theater .app > header" in narrow_block
     assert "min-height: 46px" in narrow_block
 
-    # 手机在线剧场：汉堡键并进剧场顶栏，窄屏藏掉外层顶栏（单层）
+    # 剧场输入条只有一层胶囊：内层 textarea 在 focus 下也不许画框/阴影
+    assert ".th-composer textarea#send_textarea:focus" in css
+    assert "box-shadow: none !important" in css
+    assert ".th-composer:focus-within" in css
+    assert "#38bdf8" in css
     assert ".th-topbar .th-rail-toggle" in css
     assert ".app:has(> #panel.panel-theater-stage) > header" in css
     assert "@media (max-width: 768px)" in css

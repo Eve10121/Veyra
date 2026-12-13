@@ -1,5 +1,5 @@
 {
-    "versionCode":  78,
+    "versionCode":  80,
     "versionName":  "0.3.10",
-    "notes":  "手机在线剧场改单层顶栏：汉堡键并入剧场顶栏，窄屏收起外层 header"
+    "notes":  "剧场输入条改单层胶囊：内层 textarea 去框，聚焦高光只在外层"
 }
