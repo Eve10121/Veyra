@@ -36,20 +36,24 @@
 
   function buildRunnerSrcdoc(script, options) {
     const opts = options || {};
+    // 兼容两种入参：单个脚本对象，或「同卡所有脚本」的数组（共用一个 iframe，window.Mvu 等可互通）
+    const scripts = Array.isArray(script) ? script.filter(Boolean) : (script ? [script] : []);
+    const primary = scripts[0] || {};
     const frameId = String(opts.frameId || `thrun_${++runnerSeq}`);
     const regexRenderer = (root && root.VeyraTheater && root.VeyraTheater.regexRenderer) || null;
     const buildInlineBridge = opts.buildInlineBridge
       || (regexRenderer && regexRenderer.buildTavernHelperInlineScript);
 
     const snap = Object.assign({}, opts.snapshot || {}, {
-      scriptId: String((script && script.id) || ''),
-      scriptName: String((script && script.name) || ''),
+      scriptId: String((primary && primary.id) || ''),
+      scriptName: String((primary && primary.name) || ''),
+      scriptIds: scripts.map((sc) => String((sc && sc.id) || '')),
     });
     const bridgeTag = typeof buildInlineBridge === 'function'
       ? buildInlineBridge(frameId, snap)
       : '';
 
-    const code = escapeScriptClose((script && script.content) || '');
+    // 每条脚本的内容在 bodyTag 里逐条处理；这里不再单独取 code
 
     // 脚本里可能通过动态 import / <script src> 用到全局 Vue，正文探测会漏：
     // 只要有缓存就直接给（和酒馆一致），显式 opts.vue === false 才跳过
@@ -75,10 +79,11 @@
     // （沙盒 iframe 取不到同源 <script src>，所以内联；见 jquery-loader.js 注释。）
     let jqueryTag = '';
     if (opts.jquery !== false) {
+      const allCode = scripts.map((sc) => String((sc && sc.content) || '')).join('\n');
       const hasRef = typeof opts.referencesJQuery === 'function'
-        ? Boolean(opts.referencesJQuery(code))
+        ? Boolean(opts.referencesJQuery(allCode))
         : Boolean(regexRenderer && typeof regexRenderer.referencesJQuery === 'function'
-          && regexRenderer.referencesJQuery(code));
+          && regexRenderer.referencesJQuery(allCode));
       if (hasRef) {
         jqueryTag = typeof opts.buildJQueryTag === 'function'
           ? opts.buildJQueryTag({ source: opts.jquerySource })
@@ -101,10 +106,15 @@
       '})();' +
       '</script>';
 
-    const isMod = needsModuleScript(code);
-    const bodyTag = isMod
-      ? `<script type="module">\n${code}\n</script>`
-      : `<script>\n${code}\n</script>`;
+    // 同卡所有启用脚本按顺序注入同一个 iframe：后一条能看到前一条挂到 window 上的东西（如 Mvu）
+    const bodyTag = scripts.map((sc) => {
+      const one = escapeScriptClose((sc && sc.content) || '');
+      if (!one.trim()) return '';
+      const label = `<script>try{window.__veyraScriptId=${JSON.stringify(String((sc && sc.id) || ''))};}catch(_){}</script>`;
+      return label + (needsModuleScript(one)
+        ? `<script type="module">\n${one}\n</script>`
+        : `<script>\n${one}\n</script>`);
+    }).join('\n');
 
     return (
       '<!DOCTYPE html><html><head><meta charset="utf-8" />' +
@@ -169,22 +179,22 @@
       if (!host || !scripts.length) return 0;
 
       const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
-      for (const sc of scripts) {
-        const frameId = `thrun_${++runnerSeq}`;
-        const iframe = document.createElement('iframe');
-        iframe.className = 'th-script-runner';
-        iframe.dataset.frameId = frameId;
-        iframe.dataset.scriptId = sc.id;
-        iframe.setAttribute('sandbox', allowSameOrigin ? 'allow-scripts allow-same-origin' : 'allow-scripts');
-        iframe.style.display = 'none';
-        iframe.srcdoc = buildRunnerSrcdoc(sc, {
-          frameId,
-          snapshot,
-          buildInlineBridge: opts.buildInlineBridge,
-        });
-        host.appendChild(iframe);
-        activeFrames.push(iframe);
-      }
+      // 同一张卡的后台脚本共用一个隐藏 iframe：MVU 导出的 window.Mvu 才能被
+      // 章节注入器 / 触发清单 / 剧情锚点 等同卡脚本直接读到
+      const frameId = `thrun_${++runnerSeq}`;
+      const iframe = document.createElement('iframe');
+      iframe.className = 'th-script-runner';
+      iframe.dataset.frameId = frameId;
+      iframe.dataset.scriptIds = scripts.map((sc) => sc.id).join(',');
+      iframe.setAttribute('sandbox', allowSameOrigin ? 'allow-scripts allow-same-origin' : 'allow-scripts');
+      iframe.style.display = 'none';
+      iframe.srcdoc = buildRunnerSrcdoc(scripts, {
+        frameId,
+        snapshot,
+        buildInlineBridge: opts.buildInlineBridge,
+      });
+      host.appendChild(iframe);
+      activeFrames.push(iframe);
       return activeFrames.length;
     }
 

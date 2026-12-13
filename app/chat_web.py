@@ -123,7 +123,9 @@ class Handler(BaseHTTPRequestHandler):
         （模型、wasm、表情图都是本机的），require-corp 不会挡到东西。
         """
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        # credentialless：现代 Chromium / WebView2 下仍保留 SharedArrayBuffer 所需的 crossOriginIsolated，
+        # 又不会把第三方图床立绘拦成 NotSameOriginAfterDefaultedToSameOriginByCoep（require-corp 会）
+        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         super().end_headers()
 
     def do_GET(self) -> None:  # noqa: N802

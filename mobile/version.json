@@ -1,5 +1,5 @@
 {
-    "versionCode":  84,
+    "versionCode":  85,
     "versionName":  "0.3.10",
-    "notes":  "状态栏 iframe 一律内联 Vue（外挂脚本也能拿到全局），修 mvu_zod.js 的 Vue is not defined"
+    "notes":  "iframe 补 SillyTavern/脚本按钮桩、同卡脚本共用一个 runner iframe、COEP 改 credentialless"
 }

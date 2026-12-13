@@ -1195,7 +1195,20 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     assert "applyImportFileName" in preset_src
     assert "applyImportFileName" in ui_src
 
-    # 全局 Vue：vendored 文件要在，注入逻辑要在（MVU Zod 脚本依赖）
+    # COEP 必须是 credentialless，否则外链图床立绘被拦成 NotSameOriginAfterDefaultedToSameOriginByCoep
+    web = (root / "app" / "chat_web.py").read_text(encoding="utf-8")
+    assert 'Cross-Origin-Embedder-Policy", "credentialless"' in web
+    assert 'Cross-Origin-Embedder-Policy", "require-corp"' not in web
+
+    # 沙盒 iframe 桥接：window.SillyTavern.getContext() + 脚本按钮桩
+    rr_self = (root / "app" / "web" / "static" / "theater" / "regex-renderer.js").read_text(encoding="utf-8")
+    assert "window.SillyTavern={getContext:stContext}" in rr_self
+    assert "appendInexistentScriptButtons" in rr_self
+    assert "replaceScriptButtons" in rr_self
+    # 同卡脚本共用一个 runner iframe
+    runner_src = (root / "app" / "web" / "static" / "theater" / "tavern-script-runner.js").read_text(encoding="utf-8")
+    assert "Array.isArray(script)" in runner_src
+    assert "scriptIds" in runner_src
     vue_vendor = root / "app" / "web" / "static" / "theater" / "vendor" / "vue.global.prod.js"
     assert vue_vendor.is_file(), "缺少 vendor/vue.global.prod.js"
     assert vue_vendor.stat().st_size > 100_000

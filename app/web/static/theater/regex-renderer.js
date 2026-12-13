@@ -830,6 +830,7 @@
       tavern_events,
       _: lodash,
       z: miniZod,
+      _state: state,
       _syncSnapshot(nextSnap) {
         if (!nextSnap || typeof nextSnap !== 'object') return;
         if (Array.isArray(nextSnap.messages)) state.messages = nextSnap.messages;
@@ -877,6 +878,37 @@
       '}' +
       'window.TavernHelper=rt;' +
       'window.tavern_events=rt.tavern_events;' +
+      // 脚本按钮 API：卡片脚本常直接调用，缺了就 ReferenceError（appendExtensionsScriptButtons 等）
+      'function noopButtons(){return [];}' +
+      'window.appendInexistentScriptButtons=window.appendInexistentScriptButtons||noopButtons;' +
+      'window.replaceScriptButtons=window.replaceScriptButtons||noopButtons;' +
+      'window.getScriptButtons=window.getScriptButtons||noopButtons;' +
+      'rt.appendInexistentScriptButtons=window.appendInexistentScriptButtons;' +
+      'rt.replaceScriptButtons=window.replaceScriptButtons;' +
+      'rt.getScriptButtons=window.getScriptButtons;' +
+      // window.SillyTavern.getContext()：部分 MVU / 状态栏脚本只认这个入口，不认 TavernHelper
+      'function stChatMessage(m,i){return {name:String(m&&m.name||""),is_user:(m&&m.role)==="user",' +
+        'is_system:(m&&m.role)==="system",mes:String(m&&m.content||""),' +
+        'swipes:Array.isArray(m&&m.swipes)?m.swipes.slice():undefined,' +
+        'swipe_id:(m&&m.swipe_id)||0,extra:{variables:(m&&m.variables)||{}},id:(m&&m.id)||("m_"+i)};}' +
+      'function stContext(){' +
+        'var wb=rt.getCharWorldbookNames?rt.getCharWorldbookNames():{primary:"",additional:[]};' +
+        'return {' +
+          'chat:(rt._state&&rt._state.messages?rt._state.messages:[]).map(stChatMessage),' +
+          'chatMetadata:{variables:(rt._state&&rt._state.chatVariables)||{}},' +
+          'name1:rt._state?rt._state.userName:"",name2:rt._state?rt._state.charName:"",' +
+          'characters:[{name:rt._state?rt._state.charName:"",data:{extensions:{world:(wb&&wb.primary)||""}}}],' +
+          'characterId:0,' +
+          'eventSource:{on:rt.eventOn,once:rt.eventOnce,off:rt.eventOff,emit:rt.eventEmit,makeFirst:rt.eventMakeFirst},' +
+          'eventTypes:rt.tavern_events,event_types:rt.tavern_events,' +
+          'substituteParams:rt.substitudeMacros,substituteMacros:rt.substitudeMacros,' +
+          'saveChat:function(){return Promise.resolve();},' +
+          'saveMetadata:function(){return Promise.resolve();},' +
+          'saveMetadataDebounced:function(){return Promise.resolve();},' +
+          'getRequestHeaders:function(){return {"Content-Type":"application/json"};}' +
+        '};}' +
+      'window.SillyTavern={getContext:stContext};' +
+      'rt.getContext=stContext;' +
       '["getVariables","replaceVariables","insertOrAssignVariables","updateVariablesWith",' +
       '"getChatMessages","setChatMessages","getLastMessageId","getCurrentMessageId","getScriptId","getScriptName",' +
       '"substitudeMacros","substituteMacros","triggerSlash","injectPrompts","uninjectPrompts","waitGlobalInitialized",' +

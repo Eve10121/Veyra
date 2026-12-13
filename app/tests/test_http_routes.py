@@ -360,7 +360,7 @@ def test_http_auth_guard_enforces_token_host_and_origin():
         assert status == 200
         assert _json(body) == {"ok": True, "app": "Veyra"}
         assert headers.get("cross-origin-opener-policy") == "same-origin"
-        assert headers.get("cross-origin-embedder-policy") == "require-corp"
+        assert headers.get("cross-origin-embedder-policy") == "credentialless"
 
         # 2. 受保护接口无令牌返回 401
         status, _, body = _req(port, "GET", "/api/meta")
