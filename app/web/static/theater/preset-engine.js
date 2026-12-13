@@ -348,6 +348,21 @@
       .concat(cardScripts);
   }
 
+  /**
+   * 导入预设时用文件名补 name：酒馆预设 JSON 通常没有 name 字段，
+   * 不补的话一堆预设全显示成「导入预设」。
+   */
+  function applyImportFileName(preset, fileName) {
+    const target = (preset && typeof preset === 'object') ? preset : {};
+    const base = String(fileName || '')
+      .replace(/\.(json|txt)$/i, '')
+      .replace(/[\\/]+/g, ' ')
+      .trim();
+    const current = String(target.name || '').trim();
+    if (!current && base) target.name = base.slice(0, 120);
+    return target;
+  }
+
   return {
     SAMPLING_KEYS,
     MARKER_LABEL_MAP,
@@ -359,5 +374,6 @@
     buildMessagesWithPreset,
     extractPresetRegexScripts,
     mergeRegexScripts,
+    applyImportFileName,
   };
 });

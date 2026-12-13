@@ -921,12 +921,14 @@
     // 虚拟存储垫片必须是 <head> 第一个 <script>：早于 jQuery、桥接和角色卡自己的脚本
     const cardId = resolveCardId(opts);
     const storageShim = buildVirtualStorageShimScript(cardId, loadCardVirtualStorage(cardId));
+    // 紧跟垫片放错误捕获：卡片脚本一抛错，父页面控制台就能看到 [theater-card-iframe-err]
+    const errorTrap = buildCardErrorTrapScript(frameId);
     // jQuery 必须排在 helper 之前：helper 里有个 `$` 兜底桩，
     // 真 jQuery 先到，兜底桩才不会顶掉它（见 buildTavernHelperInlineScript 的 typeof window.$ 判断）。
     const jqueryTag = (opts.jquery === false || !referencesJQuery(htmlFragment))
       ? ''
       : buildJQueryScriptTag({ source: opts.jquerySource });
-    const headInject = storageShim + jqueryTag + baseStyle + helperScript;
+    const headInject = storageShim + errorTrap + jqueryTag + baseStyle + helperScript;
 
     const resizeScript =
       '<script data-veyra-resize>' +
@@ -951,11 +953,11 @@
     if (/<html[\s>]/i.test(frag) || /<!doctype\s+html/i.test(frag)) {
       let doc = frag;
       if (/<head[\s>]/i.test(doc)) {
-        doc = doc.replace(/<head([^>]*)>/i, `<head$1>${headInject}`);
+        doc = doc.replace(/<head([^>]*)>/i, `<head$1>${REFERRER_META}${headInject}`);
       } else if (/<html[^>]*>/i.test(doc)) {
-        doc = doc.replace(/<html([^>]*)>/i, `<html$1><head>${headInject}</head>`);
+        doc = doc.replace(/<html([^>]*)>/i, `<html$1><head>${REFERRER_META}${headInject}</head>`);
       } else {
-        doc = headInject + doc;
+        doc = REFERRER_META + headInject + doc;
       }
       if (/<\/body>/i.test(doc)) {
         doc = doc.replace(/<\/body>/i, `${resizeScript}</body>`);
@@ -968,7 +970,9 @@
     }
 
     return (
-      '<!DOCTYPE html><html><head><meta charset="utf-8" />' +
+      '<!DOCTYPE html><html><head>' +
+      REFERRER_META +
+      '<meta charset="utf-8" />' +
       '<meta name="viewport" content="width=device-width,initial-scale=1" />' +
       headInject +
       '</head><body>' +
@@ -1080,6 +1084,29 @@
   // 互动卡的「已阅读并同意」按钮就直接中断了。这里按 cardId 做父页面隔离存储 + iframe 垫片。
   // 绝不给 iframe 加 allow-same-origin（角色卡脚本就能碰到主页面的 API Key）。
   const VIRTUAL_STORAGE_MSG_TYPE = 'veyra-th-localstorage';
+  const CARD_ERR_MSG_TYPE = 'veyra-card-error';
+  // 防盗链：MVU 状态栏里很多立绘走外链图床，带 referrer 会被拒 → 随机裂图
+  const REFERRER_META = '<meta name="referrer" content="no-referrer" />';
+
+  /**
+   * 卡片 iframe 的错误透传：任何未捕获异常 / Promise 拒绝都 postMessage 给父页面，
+   * 父页面用 console.warn('[theater-card-iframe-err]', ...) 打出来，F12 直接看到行号。
+   */
+  function buildCardErrorTrapScript(frameId) {
+    return '<script data-veyra-card-error-trap>' +
+      '(function(){' +
+      `var id=${JSON.stringify(String(frameId || ''))};` +
+      `var t=${JSON.stringify(CARD_ERR_MSG_TYPE)};` +
+      'function send(p){try{p.id=id;window.parent.postMessage(p,"*");}catch(_){}}' +
+      'window.addEventListener("error",function(e){send({type:t,kind:"error",' +
+        'message:String((e&&e.message)||""),source:String((e&&e.filename)||""),' +
+        'line:(e&&e.lineno)||0,column:(e&&e.colno)||0,stack:(e&&e.error&&e.error.stack)?String(e.error.stack).slice(0,800):""});});' +
+      'window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;' +
+        'send({type:t,kind:"rejection",message:(r&&r.message)?String(r.message):String(r||""),' +
+        'stack:(r&&r.stack)?String(r.stack).slice(0,800):""});});' +
+      '})();' +
+      '</script>';
+  }
 
   function cardStorageKey(cardId) {
     return `veyra_theater_card_ls::${String(cardId || 'default')}`;
@@ -1167,8 +1194,14 @@
           'getOwnPropertyDescriptor:function(target,prop){if(typeof prop==="string"&&Object.prototype.hasOwnProperty.call(store,prop)){return {enumerable:true,configurable:true,value:store[prop]};}return Object.getOwnPropertyDescriptor(target,prop);}' +
         '});' +
       '}' +
-      'try{Object.defineProperty(window,"localStorage",{value:createVirtualStorage(initialData,true),configurable:true,enumerable:true});}catch(_){}' +
-      'try{Object.defineProperty(window,"sessionStorage",{value:createVirtualStorage({},false),configurable:true,enumerable:true});}catch(_){}' +
+      // 优先装在 window 实例上；某些 WebView 里 window 上的属性是只读 getter，
+      // 退一步装到 Window.prototype 上，保证卡片脚本拿到的 localStorage 一定是垫片
+      'var LS=createVirtualStorage(initialData,true),SS=createVirtualStorage({},false);' +
+      'function install(k,v){' +
+        'try{Object.defineProperty(window,k,{value:v,configurable:true,enumerable:true});return;}catch(_){}' +
+        'try{Object.defineProperty(Window.prototype,k,{get:function(){return v;},configurable:true,enumerable:true});}catch(__){}' +
+      '}' +
+      'install("localStorage",LS);install("sessionStorage",SS);' +
       '})();'
     );
   }
@@ -1195,6 +1228,19 @@
     listenerInstalled = true;
     window.addEventListener('message', (event) => {
       const data = event && event.data;
+      // 卡片 iframe 的报错：转成父页面控制台的一条 warn，F12 直接看到行号
+      if (data && data.type === CARD_ERR_MSG_TYPE) {
+        try {
+          console.warn(
+            '[theater-card-iframe-err]',
+            data.kind || 'error',
+            data.message || '',
+            data.source ? `${data.source}:${data.line || 0}:${data.column || 0}` : '',
+            data.stack || ''
+          );
+        } catch (_) { /* 忽略 */ }
+        return;
+      }
       // 虚拟存储：任何活跃剧场 iframe 都能发，先于 frameId 校验处理
       if (data && data.type === VIRTUAL_STORAGE_MSG_TYPE) {
         applyVirtualStorageMessage(data);
@@ -1265,6 +1311,7 @@
     applyVirtualStorageMessage,
     buildVirtualStorageShimCode,
     buildVirtualStorageShimScript,
+    buildCardErrorTrapScript,
     buildSandboxedSrcdoc,
     renderMessageWithRegex,
     setIframeBridgeHandlers,

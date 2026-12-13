@@ -1175,11 +1175,32 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     assert "body.mode-theater .app > header" in narrow_block
     assert "min-height: 46px" in narrow_block
 
-    # 剧场输入条只有一层胶囊：内层 textarea 在 focus 下也不许画框/阴影
-    assert ".th-composer textarea#send_textarea:focus" in css
-    assert "box-shadow: none !important" in css
-    assert ".th-composer:focus-within" in css
-    assert "#38bdf8" in css
+    # 输入条单层胶囊 / 卡库图标按钮不被 .panel button 的内边距挤扁
+    assert ".panel .th-card-icon-btn" in css
+    assert "padding: 0 !important" in css
+    assert "min-width: 34px" in css
+    assert ".panel .th-card-icon-btn svg" in css
+
+    # 抽屉切面板自动关闭：三个渲染入口 + destroyRunners 都要兜底
+    ui_src = (root / "app" / "web" / "static" / "theater" / "theater-ui.js").read_text(encoding="utf-8")
+    assert "function disposeTheaterSheet" in ui_src
+    assert "function closeTheaterSheet" in ui_src
+    for fn in ("async function renderTheaterCards() {", "async function renderTheaterLorebooks() {", "async function renderTheaterSettings() {"):
+        idx = ui_src.index(fn)
+        assert "disposeTheaterSheet();" in ui_src[idx:idx + 120], f"{fn} 入口要关闭抽屉"
+    assert "destroyRunners: () => {\n        disposeTheaterSheet();" in ui_src
+
+    # 预设导入用文件名命名
+    preset_src = (root / "app" / "web" / "static" / "theater" / "preset-engine.js").read_text(encoding="utf-8")
+    assert "applyImportFileName" in preset_src
+    assert "applyImportFileName" in ui_src
+
+    # iframe srcdoc：no-referrer + 错误透传 + 存储垫片退路
+    rr_src = (root / "app" / "web" / "static" / "theater" / "regex-renderer.js").read_text(encoding="utf-8")
+    assert 'name="referrer" content="no-referrer"' in rr_src
+    assert "buildCardErrorTrapScript" in rr_src
+    assert "Window.prototype" in rr_src
+    assert "[theater-card-iframe-err]" in rr_src
     assert ".th-topbar .th-rail-toggle" in css
     assert ".app:has(> #panel.panel-theater-stage) > header" in css
     assert "@media (max-width: 768px)" in css

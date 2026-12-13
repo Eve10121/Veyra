@@ -632,6 +632,28 @@
       }
     }
 
+    /** 关掉「⋯」抽屉（手机端是底部抽屉，桌面端是顶栏下拉）。 */
+    function closeTheaterSheet() {
+      if (typeof document === 'undefined') return;
+      const actions = document.getElementById('thTopActions');
+      const mask = document.getElementById('thSheetMask');
+      const moreBtn = document.getElementById('thMoreToggle');
+      if (actions) actions.classList.remove('is-open');
+      if (mask) mask.hidden = true;
+      if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
+      if (document.body) document.body.classList.remove('sheet-open');
+    }
+
+    /** 切面板/销毁时连带清理：抽屉可能挂在 body 上，不清会留在新面板上面。 */
+    function disposeTheaterSheet() {
+      closeTheaterSheet();
+      if (typeof document === 'undefined') return;
+      ['thTopActions', 'thSheetMask'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el && el.parentNode === document.body) el.remove();
+      });
+    }
+
     function paintTheaterStage(card, session) {
       const charName = (card.data && card.data.name) || '角色';
       const userName = userDisplayName(card, session);
@@ -1395,6 +1417,10 @@
             setSheetOpen(false);
           }
         });
+        // 点抽屉里的任何按钮都先收起抽屉，避免「点了换角色，抽屉还压在新面板上」
+        actionsBox.addEventListener('click', (ev) => {
+          if (ev.target && ev.target.closest && ev.target.closest('button')) closeTheaterSheet();
+        });
         // 选完东西就收起抽屉，省一次手动关闭
         actionsBox.addEventListener('change', (ev) => {
           if (ev.target && ev.target.matches('select')) setSheetOpen(false);
@@ -1549,6 +1575,7 @@
     // ── 视图 2：角色卡库 ────────────────────────────────────────────────────
 
     async function renderTheaterCards() {
+      disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
       panelEl.innerHTML = '<h2>角色卡库</h2><p class="muted">读取中…</p>';
       try {
@@ -1968,6 +1995,7 @@
     }
 
     async function renderTheaterLorebooks() {
+      disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
       panelEl.innerHTML = '<h2>世界书</h2><p class="muted">读取中…</p>';
 
@@ -2428,6 +2456,7 @@
     // ── 视图 4：剧场设置 ────────────────────────────────────────────────────
 
     async function renderTheaterSettings() {
+      disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
       panelEl.innerHTML = '<h2>剧场设置</h2><p class="muted">读取中…</p>';
       let cfg = {};
@@ -2924,7 +2953,12 @@
           for (const file of files) {
             try {
               const parsed = JSON.parse(await file.text());
-              await storage().savePreset(parsed);
+              // 酒馆预设 JSON 本身没有 name 字段，用文件名兜底，免得全叫「导入预设」
+              const engine = T.preset;
+              const named = (engine && typeof engine.applyImportFileName === 'function')
+                ? engine.applyImportFileName(parsed, file.name)
+                : parsed;
+              await storage().savePreset(named);
               added += 1;
             } catch (err) {
               setPsStatus(`${file.name}：${err && err.message ? err.message : String(err)}`, true);
@@ -3407,7 +3441,10 @@
       renderTheaterSettings,
       openCardChat,
       openCardLorebook,
-      destroyRunners: () => { if (runnerMgr) runnerMgr.destroyAll(); },
+      destroyRunners: () => {
+        disposeTheaterSheet();
+        if (runnerMgr) runnerMgr.destroyAll();
+      },
     };
   }
 

@@ -1,5 +1,5 @@
 {
-    "versionCode":  80,
+    "versionCode":  81,
     "versionName":  "0.3.10",
-    "notes":  "剧场输入条改单层胶囊：内层 textarea 去框，聚焦高光只在外层"
+    "notes":  "卡库图标按钮、预设导入命名、抽屉自动收起、iframe no-referrer 与错误透传、存储垫片退路"
 }

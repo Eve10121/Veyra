@@ -965,6 +965,25 @@ body.mode-theater .app > header {
   border-color: var(--line-strong);
 }
 
+/* PC 端 `.panel button` 的左右 padding（0,1,1）会盖掉这里的 padding:0（0,1,0），
+   把 34px 的图标按钮内部挤成 6px —— 提权并把尺寸锁死，图标也不会被压扁 */
+.panel .th-card-icon-btn,
+.th-card-icon-btn {
+  padding: 0 !important;
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  min-height: 34px !important;
+  flex: 0 0 34px;
+}
+
+.panel .th-card-icon-btn svg,
+.th-card-icon-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
 .th-card-icon-btn.is-danger:hover {
   color: var(--bad);
   background: color-mix(in srgb, var(--bad) 10%, transparent);

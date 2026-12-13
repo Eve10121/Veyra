@@ -1814,7 +1814,42 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.strictEqual(bodyClasses.has('keyboard-open'), false, 'dispose 要清掉该类');
   }
 
-  console.log('ok theater_core: 36/36 passed');
+  // 37. 预设导入用文件名命名 + 卡片 iframe 的 no-referrer / 错误透传 / 存储垫片
+  {
+    const presetEngine = require(path.join(theaterDir, 'preset-engine.js'));
+    // 酒馆预设 JSON 没有 name：用去后缀文件名兜底
+    assert.strictEqual(
+      presetEngine.applyImportFileName({}, '小猫之神-0.9.3.json').name,
+      '小猫之神-0.9.3'
+    );
+    assert.strictEqual(
+      presetEngine.applyImportFileName({}, 'D:\\presets\\冰火.json').name,
+      'D: presets 冰火'.replace(/\\\\/g, ' ')
+    );
+    // 已有 name 不覆盖
+    assert.strictEqual(
+      presetEngine.applyImportFileName({ name: '自带名字' }, 'x.json').name,
+      '自带名字'
+    );
+    // 没有文件名就保持原样
+    assert.strictEqual(presetEngine.applyImportFileName({}, '').name, undefined);
+
+    const srcdoc = regexRenderer.buildSandboxedSrcdoc('<div>状态栏</div>', {
+      frameId: 'f_err',
+      cardId: 'card_err',
+    });
+    assert.ok(srcdoc.includes('name="referrer" content="no-referrer"'), 'srcdoc 要有 no-referrer');
+    // 垫片必须排在所有卡片脚本之前
+    const shimIdx = srcdoc.indexOf('data-veyra-virtual-storage');
+    const trapIdx = srcdoc.indexOf('data-veyra-card-error-trap');
+    assert.ok(shimIdx > 0 && trapIdx > shimIdx, '垫片在最前，错误捕获紧随其后');
+    assert.ok(srcdoc.includes('Window.prototype'), 'window 上装不上时要退到 Window.prototype');
+    const trap = regexRenderer.buildCardErrorTrapScript('f_err');
+    assert.ok(trap.includes('veyra-card-error'));
+    assert.ok(trap.includes('unhandledrejection'));
+  }
+
+  console.log('ok theater_core: 37/37 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);
