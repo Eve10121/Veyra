@@ -1,5 +1,5 @@
 {
-    "versionCode":  82,
+    "versionCode":  83,
     "versionName":  "0.3.10",
-    "notes":  "沙盒 iframe / 脚本运行器补全局 Vue（vendored 3.5.13），修复 MVU Zod 脚本 ReferenceError"
+    "notes":  "Vue 注入改按任意 Vue 引用探测并改为每次进剧场预读，覆盖状态栏裸引用"
 }

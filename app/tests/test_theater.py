@@ -1195,8 +1195,15 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     assert "applyImportFileName" in preset_src
     assert "applyImportFileName" in ui_src
 
-    # iframe srcdoc：no-referrer + 错误透传 + 存储垫片退路
+    # 全局 Vue：vendored 文件要在，注入逻辑要在（MVU Zod 脚本依赖）
+    vue_vendor = root / "app" / "web" / "static" / "theater" / "vendor" / "vue.global.prod.js"
+    assert vue_vendor.is_file(), "缺少 vendor/vue.global.prod.js"
+    assert vue_vendor.stat().st_size > 100_000
+
     rr_src = (root / "app" / "web" / "static" / "theater" / "regex-renderer.js").read_text(encoding="utf-8")
+    assert "referencesVue" in rr_src
+    assert "buildVueScriptTag" in rr_src
+    assert "data-veyra-vue" in rr_src
     assert 'name="referrer" content="no-referrer"' in rr_src
     assert "buildCardErrorTrapScript" in rr_src
     assert "Window.prototype" in rr_src

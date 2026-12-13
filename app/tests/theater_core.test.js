@@ -1853,6 +1853,9 @@ function buildFakePngWithTextChunk(keyword, text) {
   {
     assert.strictEqual(regexRenderer.referencesVue('<script>Vue.createApp({}).mount("#a")</script>'), true);
     assert.strictEqual(regexRenderer.referencesVue('<script>const v = Vue.ref(1)</script>'), true);
+    // 裸引用（Vue.version / 把 Vue 传进函数）也要识别
+    assert.strictEqual(regexRenderer.referencesVue('<script>console.log(Vue.version)</script>'), true);
+    assert.strictEqual(regexRenderer.referencesVue('<script>setup(Vue)</script>'), true);
     assert.strictEqual(regexRenderer.referencesVue('<div>{{ msg }}</div>'), false);
     assert.strictEqual(typeof regexRenderer.loadVueSource, 'function');
 

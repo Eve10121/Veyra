@@ -578,11 +578,8 @@
       // 严格顺序：st-compat-shim（静态脚本，早已挂载）→ 本地 jQuery → 第三方剧场扩展。
       // 必须在画消息之前挂好：状态栏 iframe 要用加载器缓存的那份源码做内联注入。
       await ensureTheaterJQuery();
-      // 卡片/状态栏用到 Vue 时，渲染前把 vendored Vue 读进缓存（只用一次）
-      const anyVue = (state.cards || []).some((c) => c && c.data
-        && regexRenderer && typeof regexRenderer.referencesVue === 'function'
-        && (regexRenderer.referencesVue(JSON.stringify(c.data))));
-      if (anyVue) await ensureTheaterVue();
+      // 状态栏 / MVU 脚本可能在任何位置用到 Vue：每次进剧场都确保源码已缓存（只读一次）
+      await ensureTheaterVue();
       paintTheaterStage(card, state.activeSession);
       syncStContext(card, state.activeSession, true);
       if (extLoader) {

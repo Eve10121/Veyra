@@ -1092,8 +1092,9 @@
   // 防盗链：MVU 状态栏里很多立绘走外链图床，带 referrer 会被拒 → 随机裂图
   const REFERRER_META = '<meta name="referrer" content="no-referrer" />';
 
-  // 部分状态栏 / MVU Zod 脚本直接拿全局 Vue（酒馆里确实有），沙盒里没有就 Uncaught ReferenceError
-  const VUE_TAG_RE = /\bVue\.(createApp|createRenderer|defineComponent|h|ref|reactive|computed|watch|nextTick|onMounted|onUnmounted|toRefs|toRef|markRaw|shallowRef|shallowReactive|provide|inject)\b|new\s+Vue\s*\(/;
+  // 部分状态栏 / MVU Zod 脚本直接拿全局 Vue（酒馆里确实有），沙盒里没有就 Uncaught ReferenceError。
+  // 直接用 \bVue\b 判定：脚本可能只是 Vue.version / 把 Vue 传进函数，列表法会漏。
+  const VUE_TAG_RE = /\bVue\b/;
   const vueVendorCache = { text: '' };
 
   function referencesVue(html) {
