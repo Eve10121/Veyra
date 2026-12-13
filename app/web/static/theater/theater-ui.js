@@ -42,6 +42,20 @@
       regexRenderer.installIframeResizeListener();
     }
 
+    // 有些状态栏 / MVU 脚本直接用全局 Vue：先把它读进缓存，渲染时才能内联进 iframe
+    let theaterVuePromise = null;
+    function ensureTheaterVue() {
+      if (!regexRenderer || typeof regexRenderer.loadVueSource !== 'function') return Promise.resolve(null);
+      if (theaterVuePromise) return theaterVuePromise;
+      theaterVuePromise = regexRenderer.loadVueSource().catch((err) => {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[Theater] 本地 Vue 加载失败（状态栏可能拿不到 Vue）：', err);
+        }
+        return null;
+      });
+      return theaterVuePromise;
+    }
+
     // 持久化的 ST 扩展挂载锚点，避免切换剧场子面板重绘时销毁插件已挂载的按钮
     const persistentTopHolder = (typeof document !== 'undefined') ? document.createElement('div') : null;
     const persistentExtMenu = (typeof document !== 'undefined') ? document.createElement('div') : null;
@@ -564,6 +578,11 @@
       // 严格顺序：st-compat-shim（静态脚本，早已挂载）→ 本地 jQuery → 第三方剧场扩展。
       // 必须在画消息之前挂好：状态栏 iframe 要用加载器缓存的那份源码做内联注入。
       await ensureTheaterJQuery();
+      // 卡片/状态栏用到 Vue 时，渲染前把 vendored Vue 读进缓存（只用一次）
+      const anyVue = (state.cards || []).some((c) => c && c.data
+        && regexRenderer && typeof regexRenderer.referencesVue === 'function'
+        && (regexRenderer.referencesVue(JSON.stringify(c.data))));
+      if (anyVue) await ensureTheaterVue();
       paintTheaterStage(card, state.activeSession);
       syncStContext(card, state.activeSession, true);
       if (extLoader) {

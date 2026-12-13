@@ -928,7 +928,11 @@
     const jqueryTag = (opts.jquery === false || !referencesJQuery(htmlFragment))
       ? ''
       : buildJQueryScriptTag({ source: opts.jquerySource });
-    const headInject = storageShim + errorTrap + jqueryTag + baseStyle + helperScript;
+    // 片段里用到 Vue.* → 把 vendored Vue 3 一起内联进去（放在 helper 之前，卡片脚本才拿得到全局）
+    const vueTag = (opts.vue === false || !referencesVue(htmlFragment) || !vueVendorCache.text)
+      ? ''
+      : buildVueScriptTag(vueVendorCache.text);
+    const headInject = storageShim + errorTrap + jqueryTag + vueTag + baseStyle + helperScript;
 
     const resizeScript =
       '<script data-veyra-resize>' +
@@ -1087,6 +1091,28 @@
   const CARD_ERR_MSG_TYPE = 'veyra-card-error';
   // 防盗链：MVU 状态栏里很多立绘走外链图床，带 referrer 会被拒 → 随机裂图
   const REFERRER_META = '<meta name="referrer" content="no-referrer" />';
+
+  // 部分状态栏 / MVU Zod 脚本直接拿全局 Vue（酒馆里确实有），沙盒里没有就 Uncaught ReferenceError
+  const VUE_TAG_RE = /\bVue\.(createApp|createRenderer|defineComponent|h|ref|reactive|computed|watch|nextTick|onMounted|onUnmounted|toRefs|toRef|markRaw|shallowRef|shallowReactive|provide|inject)\b|new\s+Vue\s*\(/;
+  const vueVendorCache = { text: '' };
+
+  function referencesVue(html) {
+    return VUE_TAG_RE.test(String(html || ''));
+  }
+
+  /** 带 HTTP 缓存地取一次 vendored Vue 3 全局构建。 */
+  async function loadVueSource() {
+    if (vueVendorCache.text) return vueVendorCache.text;
+    const resp = await fetch('/static/theater/vendor/vue.global.prod.js', { credentials: 'same-origin' });
+    if (!resp.ok) throw new Error(`Vue 资源加载失败（HTTP ${resp.status}）`);
+    vueVendorCache.text = await resp.text();
+    return vueVendorCache.text;
+  }
+
+  function buildVueScriptTag(source) {
+    if (source) vueVendorCache.text = String(source);
+    return `<script data-veyra-vue>${String(source || vueVendorCache.text || '').replace(/<\/script/gi, '<\\/script')}</script>`;
+  }
 
   /**
    * 卡片 iframe 的错误透传：任何未捕获异常 / Promise 拒绝都 postMessage 给父页面，
@@ -1305,6 +1331,9 @@
     referencesJQuery,
     resolveJQuerySource,
     buildJQueryScriptTag,
+    referencesVue,
+    loadVueSource,
+    buildVueScriptTag,
     cardStorageKey,
     loadCardVirtualStorage,
     saveCardVirtualStorage,

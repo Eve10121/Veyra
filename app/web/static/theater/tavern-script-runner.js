@@ -51,7 +51,12 @@
 
     const code = escapeScriptClose((script && script.content) || '');
 
-    // 卡内脚本常把「已读并同意」之类写到 localStorage；沙盒没有 allow-same-origin，
+    // 脚本里用全局 Vue 时也内联一份（MVU Zod 这类脚本会直接 new/createApp）
+    let vueTag = '';
+    if (regexRenderer && typeof regexRenderer.referencesVue === 'function'
+      && regexRenderer.referencesVue(code)) {
+      vueTag = regexRenderer.buildVueScriptTag();
+    }
     // 真 localStorage 会抛 SecurityError。垫片必须在桥接与卡脚本之前。
     let storageShim = '';
     if (opts.virtualStorage !== false && regexRenderer
@@ -105,6 +110,7 @@
       '<!DOCTYPE html><html><head><meta charset="utf-8" />' +
       storageShim +
       jqueryTag +
+      vueTag +
       bridgeTag +
       errTrap +
       '</head><body>' +

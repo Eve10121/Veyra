@@ -1849,7 +1849,28 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.ok(trap.includes('unhandledrejection'));
   }
 
-  console.log('ok theater_core: 37/37 passed');
+  // 38. 全局 Vue：引用探测 + 内联注入（MVU Zod 脚本 / 用 Vue 的状态栏）
+  {
+    assert.strictEqual(regexRenderer.referencesVue('<script>Vue.createApp({}).mount("#a")</script>'), true);
+    assert.strictEqual(regexRenderer.referencesVue('<script>const v = Vue.ref(1)</script>'), true);
+    assert.strictEqual(regexRenderer.referencesVue('<div>{{ msg }}</div>'), false);
+    assert.strictEqual(typeof regexRenderer.loadVueSource, 'function');
+
+    // 缓存里塞一份假源码，验证 srcdoc 会不会内联
+    const fakeVue = 'window.Vue={createApp:function(){}};';
+    regexRenderer.buildVueScriptTag(fakeVue);
+    const doc = regexRenderer.buildSandboxedSrcdoc('<script>Vue.createApp({});</script>', {
+      frameId: 'f_vue',
+      cardId: 'c_vue',
+    });
+    assert.ok(doc.includes('data-veyra-vue'), '引用 Vue 的片段要内联 Vue');
+    assert.ok(doc.includes('window.Vue={createApp'), '内联的是 vendored 源码');
+    // 不引用就不该带（省体积）
+    const plain = regexRenderer.buildSandboxedSrcdoc('<div>纯 HTML</div>', { frameId: 'f_plain', cardId: 'c_vue' });
+    assert.strictEqual(plain.includes('data-veyra-vue'), false);
+  }
+
+  console.log('ok theater_core: 38/38 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

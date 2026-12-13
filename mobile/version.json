@@ -1,5 +1,5 @@
 {
-    "versionCode":  81,
+    "versionCode":  82,
     "versionName":  "0.3.10",
-    "notes":  "卡库图标按钮、预设导入命名、抽屉自动收起、iframe no-referrer 与错误透传、存储垫片退路"
+    "notes":  "沙盒 iframe / 脚本运行器补全局 Vue（vendored 3.5.13），修复 MVU Zod 脚本 ReferenceError"
 }
