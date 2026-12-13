@@ -1141,7 +1141,8 @@
       ? ''
       : buildJQueryScriptTag({ source: opts.jquerySource });
     const vueTag = (opts.vue === false || !vueVendorCache.text) ? '' : buildVueScriptTag(vueVendorCache.text);
-    const headInject = storageShim + errorTrap + jqueryTag + vueTag + baseStyle + helperScript;
+    const yamlTag = (opts.yaml === false || !yamlVendorCache.text) ? '' : buildYamlScriptTag(yamlVendorCache.text);
+    const headInject = storageShim + errorTrap + jqueryTag + vueTag + yamlTag + baseStyle + helperScript;
 
     const resizeScript =
       '<script data-veyra-resize>' +
@@ -1322,6 +1323,22 @@
   function buildVueScriptTag(source) {
     if (source) vueVendorCache.text = String(source);
     return `<script data-veyra-vue>${String(source || vueVendorCache.text || '').replace(/<\/script/gi, '<\\/script')}</script>`;
+  }
+
+  // 酒馆全局的 js-yaml（window.YAML）：世界书/开关脚本常用 YAML.load 解析卡里的配置
+  const yamlVendorCache = { text: '' };
+
+  async function loadYamlSource() {
+    if (yamlVendorCache.text) return yamlVendorCache.text;
+    const resp = await fetch('/static/theater/vendor/js-yaml.min.js', { credentials: 'same-origin' });
+    if (!resp.ok) throw new Error(`YAML 资源加载失败（HTTP ${resp.status}）`);
+    yamlVendorCache.text = await resp.text();
+    return yamlVendorCache.text;
+  }
+
+  function buildYamlScriptTag(source) {
+    if (source) yamlVendorCache.text = String(source);
+    return `<script data-veyra-yaml>${String(source || yamlVendorCache.text || '').replace(/<\/script/gi, '<\\/script')}</script>`;
   }
 
   /**
@@ -1544,6 +1561,8 @@
     referencesVue,
     loadVueSource,
     buildVueScriptTag,
+    loadYamlSource,
+    buildYamlScriptTag,
     cardStorageKey,
     loadCardVirtualStorage,
     saveCardVirtualStorage,

@@ -42,8 +42,9 @@
       regexRenderer.installIframeResizeListener();
     }
 
-    // 有些状态栏 / MVU 脚本直接用全局 Vue：先把它读进缓存，渲染时才能内联进 iframe
+    // 有些状态栏 / MVU 脚本直接用全局 Vue / YAML：先读进缓存，渲染时才能内联进 iframe
     let theaterVuePromise = null;
+    let theaterYamlPromise = null;
     function ensureTheaterVue() {
       if (!regexRenderer || typeof regexRenderer.loadVueSource !== 'function') return Promise.resolve(null);
       if (theaterVuePromise) return theaterVuePromise;
@@ -54,6 +55,17 @@
         return null;
       });
       return theaterVuePromise;
+    }
+    function ensureTheaterYaml() {
+      if (!regexRenderer || typeof regexRenderer.loadYamlSource !== 'function') return Promise.resolve(null);
+      if (theaterYamlPromise) return theaterYamlPromise;
+      theaterYamlPromise = regexRenderer.loadYamlSource().catch((err) => {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[Theater] 本地 YAML 加载失败（状态栏可能拿不到 YAML）：', err);
+        }
+        return null;
+      });
+      return theaterYamlPromise;
     }
 
     // 持久化的 ST 扩展挂载锚点，避免切换剧场子面板重绘时销毁插件已挂载的按钮
@@ -580,6 +592,7 @@
       await ensureTheaterJQuery();
       // 状态栏 / MVU 脚本可能在任何位置用到 Vue：每次进剧场都确保源码已缓存（只读一次）
       await ensureTheaterVue();
+      await ensureTheaterYaml();
       paintTheaterStage(card, state.activeSession);
       syncStContext(card, state.activeSession, true);
       if (extLoader) {

@@ -1,5 +1,5 @@
 {
-    "versionCode":  86,
+    "versionCode":  87,
     "versionName":  "0.3.10",
-    "notes":  "沙盒 lodash 垫片补 debounce/throttle/isEqual 等常用函数"
+    "notes":  "沙盒 iframe/脚本运行器补全局 YAML（vendored js-yaml 4.1.0）"
 }

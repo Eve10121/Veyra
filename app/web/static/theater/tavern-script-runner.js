@@ -61,6 +61,10 @@
     if (opts.vue !== false && regexRenderer && typeof regexRenderer.buildVueScriptTag === 'function') {
       vueTag = regexRenderer.buildVueScriptTag();
     }
+    let yamlTag = '';
+    if (opts.yaml !== false && regexRenderer && typeof regexRenderer.buildYamlScriptTag === 'function') {
+      yamlTag = regexRenderer.buildYamlScriptTag();
+    }
     // 真 localStorage 会抛 SecurityError。垫片必须在桥接与卡脚本之前。
     let storageShim = '';
     if (opts.virtualStorage !== false && regexRenderer
@@ -121,6 +125,7 @@
       storageShim +
       jqueryTag +
       vueTag +
+      yamlTag +
       bridgeTag +
       errTrap +
       '</head><body>' +

@@ -1880,6 +1880,16 @@ function buildFakePngWithTextChunk(keyword, text) {
       vue: false,
     });
     assert.strictEqual(opted.includes('data-veyra-vue'), false, 'vue:false 才跳过');
+
+    // YAML 同款：有缓存就内联（世界书开关脚本常用 YAML.load）
+    regexRenderer.buildYamlScriptTag('window.YAML={load:function(){return {};}};');
+    const yamlDoc = regexRenderer.buildSandboxedSrcdoc('<script>YAML.load("a: 1")</script>', {
+      frameId: 'f_yaml',
+      cardId: 'c_yaml',
+    });
+    assert.ok(yamlDoc.includes('data-veyra-yaml'), '有缓存时内联 YAML');
+    assert.ok(yamlDoc.includes('window.YAML={load'), '内联的是 vendored js-yaml');
+    assert.strictEqual(typeof regexRenderer.loadYamlSource, 'function');
   }
 
   // 39. 沙盒里的 lodash 垫片：debounce（leading/trailing/cancel/flush）与常用小函数
