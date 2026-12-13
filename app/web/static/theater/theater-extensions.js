@@ -362,6 +362,25 @@
       }
     }
 
+    /** 重新加载一条已缓存的扩展（手机端没有刷新按钮时的自愈入口）。 */
+    async function reloadExtension(id) {
+      const key = String(id || '').trim();
+      if (!key) return false;
+      const records = await listCachedExtensionRecords();
+      const record = records.find((item) => String(item.id) === key);
+      if (!record) return false;
+      loadedIds.delete(key);
+      loadErrors.delete(key);
+      const item = buildOfflineExtensionPlan([record])[0];
+      if (!item) {
+        const jsPath = stripVer((record.meta || {}).js);
+        loadErrors.set(key, jsPath ? `离线包缺少入口文件 ${jsPath}` : '扩展记录缺少入口 js');
+        return false;
+      }
+      await loadOfflineExtension(item);
+      return loadedIds.has(key);
+    }
+
     async function bootOffline() {
       if (booted) return installed;
       if (booting) return booting;
@@ -376,7 +395,17 @@
             id: record.id,
             enabled: record.enabled !== false,
           }));
-          for (const item of buildOfflineExtensionPlan(records)) {
+          const plan = buildOfflineExtensionPlan(records);
+          // 被计划跳过的记录要留下原因：否则手机上只会看到「有扩展但没按钮」
+          const plannedIds = new Set(plan.map((item) => item.id));
+          for (const record of records) {
+            if (plannedIds.has(record.id)) continue;
+            const jsPath = stripVer((record.meta || {}).js);
+            loadErrors.set(String(record.id), jsPath
+              ? `离线包缺少入口文件 ${jsPath}，请重新同步或重装`
+              : '扩展记录缺少入口 js，请重新同步或重装');
+          }
+          for (const item of plan) {
             await loadOfflineExtension(item);
           }
           booted = true;
@@ -532,6 +561,7 @@
       listCached: listCachedExtensionRecords,
       loadCachedExtension,
       unloadCachedExtension,
+      reloadExtension,
       isOfflineMode: () => offlineModeActive,
       getInstalled: () => installed.slice(),
       getLoadError: (id) => loadErrors.get(id) || '',

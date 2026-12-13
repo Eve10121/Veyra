@@ -605,6 +605,33 @@
       };
     }
 
+    /**
+     * 「⋯」菜单的落点：桌面端贴着顶栏，手机端挂到 <body>。
+     * 原因：.th-topbar 带 backdrop-filter，会创建 fixed 定位的包含块，
+     * 抽屉留在里面就会以顶栏为基准定位于屏幕外（贴不到底部）。
+     */
+    function placeSheetForViewport(panel) {
+      if (typeof document === 'undefined' || !document.body) return;
+      const actions = document.getElementById('thTopActions');
+      const mask = document.getElementById('thSheetMask');
+      const scope = panel || document.getElementById('panel');
+      const topbar = scope ? scope.querySelector('.th-topbar') : null;
+      const moreBtn = document.getElementById('thMoreToggle');
+      const mobile = (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
+        && window.matchMedia('(max-width: 680px)').matches;
+
+      if (mask && mask.parentNode !== document.body) document.body.appendChild(mask);
+      if (!actions) return;
+      if (mobile) {
+        if (actions.parentNode !== document.body) document.body.appendChild(actions);
+      } else if (topbar) {
+        if (actions.parentNode !== topbar) {
+          const before = (moreBtn && moreBtn.parentNode === topbar) ? moreBtn : null;
+          topbar.insertBefore(actions, before);
+        }
+      }
+    }
+
     function paintTheaterStage(card, session) {
       const charName = (card.data && card.data.name) || '角色';
       const userName = userDisplayName(card, session);
@@ -619,6 +646,10 @@
       const bgStyle = session.bg_data_url
         ? ` style="--th-bg-img: url('${session.bg_data_url}')"`
         : '';
+
+      // 手机 App 注入的原生桥：离线页能「连回电脑」，电脑页能「切到手机离线剧场」
+      const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
+      const canGoPc = Boolean(offlineMode && androidNet && typeof androidNet.openPcEndpoint === 'function');
 
       const cardScripts = varUtils ? varUtils.parseTavernHelperExtension(card).scripts : [];
       const reloadScriptBtn = cardScripts.length
@@ -648,10 +679,20 @@
           '</select>'
         : '';
 
+      // 上一次重绘遗留在 body 上的抽屉/遮罩先清掉，避免越堆越多
+      ['thTopActions', 'thSheetMask'].forEach((id) => {
+        const stale = document.getElementById(id);
+        if (stale && stale.parentNode === document.body) stale.remove();
+      });
+
       panelEl.innerHTML =
         `<div class="th-stage${session.bg_data_url ? ' has-bg' : ''}" id="thStage"${bgStyle}>` +
           '<div class="th-bg-scrim" aria-hidden="true"></div>' +
           '<div class="th-topbar">' +
+            // 手机端把侧栏汉堡键并进剧场顶栏，外层顶栏整条收起后仍是单层
+            (offlineMode
+              ? ''
+              : '<button type="button" class="th-rail-toggle" id="thRailToggle" aria-label="展开侧边栏" title="展开侧边栏">☰</button>') +
             '<div class="th-char-head">' +
               `<div class="th-avatar">${avatarHtml}</div>` +
               '<div class="th-char-meta">' +
@@ -660,22 +701,41 @@
               '</div>' +
             '</div>' +
             '<div class="th-topbar-actions" id="thTopActions">' +
-              `<select class="th-session-select" id="thPresetSelect" title="酒馆预设（采样参数与提示词顺序）">${presetOpts}</select>` +
-              personaSelectHtml +
-              `<select class="th-session-select" id="thSessionSelect" title="切换剧场存档">${sessionOpts}</select>` +
-              '<button type="button" class="th-btn-sm" id="thNewSession" title="开启新剧本">新剧本</button>' +
-              reloadScriptBtn +
-              '<button type="button" class="th-btn-sm" id="thBgBtn" title="设置或清除聊天背景图">背景</button>' +
-              `<button type="button" class="th-btn-sm" id="thBgClear"${session.bg_data_url ? '' : ' hidden'}>清除背景</button>` +
-              '<button type="button" class="th-btn-sm" id="thSwitchCard">换角色</button>' +
-              '<button type="button" class="th-btn-sm" id="thImportJsonl">导入酒馆记录 (.jsonl)</button>' +
-              '<button type="button" class="th-btn-sm" id="thExportJsonl">导出记录 (.jsonl)</button>' +
-              '<button type="button" class="th-btn-sm th-more-del" id="thDelSessionMenu">删除当前存档</button>' +
+              '<div class="th-sheet-handle" aria-hidden="true"></div>' +
+              '<div class="th-sheet-group th-sheet-selects">' +
+                '<label class="th-sheet-row"><span class="th-sheet-label">预设</span>' +
+                  `<select class="th-session-select" id="thPresetSelect" title="酒馆预设（采样参数与提示词顺序）">${presetOpts}</select>` +
+                '</label>' +
+                (personaSelectHtml
+                  ? '<label class="th-sheet-row"><span class="th-sheet-label">马甲</span>' + personaSelectHtml + '</label>'
+                  : '') +
+                '<label class="th-sheet-row"><span class="th-sheet-label">存档</span>' +
+                  `<select class="th-session-select" id="thSessionSelect" title="切换剧场存档">${sessionOpts}</select>` +
+                '</label>' +
+              '</div>' +
+              '<div class="th-sheet-grid">' +
+                '<button type="button" class="th-btn-sm" id="thNewSession" title="开启新剧本">新剧本</button>' +
+                reloadScriptBtn +
+                '<button type="button" class="th-btn-sm" id="thBgBtn" title="设置或清除聊天背景图">背景</button>' +
+                `<button type="button" class="th-btn-sm" id="thBgClear"${session.bg_data_url ? '' : ' hidden'}>清除背景</button>` +
+                '<button type="button" class="th-btn-sm" id="thSwitchCard">换角色</button>' +
+              '</div>' +
+              '<div class="th-sheet-grid2">' +
+                '<button type="button" class="th-btn-sm" id="thImportJsonl">导入 .jsonl</button>' +
+                '<button type="button" class="th-btn-sm" id="thExportJsonl">导出 .jsonl</button>' +
+              '</div>' +
+              (canGoPc
+                ? '<button type="button" class="th-btn-sm th-sheet-connect" id="thGoPc">连回电脑 / 伙伴模式</button>'
+                : '') +
+              '<div class="th-sheet-danger">' +
+                '<button type="button" class="th-btn-sm th-more-del" id="thDelSessionMenu">删除当前存档</button>' +
+              '</div>' +
               '<input type="file" id="thBgFile" accept="image/png,image/jpeg,image/webp" hidden />' +
               '<input type="file" id="thJsonlFile" accept=".jsonl,application/jsonl,text/plain" hidden />' +
             '</div>' +
             '<button type="button" class="th-btn-sm th-more-toggle" id="thMoreToggle" aria-expanded="false" aria-label="剧场操作">⋯</button>' +
           '</div>' +
+          '<div class="th-sheet-mask" id="thSheetMask" hidden></div>' +
           '<div class="th-log" id="thLog"></div>' +
           '<div class="th-composer-wrap">' +
             '<div class="th-composer">' +
@@ -691,9 +751,23 @@
 
       const topActions = document.getElementById('thTopActions');
       if (topActions) {
-        if (persistentExtMenu) topActions.prepend(persistentExtMenu);
-        if (persistentTopHolder) topActions.prepend(persistentTopHolder);
+        const sheetGrid = topActions.querySelector('.th-sheet-grid');
+        if (persistentExtMenu && sheetGrid) sheetGrid.appendChild(persistentExtMenu);
+        else if (persistentExtMenu) topActions.appendChild(persistentExtMenu);
       }
+      // 扩展的高频图标位放顶栏（手机端不用每次点开抽屉），桌面端同样是一枚紧凑按钮
+      if (persistentTopHolder) {
+        const topbar = panelEl.querySelector('.th-topbar');
+        const moreBtn = document.getElementById('thMoreToggle');
+        if (topbar && moreBtn && moreBtn.parentNode === topbar) {
+          topbar.insertBefore(persistentTopHolder, moreBtn);
+        } else if (topActions) {
+          topActions.appendChild(persistentTopHolder);
+        }
+      }
+
+      // 手机端把抽屉/遮罩挪到 body（顶栏的 backdrop-filter 会把 fixed 困在里面）
+      placeSheetForViewport(panelEl);
 
       renderMessages(card, session, { charName, userName });
       bindStageEvents(card, session);
@@ -1171,6 +1245,14 @@
       };
 
       document.getElementById('thNewSession').onclick = () => openCardChat(card.id, true);
+      const goPcBtn = document.getElementById('thGoPc');
+      if (goPcBtn) {
+        goPcBtn.onclick = () => {
+          try {
+            window.VeyraAndroidNet.openPcEndpoint();
+          } catch (_) { /* 非 Android 环境忽略 */ }
+        };
+      }
       document.getElementById('thSwitchCard').onclick = () => setPanel('theater-cards');
       document.getElementById('thBgBtn').onclick = () => bgFile.click();
       bgFile.onchange = async () => {
@@ -1278,18 +1360,47 @@
 
       const moreBtn = document.getElementById('thMoreToggle');
       const actionsBox = document.getElementById('thTopActions');
+      const sheetMask = document.getElementById('thSheetMask');
+
+      // 剧场顶栏的汉堡键：直接复用主页面现成的侧栏开关
+      const railToggleBtn = document.getElementById('thRailToggle');
+      if (railToggleBtn) {
+        railToggleBtn.onclick = () => {
+          const globalBtn = document.getElementById('railOpen');
+          if (globalBtn) {
+            globalBtn.click();
+            return;
+          }
+          const shell = document.querySelector('.shell');
+          if (shell) shell.classList.toggle('rail-open');
+        };
+      }
       if (moreBtn && actionsBox) {
-        moreBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          const open = !actionsBox.classList.contains('is-open');
+        const setSheetOpen = (open) => {
           actionsBox.classList.toggle('is-open', open);
           moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (sheetMask) sheetMask.hidden = !open;
+          document.body.classList.toggle('sheet-open', open);
         };
+        moreBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          setSheetOpen(!actionsBox.classList.contains('is-open'));
+        };
+        // 点遮罩关闭（手机端抽屉），桌面端点空白处也照旧收起
+        if (sheetMask) {
+          sheetMask.onclick = () => setSheetOpen(false);
+        }
         document.getElementById('thStage').addEventListener('click', (ev) => {
           if (actionsBox.classList.contains('is-open') && !actionsBox.contains(ev.target) && ev.target !== moreBtn) {
-            actionsBox.classList.remove('is-open');
-            moreBtn.setAttribute('aria-expanded', 'false');
+            setSheetOpen(false);
           }
+        });
+        // 选完东西就收起抽屉，省一次手动关闭
+        actionsBox.addEventListener('change', (ev) => {
+          if (ev.target && ev.target.matches('select')) setSheetOpen(false);
+        });
+        document.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape' && actionsBox.classList.contains('is-open')) setSheetOpen(false);
         });
       }
 
@@ -2356,13 +2467,24 @@
       // 手机端是否能直接装扩展：需要 Capacitor 的 NativeExtInstaller 原生插件
       const directInstaller = offlineMode ? nativeExtInstaller() : null;
       // Android App 注入的 VeyraAndroidNet：电脑在线时也能一键横跳到本地离线剧场
-      const androidNet = (!offlineMode && typeof window !== 'undefined' && window.VeyraAndroidNet
-        && typeof window.VeyraAndroidNet.openOfflineTheater === 'function')
-        ? window.VeyraAndroidNet
-        : null;
+      const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
+      const canGoOfflineTheater = Boolean(!offlineMode && androidNet
+        && typeof androidNet.openOfflineTheater === 'function');
+      // 手机离线模式：设置页最顶部给一条「连回电脑」出口，顶栏收起时也能一键回去
+      const canGoPcEndpoint = Boolean(offlineMode && androidNet
+        && typeof androidNet.openPcEndpoint === 'function');
       panelEl.innerHTML =
         '<h2>剧场设置</h2>' +
-        (androidNet
+        (canGoPcEndpoint
+          ? '<div class="form-card th-device-switch">' +
+              '<h3 class="sub">手机离线独立模式</h3>' +
+              '<p class="muted">当前剧场跑在手机本地。电脑在线时可一键切回电脑端（数据各自独立，需要同步请用「同步剧场」）。</p>' +
+              '<div class="form-actions">' +
+                '<button type="button" class="primary" id="thGoPcEndpoint">连回电脑 / 伙伴模式</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
+        (canGoOfflineTheater
           ? '<div class="form-card th-device-switch">' +
               '<h3 class="sub">手机本地剧场</h3>' +
               '<p class="muted">当前是手机 App 打开的电脑页面；点下面可直接切到手机内置的离线剧场（电脑在线时也能用，随时能切回来）。</p>' +
@@ -2537,6 +2659,15 @@
         goOfflineBtn.onclick = () => {
           try {
             androidNet.openOfflineTheater();
+          } catch (_) { /* 非 Android 环境忽略 */ }
+        };
+      }
+
+      const goPcEndpointBtn = document.getElementById('thGoPcEndpoint');
+      if (goPcEndpointBtn && androidNet) {
+        goPcEndpointBtn.onclick = () => {
+          try {
+            androidNet.openPcEndpoint();
           } catch (_) { /* 非 Android 环境忽略 */ }
         };
       }
@@ -2930,11 +3061,23 @@
             const meta = record.meta || {};
             const enabledNow = record.enabled !== false && meta.enabled !== false;
             const canUpdate = canInstall && Boolean(String(meta.repo_url || '').trim());
+            const loadErr = (extLoader && typeof extLoader.getLoadError === 'function')
+              ? extLoader.getLoadError(record.id)
+              : '';
+            const isLoaded = (extLoader && typeof extLoader.isLoaded === 'function')
+              ? extLoader.isLoaded(record.id)
+              : false;
+            const stateText = !enabledNow
+              ? '未启用'
+              : (loadErr ? `加载失败：${loadErr}` : (isLoaded ? '已加载' : '未加载'));
+            const stateCls = !enabledNow ? 'muted' : (loadErr ? 'err' : (isLoaded ? 'ok' : 'muted'));
             return (
               `<div class="th-rx-item" data-ext-id="${esc(record.id)}">` +
                 `<label class="th-rx-toggle"><input type="checkbox" data-ext-act="toggle" data-ext-id="${esc(record.id)}"${enabledNow ? ' checked' : ''} />` +
                 `<span class="th-rx-name">${esc(meta.display_name || record.id)}</span></label>` +
                 `<span class="th-rx-meta">v${esc(meta.version || '0.0.0')}${meta.author ? ' · ' + esc(meta.author) : ''} · 离线包</span>` +
+                `<span class="th-ext-state ${stateCls}" data-ext-state="${esc(record.id)}">${esc(stateText)}</span>` +
+                `<button type="button" class="th-btn-sm" data-ext-act="reload" data-ext-id="${esc(record.id)}">重载</button>` +
                 `<button type="button" class="th-btn-sm" data-ext-act="update" data-ext-id="${esc(record.id)}"${canUpdate ? '' : ' disabled title="这条是随电脑同步来的，缺少仓库地址"'}">更新</button>` +
                 `<button type="button" class="th-btn-sm danger" data-ext-act="uninstall" data-ext-id="${esc(record.id)}">卸载</button>` +
               '</div>'
@@ -3015,6 +3158,28 @@
                 setExtStatus('已卸载', false);
               } catch (err) {
                 setExtStatus(err.message || String(err), true);
+              }
+              return;
+            }
+            if (act === 'reload') {
+              if (!extLoader || typeof extLoader.reloadExtension !== 'function') {
+                setExtStatus('当前版本不支持重载，请更新 App', true);
+                return;
+              }
+              btn.disabled = true;
+              setExtStatus('正在重新加载扩展…', false);
+              try {
+                const ok = await extLoader.reloadExtension(id);
+                await renderCachedExtList();
+                if (ok) setExtStatus('已重新加载，展开「⋯」菜单确认按钮', false);
+                else {
+                  const reason = typeof extLoader.getLoadError === 'function' ? extLoader.getLoadError(id) : '';
+                  setExtStatus(reason || '重载失败，扩展没有挂载成功', true);
+                }
+              } catch (err) {
+                setExtStatus(err && err.message ? err.message : String(err), true);
+              } finally {
+                btn.disabled = false;
               }
               return;
             }
@@ -3225,6 +3390,14 @@
           st.className = 'status err';
         }
       };
+    }
+
+    // 横竖屏 / 窗口宽度跨过 680px 时重新摆放抽屉，避免两端布局串味
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(max-width: 680px)');
+      const onBreakpoint = () => placeSheetForViewport(panelEl);
+      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onBreakpoint);
+      else if (typeof mq.addListener === 'function') mq.addListener(onBreakpoint);
     }
 
     return {

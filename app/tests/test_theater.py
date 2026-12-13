@@ -1144,11 +1144,44 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     mobile_block = css[mobile_start:css.index("@media (max-width: 640px)")]
     assert ".th-topbar-actions .th-st-anchors" in mobile_block
     assert ".th-topbar-actions .th-st-ext-menu" in mobile_block
-    assert "height: 34px" in mobile_block
-    # 保险：离线存储模块里也有补 class 的兜底函数
+    assert "height: 52px" in mobile_block
+    # 手机端「⋯」变成底部抽屉：遮罩 + 固定贴底 + 圆角 + 手柄
+    assert ".th-sheet-mask {" in mobile_block
+    assert "position: fixed" in mobile_block
+    assert "border-radius: 20px 20px 0 0" in mobile_block
+    assert ".th-sheet-handle" in mobile_block
+    assert ".th-sheet-grid {" in mobile_block and "repeat(3, 1fr)" in mobile_block
+    # 阅读区：收窄留白 + 隐藏重复的 AI 名字
+    assert ".th-row.is-char .th-row-speaker" in mobile_block
+    assert ".th-row.is-char .th-bubble-body" in mobile_block
+    # 保险：离线存储模块里也有补 class 的兜底函数与键盘检测
     offline_js = (root / "app" / "web" / "static" / "theater" / "theater-offline.js").read_text(encoding="utf-8")
     assert "ensureTheaterModeClass" in offline_js
     assert "classList.add('mode-theater')" in offline_js
+    assert "installKeyboardInsetWatcher" in offline_js
+
+    # 手机离线页：底部 4 Tab 带内联 SVG 图标 + 键盘弹起收起
+    assert "keyboard-open" in index
+    assert index.count("<svg viewBox=\"0 0 24 24\"") >= 4
+    assert "installKeyboardInsetWatcher" in index
+
+    # 剧场模式会藏掉伙伴顶栏；窄屏必须留一条只放汉堡键的细栏，否则其它剧场面板的侧栏没法打开
+    assert "body.mode-theater header" in css
+    assert "body.mode-theater .rail-open" in css
+    narrow_start = css.index("@media (max-width: 600px)")
+    narrow_block = css[narrow_start:narrow_start + 900]
+    assert "body.mode-theater header" in narrow_block
+    assert "min-height: 46px" in narrow_block
+
+    # 手机在线剧场：汉堡键并进剧场顶栏，窄屏藏掉外层顶栏（单层）
+    assert ".th-topbar .th-rail-toggle" in css
+    assert ".app:has(> #panel.panel-theater-stage) > header" in css
+    assert "@media (max-width: 768px)" in css
+    ui_js = (root / "app" / "web" / "static" / "theater" / "theater-ui.js").read_text(encoding="utf-8")
+    assert "thRailToggle" in ui_js
+    assert 'id="thRailToggle"' in ui_js
+    # 离线独立剧场走底部 Tab、没有侧栏，不该出现汉堡键
+    assert "offlineMode" in ui_js
 
     # 共享目录才是源：mobile/www/theater 由 build-apk.ps1 整目录覆盖同步
     build = (root / "mobile" / "build-apk.ps1").read_text(encoding="utf-8-sig")

@@ -1,5 +1,5 @@
 {
-    "versionCode":  74,
+    "versionCode":  78,
     "versionName":  "0.3.10",
-    "notes":  "修复手机离线扩展加载：Blob 模块的 import.meta.url 改虚拟地址 + shadow root 补 CSS（柏宝书可正常挂菜单）"
+    "notes":  "手机在线剧场改单层顶栏：汉堡键并入剧场顶栏，窄屏收起外层 header"
 }

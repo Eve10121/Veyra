@@ -56,6 +56,48 @@
     }
   }
 
+  /**
+   * 软键盘弹起时给 <body> 打 keyboard-open（手机页面据此隐藏底部 Tab 栏）。
+   * 判据：visualViewport 高度骤降到 78% 以下；配合输入框 focus/blur 兜底。
+   */
+  function installKeyboardInsetWatcher(doc, win) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    const w = win || (typeof window !== 'undefined' ? window : null);
+    if (!d || !w || !d.body) return () => {};
+    const vv = w.visualViewport || null;
+    const body = d.body;
+    const isComposer = (el) => Boolean(el && (el.id === 'send_textarea' || el.classList && el.classList.contains('th-input')));
+
+    const check = () => {
+      const base = Number(w.innerHeight) || 0;
+      const shrunk = Boolean(vv && vv.height > 0 && base > 0 && vv.height < base * 0.78);
+      body.classList.toggle('keyboard-open', shrunk);
+    };
+
+    const onFocusIn = (ev) => { if (isComposer(ev.target)) setTimeout(check, 220); };
+    const onFocusOut = (ev) => { if (isComposer(ev.target)) setTimeout(check, 140); };
+    const onResize = () => check();
+
+    d.addEventListener('focusin', onFocusIn);
+    d.addEventListener('focusout', onFocusOut);
+    if (vv && typeof vv.addEventListener === 'function') {
+      vv.addEventListener('resize', onResize);
+      vv.addEventListener('scroll', onResize);
+    }
+    w.addEventListener('orientationchange', onResize);
+
+    return () => {
+      d.removeEventListener('focusin', onFocusIn);
+      d.removeEventListener('focusout', onFocusOut);
+      if (vv && typeof vv.removeEventListener === 'function') {
+        vv.removeEventListener('resize', onResize);
+        vv.removeEventListener('scroll', onResize);
+      }
+      w.removeEventListener('orientationchange', onResize);
+      body.classList.remove('keyboard-open');
+    };
+  }
+
   ensureTheaterModeClass();
   if (typeof document !== 'undefined' && document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => ensureTheaterModeClass(), { once: true });
@@ -1032,6 +1074,7 @@
     planExtensionSync,
     buildExtensionRecord,
     ensureTheaterModeClass,
+    installKeyboardInsetWatcher,
     parsePcServerUrl,
     getSavedPcServerUrl,
     syncWithPc,

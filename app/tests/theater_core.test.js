@@ -1752,7 +1752,69 @@ function buildFakePngWithTextChunk(keyword, text) {
     }
   }
 
-  console.log('ok theater_core: 35/35 passed');
+  // 36. 手机软键盘检测：viewport 骤降时给 body 打 keyboard-open（底部 Tab 据此隐藏）
+  {
+    const offline = require(path.join(theaterDir, 'theater-offline.js'));
+    assert.strictEqual(typeof offline.installKeyboardInsetWatcher, 'function');
+
+    const bodyClasses = new Set();
+    const docHandlers = {};
+    const vvHandlers = {};
+    const fakeDoc = {
+      body: {
+        classList: {
+          add: (c) => bodyClasses.add(c),
+          remove: (c) => bodyClasses.delete(c),
+          toggle: (c, on) => (on ? bodyClasses.add(c) : bodyClasses.delete(c)),
+        },
+      },
+      addEventListener: (type, fn) => { docHandlers[type] = fn; },
+      removeEventListener: () => {},
+    };
+    const fakeWin = {
+      innerHeight: 800,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      visualViewport: {
+        height: 800,
+        addEventListener: (type, fn) => { vvHandlers[type] = fn; },
+        removeEventListener: () => {},
+      },
+    };
+
+    const dispose = offline.installKeyboardInsetWatcher(fakeDoc, fakeWin);
+    assert.strictEqual(bodyClasses.has('keyboard-open'), false, '一开始不该有该类');
+
+    // 键盘弹起：可用高度只剩 60%
+    fakeWin.visualViewport.height = 480;
+    vvHandlers.resize();
+    assert.ok(bodyClasses.has('keyboard-open'), '键盘弹起要加 keyboard-open');
+
+    // 键盘收起：恢复全高
+    fakeWin.visualViewport.height = 800;
+    vvHandlers.resize();
+    assert.strictEqual(bodyClasses.has('keyboard-open'), false, '键盘收起要移除该类');
+
+    // 轻微缩水（地址栏折叠之类）不该误判
+    fakeWin.visualViewport.height = 700;
+    vvHandlers.resize();
+    assert.strictEqual(bodyClasses.has('keyboard-open'), false, '只缩水一点不算键盘');
+
+    // 输入框聚焦的兜底分支：focusin 后会重新检测
+    fakeWin.visualViewport.height = 800;
+    assert.strictEqual(typeof docHandlers.focusin, 'function');
+    assert.strictEqual(typeof docHandlers.focusout, 'function');
+
+    fakeWin.visualViewport.height = 460;
+    docHandlers.focusin({ target: { id: 'send_textarea' } });
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.ok(bodyClasses.has('keyboard-open'), '聚焦输入框后也要能判定键盘弹起');
+
+    dispose();
+    assert.strictEqual(bodyClasses.has('keyboard-open'), false, 'dispose 要清掉该类');
+  }
+
+  console.log('ok theater_core: 36/36 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

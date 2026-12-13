@@ -130,25 +130,45 @@
   .m-nav {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    padding: 5px 10px;
-    background: var(--card-bg);
-    border-top: 1px solid var(--line);
+    gap: 4px;
+    padding: 8px 8px max(6px, env(safe-area-inset-bottom));
+    background: #f8fafc;
+    border-top: 1px solid rgba(15, 23, 42, 0.07);
     flex-shrink: 0;
   }
   .m-nav button {
     border: 0;
     background: transparent;
     color: var(--muted);
-    font-size: 13px;
-    font-weight: 600;
-    padding: 6px 6px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 0 0;
     border-radius: 10px;
     cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    line-height: 1.2;
+  }
+  .m-nav button svg {
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    fill: none;
   }
   .m-nav button.active {
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: #2563eb;
+    background: transparent;
+    font-weight: 600;
+  }
+  /* 输入法弹起时收起底部导航，把高度全留给聊天 */
+  body.keyboard-open .m-nav {
+    display: none !important;
   }
   /* 表单基础样式，与 PC 端 panels-core.css 对齐 */
   button { font-family: inherit; }
@@ -229,10 +249,22 @@
 <section class="m-panel panel" id="panel"></section>
 
 <nav class="m-nav" aria-label="剧场导航">
-  <button type="button" class="active" data-tab="theater-chat">剧场对话</button>
-  <button type="button" data-tab="theater-cards">角色卡库</button>
-  <button type="button" data-tab="theater-lorebooks">世界书</button>
-  <button type="button" data-tab="theater-settings">剧场设置</button>
+  <button type="button" class="active" data-tab="theater-chat">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><circle cx="9.5" cy="10" r="0.9"/><circle cx="14.5" cy="10" r="0.9"/></svg>
+    <span>剧场对话</span>
+  </button>
+  <button type="button" data-tab="theater-cards">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="10" r="3"/><path d="M8 17c1-2 7-2 8 0"/></svg>
+    <span>角色卡库</span>
+  </button>
+  <button type="button" data-tab="theater-lorebooks">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 4.8 7.2 4.6 5 5.6v13c2.2-1 5-.8 7 .9 2-1.7 4.8-1.9 7-.9v-13c-2.2-1-5-.8-7 .9z"/><path d="M12 6.5v13.5"/></svg>
+    <span>世界书</span>
+  </button>
+  <button type="button" data-tab="theater-settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    <span>剧场设置</span>
+  </button>
 </nav>
 
 <script src="./jquery-loader.js"></script>
@@ -291,6 +323,11 @@
   navBtns.forEach((b) => {
     b.addEventListener('click', () => setPanel(b.dataset.tab));
   });
+
+  // 软键盘弹起时收起底部导航（打字视野优先）
+  if (T.offline && typeof T.offline.installKeyboardInsetWatcher === 'function') {
+    T.offline.installKeyboardInsetWatcher();
+  }
 
   document.getElementById('btnCompanion').addEventListener('click', () => {
     // APK 里优先让原生层去探测电脑端：在线就切回电脑页面，离线就留在连接页

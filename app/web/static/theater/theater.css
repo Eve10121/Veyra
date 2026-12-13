@@ -72,12 +72,75 @@
   display: none !important;
 }
 
+/* 剧场顶栏里的侧栏汉堡键：桌面端不显示（桌面侧栏常驻） */
+.th-topbar .th-rail-toggle {
+  display: none;
+}
+
+/* 手机窄屏：汉堡键并入 .th-topbar，外层顶栏整条收起 → 单层顶栏 */
+@media (max-width: 768px) {
+  /* 选择器带上 .th-topbar 才压得住 `.panel button` 的 min-height/padding */
+  .th-topbar .th-rail-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    min-height: 0;
+    margin-right: 2px;
+    padding: 0;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .th-topbar .th-rail-toggle:active {
+    background: var(--panel-hover);
+  }
+
+  /* 剧场对话页（panel 带 panel-theater-stage）时藏掉外层 header，避免双层顶栏 */
+  .app:has(> #panel.panel-theater-stage) > header {
+    display: none !important;
+  }
+}
+
 /* 剧场模式激活时，隐藏伙伴专属顶栏控件与羁绊悬浮球 */
-body.mode-theater header,
 body.mode-theater .bond-ball,
 body.mode-theater .bond-pop,
 body.mode-theater .bond-detail {
   display: none !important;
+}
+
+body.mode-theater header {
+  display: none !important;
+}
+
+/* 手机端：侧栏是抽屉（@media ≤600px 的 .shell > .rail），汉堡键在 header 里。
+   整条 header 藏掉会让抽屉再也没法打开，所以窄屏保留一条只放汉堡键的细栏。 */
+@media (max-width: 600px) {
+  body.mode-theater header {
+    display: flex !important;
+    min-height: 46px;
+    padding: 6px 10px;
+    align-items: center;
+    background: transparent;
+    border-bottom: 0;
+    box-shadow: none;
+  }
+
+  body.mode-theater header > *:not(.rail-open) {
+    display: none !important;
+  }
+
+  body.mode-theater .rail-open {
+    display: inline-flex !important;
+  }
 }
 
 /* 2. 外观 / 设置二级页签容器 */
@@ -1348,6 +1411,32 @@ body.mode-theater .bond-detail {
   min-height: 64px;
 }
 
+/* 扩展列表里的加载状态徽标 */
+.th-ext-state {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.th-ext-state.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.th-ext-state.err {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 35%, transparent);
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
 /* 玩家马甲管理 */
 .th-persona-item {
   display: flex;
@@ -1567,6 +1656,29 @@ body:not(.mode-theater) #extensionsMenu {
   display: none !important;
 }
 
+/* ── 顶栏「⋯」菜单：桌面端一行排布，手机端（≤680px）变底部抽屉 ── */
+.th-sheet-handle,
+.th-sheet-mask {
+  display: none;
+}
+
+/* 桌面端：分组只是排版外壳，子元素直接参与顶栏那一行 flex */
+.th-sheet-group,
+.th-sheet-grid,
+.th-sheet-grid2,
+.th-sheet-danger,
+.th-sheet-row {
+  display: contents;
+}
+
+.th-sheet-label {
+  display: none;
+}
+
+.th-sheet-connect {
+  display: none;
+}
+
 /* 6. 移动端紧凑阅读布局（收起顶栏次级按钮、单行输入框、隐藏桌面快捷键提示） */
 @media (max-width: 680px) {
   .th-topbar {
@@ -1604,40 +1716,179 @@ body:not(.mode-theater) #extensionsMenu {
   }
 
   .th-topbar-actions {
-    display: none;
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 10px;
-    z-index: 20;
-    width: min(260px, 86vw);
-    padding: 10px;
-    border-radius: 14px;
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 910;
+    width: auto;
+    max-height: 82vh;
+    overflow-y: auto;
+    padding: 10px 16px calc(18px + env(safe-area-inset-bottom));
+    border-radius: 20px 20px 0 0;
     background: var(--card-bg);
-    border: 1px solid var(--line);
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+    border: 0;
+    box-shadow: 0 -8px 32px rgba(15, 23, 42, 0.14);
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
+    gap: 12px;
+    transform: translateY(100%);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 220ms;
   }
 
   .th-topbar-actions.is-open {
     display: flex;
+    transform: translateY(0);
+    visibility: visible;
+    pointer-events: auto;
   }
 
-  .th-topbar-actions .th-session-select {
+  .th-sheet-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: rgba(15, 23, 42, 0.36);
+  }
+
+  .th-sheet-mask[hidden] {
+    display: none !important;
+  }
+
+  .th-sheet-handle {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.15);
+    margin: 0 auto 4px;
+    flex: 0 0 auto;
+  }
+
+  .th-sheet-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .th-sheet-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .th-sheet-label {
+    display: block;
+    flex: 0 0 36px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+
+  .th-sheet-row .th-session-select {
+    flex: 1;
+    width: auto;
     max-width: none;
-    width: 100%;
-    height: 34px;
+    height: 36px;
   }
 
-  .th-topbar-actions .th-btn-sm {
-    width: 100%;
-    height: 34px;
-    text-align: left;
+  .th-sheet-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
   }
 
-  /* ST 扩展入口（#extensionsMenu / #top-settings-holder）在手机下拉里占满整行、与其它按钮同高，
-     不再因为 inline-flex 只挤在角落或被裁掉 */
+  .th-sheet-grid > .th-btn-sm,
+  .th-sheet-grid .th-st-ext-menu > * {
+    width: 100%;
+    height: 52px;
+    min-height: 52px;
+    padding: 0 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-size: 12.5px;
+    border-radius: 12px;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    background: color-mix(in srgb, var(--panel-2) 70%, transparent);
+  }
+
+  .th-sheet-grid .th-st-ext-menu {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    width: 100%;
+  }
+
+  .th-sheet-grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .th-sheet-grid2 > .th-btn-sm {
+    width: 100%;
+    height: 40px;
+  }
+
+  .th-sheet-connect {
+    display: block;
+    width: 100%;
+    height: 42px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .th-sheet-danger {
+    display: block;
+    border-top: 1px solid rgba(15, 23, 42, 0.08);
+    padding-top: 10px;
+  }
+
+  .th-sheet-danger > .th-btn-sm {
+    width: 100%;
+    height: 42px;
+    border-radius: 12px;
+  }
+
+  /* 顶栏保留扩展的高频图标位，不必每次点开抽屉 */
+  .th-topbar > #top-settings-holder {
+    max-width: 120px;
+    overflow: hidden;
+    flex: 0 1 auto;
+  }
+
+  /* 阅读区：收窄左右留白、放大正文、去掉重复的 AI 名字 */
+  .th-log {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .th-row.is-char .th-bubble {
+    padding: 12px 14px;
+    border-radius: 14px;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .th-row.is-char .th-bubble-body {
+    font-size: 15px;
+    line-height: 1.72;
+  }
+
+  .th-row.is-char .th-row-speaker {
+    display: none;
+  }
+
+  /* ST 扩展入口（#extensionsMenu / #top-settings-holder）：抽屉里按网格块排布 */
   .th-topbar-actions .th-st-anchors,
   .th-topbar-actions .th-st-ext-menu {
     display: flex;
@@ -1655,12 +1906,13 @@ body:not(.mode-theater) #extensionsMenu {
   .th-topbar-actions .th-st-anchors > *,
   .th-topbar-actions .th-st-ext-menu > * {
     width: 100%;
-    height: 34px;
-    min-height: 34px;
+    height: 52px;
+    min-height: 52px;
     margin: 0;
-    padding: 0 10px;
-    justify-content: flex-start;
-    font-size: 13px;
+    padding: 0 6px;
+    justify-content: center;
+    text-align: center;
+    font-size: 12.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1679,9 +1931,9 @@ body:not(.mode-theater) #extensionsMenu {
     object-fit: contain;
   }
 
-  /* 扩展多的时候下拉可以滚，不会被视口底部裁掉 */
+  /* 扩展多的时候抽屉可以滚，不会被视口底部裁掉 */
   .th-topbar-actions {
-    max-height: calc(100vh - 120px);
+    max-height: 82vh;
     overflow-y: auto;
   }
 
