@@ -21,7 +21,7 @@
         .replace(/<bbs_(?:start|end)\b[^>]*>[\s\S]*?<\/bbs_(?:start|end)>[ \t]*\r?\n?/gi, '')
         .replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>[ \t]*\r?\n?/gi, '')
         .replace(/<!--[\s\S]*?-->[ \t]*\r?\n?/g, '')
-        .replace(/<\/?(?:game|game_content|extra|story_body|content|story|narrative|narration|plot|scene|response|output|reply|maintext|disclaimer|summary|comment|user_input|user_message)\b[^>]*>[ \t]*\r?\n?/gi, '')
+        .replace(/<\/?(?:game|game_content|extra|story_body|content|story|narrative|narration|plot|scene|scenario|femiris|response|output|reply|maintext|disclaimer|summary|comment|user_input|user_message)\b[^>]*>[ \t]*\r?\n?/gi, '')
         .replace(/<\/?options\b[^>]*>[ \t]*\r?\n?/gi, '')
         .replace(/<option\b[^>]*>([\s\S]*?)<\/option>/gi, (_, inner) => `• ${String(inner || '').trim()}`),
     },
