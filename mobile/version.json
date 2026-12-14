@@ -1,5 +1,5 @@
 {
-    "versionCode":  128,
+    "versionCode":  129,
     "versionName":  "0.4.0",
-    "notes":  "发送消息与回复完成改为增量追加/更新单条气泡，不再重绘历史消息与iframe"
+    "notes":  "离线剧场同步伙伴模式动效，设置页新增 400ms 弹簧滑动胶囊。"
 }

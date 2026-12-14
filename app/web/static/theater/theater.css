@@ -1,5 +1,68 @@
 /* ── 双模切换器、设置/外观二级页签与剧场模式样式 ───────────────────────── */
 
+/* 抽屉会移到 body 下，不能只依赖 .panel 的主站按钮规则。 */
+.mode-theater .panel button:where(:not(.th-model-toggle, .th-set-tab, .th-helper-subtabs button, .has-tab-glider > button)),
+.th-topbar-actions button,
+.th-st-ext-menu > *,
+.th-st-anchors > * {
+  transition:
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    background var(--duration-fast) var(--ease-smooth),
+    border-color var(--duration-fast) var(--ease-smooth),
+    color var(--duration-fast) var(--ease-smooth),
+    box-shadow var(--duration-fast) var(--ease-smooth);
+}
+
+@media (hover: hover) {
+  .th-card-item:hover,
+  .mode-theater .panel button:hover:not(:disabled),
+  .th-topbar-actions button:hover:not(:disabled),
+  .th-st-ext-menu > *:hover:not(:disabled),
+  .th-st-anchors > *:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+}
+
+.mode-theater .panel button:active:not(:disabled),
+.th-topbar-actions button:active:not(:disabled),
+.th-st-ext-menu > *:active:not(:disabled),
+.th-st-anchors > *:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.mode-theater .panel :is(.th-set-tabs, .th-helper-subtabs, .has-tab-glider) > button:is(:hover, :active):not(:disabled) {
+  transform: none;
+}
+
+.mode-theater .panel button.th-model-toggle:is(:hover, :active):not(:disabled) {
+  transform: translateY(-50%);
+}
+
+.th-model-menu:not([hidden]) {
+  --enter-y: -6px;
+  --enter-scale: 0.98;
+  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+}
+
+/* 桌面外层 #panel 已由主站负责；离线壳直接对新挂载的视图内容入场。 */
+.m-panel > .th-head-row,
+.m-panel > .th-head-row ~ :not([hidden]),
+.m-panel > .th-set-header,
+.th-set-pane.is-entering:not([hidden]),
+.m-panel > .th-set-pane:not([hidden]),
+.th-sc-editor:not([hidden]),
+.th-row.is-entering {
+  --enter-y: 8px;
+  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
+}
+
+.mode-theater .modal-mask .modal,
+.mode-theater dialog[open] {
+  --enter-y: 10px;
+  --enter-scale: 0.97;
+  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
+}
+
 /* 1. 侧边栏顶部「伙伴 | 剧场」两段式胶囊滑块 */
 .mode-switch {
   position: relative;
@@ -26,9 +89,9 @@
 
 .mode-switch .tab-glider.is-ready {
   transition:
-    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
-    width var(--duration-spring-snappy) var(--ease-spring-snappy),
-    height var(--duration-spring-snappy) var(--ease-spring-snappy);
+    transform var(--duration-spring) var(--ease-spring),
+    width var(--duration-spring) var(--ease-spring),
+    height var(--duration-spring) var(--ease-spring);
 }
 
 .mode-switch button {
@@ -43,7 +106,7 @@
   padding: 0 8px;
   border-radius: 999px;
   cursor: pointer;
-  transition: color var(--duration-fast) ease;
+  transition: color var(--duration-fast) var(--ease-smooth);
   white-space: nowrap;
 }
 
@@ -187,11 +250,12 @@ body.mode-theater .app > header {
   z-index: 0;
 }
 
+.th-set-tabs .tab-glider.is-ready,
 .vp-subtabs .tab-glider.is-ready {
   transition:
-    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
-    width var(--duration-spring-snappy) var(--ease-spring-snappy),
-    height var(--duration-spring-snappy) var(--ease-spring-snappy);
+    transform var(--duration-spring) var(--ease-spring),
+    width var(--duration-spring) var(--ease-spring),
+    height var(--duration-spring) var(--ease-spring);
 }
 
 .vp-subtabs button {
@@ -206,7 +270,7 @@ body.mode-theater .app > header {
   border-radius: 9px;
   cursor: pointer;
   white-space: nowrap;
-  transition: color var(--duration-fast) ease;
+  transition: color var(--duration-fast) var(--ease-smooth);
 }
 
 .vp-subtabs button:hover,
@@ -496,7 +560,7 @@ body.mode-theater .app > header {
   content: '▸';
   display: inline-block;
   width: 14px;
-  transition: transform 0.15s ease;
+  transition: transform var(--duration-fast) var(--ease-smooth);
 }
 
 .theater-think-block[open] > summary::before {
@@ -564,8 +628,8 @@ body.mode-theater .app > header {
   display: flex;
   align-items: center;
   gap: 6px;
-  opacity: 0.35;
-  transition: opacity var(--duration-fast) ease;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-smooth);
   padding: 0 4px;
 }
 
@@ -638,11 +702,6 @@ body.mode-theater .app > header {
   cursor: pointer;
   border: 1px solid transparent;
   box-shadow: none;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
-}
-
-.th-edit-actions .th-edit-btn:active {
-  transform: translateY(1px);
 }
 
 .th-edit-actions .th-edit-btn:focus-visible {
@@ -856,7 +915,7 @@ body.mode-theater .app > header {
   background: var(--panel-2);
   cursor: pointer;
   margin-bottom: 14px;
-  transition: border-color var(--duration-fast) ease, background var(--duration-fast) ease;
+  transition: border-color var(--duration-fast) var(--ease-smooth), background var(--duration-fast) var(--ease-smooth);
 }
 
 .th-dropzone:hover,
@@ -881,11 +940,10 @@ body.mode-theater .app > header {
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-xs);
-  transition: transform var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+  transition: transform var(--duration-spring-snappy) var(--ease-spring-snappy), box-shadow var(--duration-fast) var(--ease-smooth);
 }
 
 .th-card-item:hover {
-  transform: translateY(-2px);
   box-shadow: var(--shadow-card);
 }
 
@@ -989,7 +1047,6 @@ body.mode-theater .app > header {
   background: var(--panel-2);
   color: var(--muted);
   cursor: pointer;
-  transition: color var(--duration-fast) ease, background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 
 .th-card-icon-btn:hover {
@@ -1680,7 +1737,6 @@ body.mode-theater .app > header {
   cursor: pointer;
   white-space: nowrap;
   box-shadow: var(--shadow-xs);
-  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .th-st-ext-menu > *:hover,
@@ -1830,7 +1886,7 @@ body:not(.mode-theater) #extensionsMenu {
     transform: translateY(100%);
     visibility: hidden;
     pointer-events: none;
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 220ms;
+    transition: transform var(--duration-spring-gentle) var(--ease-spring-gentle), visibility var(--duration-normal);
   }
 
   .th-topbar-actions.is-open {
@@ -1845,7 +1901,13 @@ body:not(.mode-theater) #extensionsMenu {
     position: fixed;
     inset: 0;
     z-index: 900;
+    opacity: 1;
+    transition: opacity var(--duration-fast) var(--ease-smooth);
     background: rgba(15, 23, 42, 0.36);
+  }
+
+  @starting-style {
+    .th-sheet-mask:not([hidden]) { opacity: 0; }
   }
 
   .th-sheet-mask[hidden] {
@@ -2347,6 +2409,7 @@ body:not(.mode-theater) #extensionsMenu {
 }
 
 .th-set-tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2363,7 +2426,20 @@ body:not(.mode-theater) #extensionsMenu {
   display: none;
 }
 
+.th-set-tabs > .tab-glider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  opacity: 1;
+  border-radius: 10px;
+  background: var(--card-bg, #ffffff);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
 .th-set-tabs button.th-set-tab {
+  position: relative;
+  z-index: 1;
   min-height: 0;
   height: 34px;
   padding: 0 16px;
@@ -2376,19 +2452,18 @@ body:not(.mode-theater) #extensionsMenu {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  transition: background var(--duration-fast) var(--ease-smooth), color var(--duration-fast) var(--ease-smooth), box-shadow var(--duration-fast) var(--ease-smooth);
 }
 
-.th-set-tabs button.th-set-tab:hover {
+.th-set-tabs button.th-set-tab:hover,
+.th-set-tabs button.th-set-tab.active {
+  background: transparent;
   color: var(--text, #141821);
-  background: rgba(255, 255, 255, 0.45);
+  box-shadow: none;
 }
 
 .th-set-tabs button.th-set-tab.active {
-  background: var(--card-bg, #ffffff);
-  color: var(--text, #141821);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
 }
 
 .th-set-pane[hidden] {
@@ -2711,4 +2786,23 @@ body:not(.mode-theater) #extensionsMenu {
   background: var(--bg-soft, #f6f8fa);
   color: var(--text);
   font-size: 13px;
+}
+
+@media (hover: none) {
+  .th-msg-bar { opacity: 1; }
+  /* 覆盖主站通用 hover，保留按压和模型下拉按钮的定位。 */
+  .mode-theater .panel button:not(.th-model-toggle):hover:not(:active):not(:disabled),
+  .mode-theater .modal button:hover:not(:active):not(:disabled) {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-theater *,
+  .mode-theater *::before,
+  .mode-theater *::after,
+  :is(.mode-switch, .vp-subtabs) * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

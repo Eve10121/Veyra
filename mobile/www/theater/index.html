@@ -35,8 +35,97 @@
     --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
     --font-mono: ui-monospace, Consolas, monospace;
     --duration-fast: 150ms;
-    --duration-spring-snappy: 280ms;
+    --duration-normal: 300ms;
+    --duration-breath: 4s;
+    --duration-spring-snappy: 320ms;
+    --duration-spring: 400ms;
+    --duration-spring-gentle: 420ms;
     --ease-spring-snappy: cubic-bezier(0.34, 1.45, 0.64, 1);
+    --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --ease-spring-gentle: cubic-bezier(0.25, 1.15, 0.5, 1);
+    --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @supports (transition-timing-function: linear(0, 1)) {
+    :root {
+      /* 欠阻尼谐振子解析采样：snappy(ω=22,ζ=0.72) / spring(ω=18,ζ=0.68) / gentle(ω=15,ζ=0.84) */
+      --ease-spring-snappy: linear(0, 0.0646, 0.2115, 0.3875, 0.5593, 0.7084, 0.8272, 0.9147, 0.9742, 1.0109, 1.0304, 1.0378, 1.0375, 1.033, 1.0265, 1.0197, 1.0135, 1.0085, 1.0046, 1.0019, 1);
+      --ease-spring: linear(0, 0.0595, 0.1982, 0.3691, 0.5408, 0.6939, 0.8193, 0.9142, 0.9805, 1.0224, 1.045, 1.0537, 1.053, 1.0467, 1.0379, 1.0284, 1.0196, 1.0122, 1.0064, 1.0023, 0.9995, 0.9979, 1);
+      --ease-spring-gentle: linear(0, 0.0529, 0.173, 0.3181, 0.463, 0.5938, 0.7043, 0.7931, 0.8615, 0.9122, 0.9483, 0.973, 0.9891, 0.999, 1.0044, 1.007, 1.0077, 1.0074, 1.0065, 1.0054, 1);
+    }
+  }
+
+  @keyframes veyra-rise-in {
+    from {
+      opacity: 0;
+      transform: translate3d(var(--enter-x, 0px), var(--enter-y, 10px), 0) scale(var(--enter-scale, 1));
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  /* Offline shell: desktop switch geometry and thumb feedback. */
+  .panel input[type="checkbox"] {
+    appearance: none;
+    position: relative;
+    flex: none;
+    padding: 0;
+    cursor: pointer;
+  }
+  .panel input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+  }
+  .panel input[type="checkbox"] {
+    width: 36px;
+    height: 20px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--line-strong) 80%, transparent);
+    background: color-mix(in srgb, var(--text) 10%, var(--panel-2));
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+    transition:
+      background var(--duration-fast) var(--ease-smooth),
+      border-color var(--duration-fast) var(--ease-smooth),
+      box-shadow var(--duration-fast) var(--ease-smooth);
+  }
+  .panel input[type="checkbox"]::after {
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
+    transition:
+      transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+      width var(--duration-spring-snappy) var(--ease-spring-snappy),
+      background var(--duration-fast) var(--ease-smooth),
+      box-shadow var(--duration-fast) var(--ease-smooth);
+  }
+  .panel input[type="checkbox"]:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+  /* 2026-12-10：按压时滑块沿滑动方向微微拉长，松手回弹恢复正圆（支持直接点开关或点整行标签） */
+  .panel input[type="checkbox"]:active:not(:disabled)::after,
+  .panel label:active > input[type="checkbox"]:not(:disabled)::after {
+    width: 19px;
+  }
+  .panel input[type="checkbox"]:checked {
+    background: color-mix(in srgb, var(--accent) 32%, var(--panel));
+    border-color: color-mix(in srgb, var(--accent) 56%, transparent);
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .panel input[type="checkbox"]:checked::after {
+    transform: translateX(16px);
+    background: var(--accent-fill);
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 36%, transparent);
+  }
+  .panel input[type="checkbox"]:checked:active:not(:disabled)::after,
+  .panel label:active > input[type="checkbox"]:checked:not(:disabled)::after {
+    width: 19px;
+    transform: translateX(11px);
   }
   @media (prefers-color-scheme: dark) {
     :root {

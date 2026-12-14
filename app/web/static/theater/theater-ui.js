@@ -1031,6 +1031,8 @@
         existing.outerHTML = rowHtml;
       } else {
         logEl.insertAdjacentHTML('beforeend', rowHtml);
+        // 只标记新行；流式收尾替换、编辑及历史重绘不重复入场。
+        logEl.lastElementChild.classList.add('is-entering');
       }
       if (scrollToBottom) {
         logEl.scrollTop = logEl.scrollHeight;
@@ -3323,13 +3325,37 @@
       // 顶部分类胶囊页签切换
       const setTabsEl = document.getElementById('thSetTabs');
       if (setTabsEl) {
+        // 离线壳不加载主站的分段栏控制器，两端共用这里的定位逻辑。
+        const glider = document.createElement('span');
+        glider.className = 'tab-glider';
+        glider.setAttribute('aria-hidden', 'true');
+        setTabsEl.prepend(glider);
+        const tabs = setTabsEl.querySelectorAll('button[data-tab]');
+        const placeGlider = () => {
+          const active = setTabsEl.querySelector('button.active');
+          if (!active || !active.offsetWidth) return;
+          glider.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+          glider.style.width = `${active.offsetWidth}px`;
+          glider.style.height = `${active.offsetHeight}px`;
+        };
+        placeGlider();
+        requestAnimationFrame(() => glider.classList.add('is-ready'));
+        if (typeof ResizeObserver !== 'undefined') {
+          const observer = new ResizeObserver(() => {
+            if (!setTabsEl.isConnected) return observer.disconnect();
+            placeGlider();
+          });
+          tabs.forEach((tab) => observer.observe(tab));
+        }
         setTabsEl.onclick = (ev) => {
           const btn = ev.target.closest('button[data-tab]');
           if (!btn) return;
           const nextTab = String(btn.dataset.tab || 'api');
           state.settingsTab = nextTab;
-          setTabsEl.querySelectorAll('button[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+          tabs.forEach((b) => b.classList.toggle('active', b === btn));
+          placeGlider();
           panelEl.querySelectorAll('.th-set-pane[data-pane]').forEach((pane) => {
+            if (pane.hidden && pane.dataset.pane === nextTab) pane.classList.add('is-entering');
             pane.hidden = pane.dataset.pane !== nextTab;
           });
         };
