@@ -11,6 +11,142 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  const HIDDEN_BLOCK_TAGS = new Set([
+    'bbs_start',
+    'bbs_end',
+    'updatevariable',
+    'update_variable',
+    'script',
+    'style',
+    'ap_status',
+  ]);
+
+  function isAsciiLetter(code) {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  }
+
+  function isTagNameChar(code) {
+    return isAsciiLetter(code)
+      || (code >= 48 && code <= 57)
+      || code === 95 || code === 45 || code === 58; // _ - :
+  }
+
+  function skipLineBreakAfter(str, idx) {
+    let p = idx;
+    while (p < str.length && (str[p] === ' ' || str[p] === '\t')) p += 1;
+    if (str[p] === '\r') p += 1;
+    if (str[p] === '\n') p += 1;
+    return p;
+  }
+
+  function findClosingTagEnd(lower, tagName, fromIdx) {
+    const needle = `</${tagName}`;
+    let pos = fromIdx;
+    while (pos < lower.length) {
+      const hit = lower.indexOf(needle, pos);
+      if (hit < 0) return -1;
+      const afterName = hit + needle.length;
+      const ch = lower.charCodeAt(afterName);
+      if (afterName < lower.length && isTagNameChar(ch)) {
+        pos = afterName;
+        continue;
+      }
+      const gt = lower.indexOf('>', afterName);
+      return gt < 0 ? -1 : gt + 1;
+    }
+    return -1;
+  }
+
+  /**
+   * 线性字符扫描剥离未知 XML/HTML 外壳标签（无 HTML 正则，彻底规避不完整多字符清理问题）。
+   */
+  function scanAndStripTags(seg, collapseSpaces) {
+    if (!seg || !seg.includes('<')) return seg;
+    const lower = seg.toLowerCase();
+    let out = '';
+    let pos = 0;
+
+    while (pos < seg.length) {
+      const lt = seg.indexOf('<', pos);
+      if (lt < 0) {
+        out += seg.slice(pos);
+        break;
+      }
+      if (lt > pos) out += seg.slice(pos, lt);
+
+      // HTML 注释 <!-- ... -->
+      if (seg.startsWith('<!--', lt)) {
+        const end = seg.indexOf('-->', lt + 4);
+        if (end >= 0) {
+          pos = skipLineBreakAfter(seg, end + 3);
+          continue;
+        }
+      }
+
+      let cursor = lt + 1;
+      const isClosing = seg[cursor] === '/';
+      if (isClosing) cursor += 1;
+      if (cursor >= seg.length || !isAsciiLetter(seg.charCodeAt(cursor))) {
+        out += '<';
+        pos = lt + 1;
+        continue;
+      }
+      const nameStart = cursor;
+      while (cursor < seg.length && isTagNameChar(seg.charCodeAt(cursor))) cursor += 1;
+      const tagName = lower.slice(nameStart, cursor);
+
+      // 属性区不能包含未闭合的 '<'
+      const gt = seg.indexOf('>', cursor);
+      if (gt < 0 || (seg.indexOf('<', cursor) !== -1 && seg.indexOf('<', cursor) < gt)) {
+        out += '<';
+        pos = lt + 1;
+        continue;
+      }
+      const afterTag = gt + 1;
+
+      if (!isClosing && HIDDEN_BLOCK_TAGS.has(tagName)) {
+        const closeEnd = findClosingTagEnd(lower, tagName, afterTag);
+        pos = closeEnd >= 0 ? skipLineBreakAfter(seg, closeEnd) : skipLineBreakAfter(seg, afterTag);
+        continue;
+      }
+      if (!isClosing && tagName === 'option') {
+        const closeEnd = findClosingTagEnd(lower, 'option', afterTag);
+        if (closeEnd >= 0) {
+          const closeStart = lower.lastIndexOf('</option', closeEnd);
+          const inner = seg.slice(afterTag, closeStart >= afterTag ? closeStart : closeEnd).trim();
+          out += `• ${inner}`;
+          pos = closeEnd;
+          continue;
+        }
+      }
+      if (!isClosing && tagName === 'br') {
+        out += '\n';
+        pos = afterTag;
+        continue;
+      }
+      if (!isClosing && tagName === 'hr') {
+        out += '\n\n';
+        pos = afterTag;
+        continue;
+      }
+
+      // 独占一行的外壳标签连同换行一起清掉，避免留下空行
+      const lineStart = out.lastIndexOf('\n') + 1;
+      const onlySpacesBefore = /^[ \t]*$/.test(out.slice(lineStart));
+      let afterWs = afterTag;
+      while (afterWs < seg.length && (seg[afterWs] === ' ' || seg[afterWs] === '\t')) afterWs += 1;
+      const lineEndAfter = afterWs >= seg.length || seg[afterWs] === '\n' || seg[afterWs] === '\r';
+      if (onlySpacesBefore && lineEndAfter) {
+        out = out.slice(0, lineStart);
+        pos = skipLineBreakAfter(seg, afterTag);
+      } else {
+        if (collapseSpaces) out += ' ';
+        pos = afterTag;
+      }
+    }
+    return out;
+  }
+
   /**
    * 仅在代码块之外清理未消费的 XML/HTML 外壳标签（保留正文、代码块与普通比较符号如 a < b）。
    * 对应 SillyTavern 气泡里浏览器会自动忽略未知自定义标签的行为，避免新预设/角色卡反复露标。
@@ -18,26 +154,15 @@
   function stripUnrenderedTagsOutsideCode(raw) {
     const src = String(raw || '');
     if (!src || !src.includes('<')) return src;
-    // 切分围栏代码块与行内反引号代码，代码内部原样保留
     const parts = src.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
     for (let i = 0; i < parts.length; i += 2) {
-      let seg = parts[i];
-      if (!seg || !seg.includes('<')) continue;
-      seg = seg
-        .replace(/<bbs_(?:start|end)\b[^>]*>[\s\S]*?<\/bbs_(?:start|end)>[ \t]*\r?\n?/gi, '')
-        .replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>[ \t]*\r?\n?/gi, '')
-        .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>[ \t]*\r?\n?/gi, '')
-        .replace(/<!--[\s\S]*?-->[ \t]*\r?\n?/g, '')
-        .replace(/<option\b[^>]*>([\s\S]*?)<\/option>/gi, (_, inner) => `• ${String(inner || '').trim()}`)
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<hr\s*\/?>/gi, '\n\n')
-        // 独占一行的未知 XML/HTML 标签（含自闭合）：整行移除，不留多余空行
-        .replace(/^[ \t]*<\/?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s+[^<>]*)?\/?>[ \t]*(?:\r?\n|$)/gm, '')
-        // 行内剩余的未知 XML/HTML 标签：仅剥离标签壳，保留内部正文
-        .replace(/<\/?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s+[^<>]*)?\/?>/g, '');
-      parts[i] = seg;
+      parts[i] = scanAndStripTags(parts[i], false);
     }
     return parts.join('');
+  }
+
+  function stripPlainTags(raw) {
+    return scanAndStripTags(String(raw || ''), true).replace(/\s+/g, ' ').trim();
   }
 
   const registry = [
@@ -213,5 +338,6 @@
     applyDisplayTransforms,
     extractThinkBlocks,
     stripThinkBlocks,
+    stripPlainTags,
   };
 });

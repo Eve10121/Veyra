@@ -2184,7 +2184,9 @@
               d.first_mes,
               d.personality,
               Array.isArray(d.alternate_greetings) ? d.alternate_greetings[0] : '',
-            ].map((s) => String(s || '').replace(/<(style|script|ap_status)[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).find(Boolean) || '暂无简介';
+            ].map((s) => (transforms && typeof transforms.stripPlainTags === 'function'
+              ? transforms.stripPlainTags(s)
+              : String(s || '').replace(/\s+/g, ' ').trim())).find(Boolean) || '暂无简介';
             const desc = rawPreview.slice(0, 140);
             return (
               `<article class="th-card-item" data-card-id="${esc(card.id)}">` +

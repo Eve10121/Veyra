@@ -390,7 +390,8 @@
           });
           if (nativeResp) return nativeResp;
         } catch (err) {
-          return new Response(JSON.stringify({ error: (err && err.message) || String(err) }), {
+          console.warn('[theater-ext] 副 API 转发失败', err && err.message ? err.message : 'request failed');
+          return new Response(JSON.stringify({ error: '副 API 请求失败，请检查地址、密钥与网络连通性' }), {
             status: 502,
             headers: { 'Content-Type': 'application/json' },
           });
@@ -415,7 +416,8 @@
           choices: [{ message: { role: 'assistant', content: text }, text, finish_reason: 'stop' }],
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       } catch (err) {
-        return new Response(JSON.stringify({ error: (err && err.message) || String(err) }), {
+        console.warn('[theater-ext] 离线模型补全失败', err && err.message ? err.message : 'completion failed');
+        return new Response(JSON.stringify({ error: '离线模型补全失败，请检查剧场 API 配置与网络连通性' }), {
           status: 502,
           headers: { 'Content-Type': 'application/json' },
         });
