@@ -11,19 +11,42 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  /**
+   * 仅在代码块之外清理未消费的 XML/HTML 外壳标签（保留正文、代码块与普通比较符号如 a < b）。
+   * 对应 SillyTavern 气泡里浏览器会自动忽略未知自定义标签的行为，避免新预设/角色卡反复露标。
+   */
+  function stripUnrenderedTagsOutsideCode(raw) {
+    const src = String(raw || '');
+    if (!src || !src.includes('<')) return src;
+    // 切分围栏代码块与行内反引号代码，代码内部原样保留
+    const parts = src.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+    for (let i = 0; i < parts.length; i += 2) {
+      let seg = parts[i];
+      if (!seg || !seg.includes('<')) continue;
+      seg = seg
+        .replace(/<bbs_(?:start|end)\b[^>]*>[\s\S]*?<\/bbs_(?:start|end)>[ \t]*\r?\n?/gi, '')
+        .replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>[ \t]*\r?\n?/gi, '')
+        .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>[ \t]*\r?\n?/gi, '')
+        .replace(/<!--[\s\S]*?-->[ \t]*\r?\n?/g, '')
+        .replace(/<option\b[^>]*>([\s\S]*?)<\/option>/gi, (_, inner) => `• ${String(inner || '').trim()}`)
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<hr\s*\/?>/gi, '\n\n')
+        // 独占一行的未知 XML/HTML 标签（含自闭合）：整行移除，不留多余空行
+        .replace(/^[ \t]*<\/?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s+[^<>]*)?\/?>[ \t]*(?:\r?\n|$)/gm, '')
+        // 行内剩余的未知 XML/HTML 标签：仅剥离标签壳，保留内部正文
+        .replace(/<\/?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s+[^<>]*)?\/?>/g, '');
+      parts[i] = seg;
+    }
+    return parts.join('');
+  }
+
   const registry = [
     {
       id: 'veyra_hide_bbs_timestamps',
       stage: 'pre',
       order: 15,
-      // 仅隐藏前端气泡中的柏宝书时间戳、MVU 更新块与常见预设剧情外壳标签（原始消息与模型上下文保持原样）
-      fn: (text) => String(text || '')
-        .replace(/<bbs_(?:start|end)\b[^>]*>[\s\S]*?<\/bbs_(?:start|end)>[ \t]*\r?\n?/gi, '')
-        .replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>[ \t]*\r?\n?/gi, '')
-        .replace(/<!--[\s\S]*?-->[ \t]*\r?\n?/g, '')
-        .replace(/<\/?(?:game|game_content|extra|story_body|content|story|narrative|narration|plot|scene|scenario|femiris|response|output|reply|maintext|disclaimer|summary|comment|user_input|user_message)\b[^>]*>[ \t]*\r?\n?/gi, '')
-        .replace(/<\/?options\b[^>]*>[ \t]*\r?\n?/gi, '')
-        .replace(/<option\b[^>]*>([\s\S]*?)<\/option>/gi, (_, inner) => `• ${String(inner || '').trim()}`),
+      // 仅隐藏前端气泡中的柏宝书时间戳、MVU 更新块与任意未消费 XML/HTML 外壳标签（原始消息与模型上下文保持原样）
+      fn: (text) => stripUnrenderedTagsOutsideCode(text),
     },
   ];
 

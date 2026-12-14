@@ -2533,7 +2533,28 @@ function buildFakePngWithTextChunk(keyword, text) {
     }
   }
 
-  console.log('ok theater_core: 54/54 passed');
+  // 55. 通用未渲染 XML/HTML 外壳标签清理：任意自定义标签均自动剥离，同时保留正文、代码块与数学比较符号
+  {
+    const sample = [
+      '<brand_new_preset_tag attr="1">',
+      '她抬头看了你一眼，低声说 a < b 且 3 > 1。',
+      '</brand_new_preset_tag>',
+      '<inline_wrap>行内正文</inline_wrap>',
+      '行内代码 `<keep_tag>` 保留',
+      '```html',
+      '<keep_block>代码块原样保留</keep_block>',
+      '```',
+    ].join('\n');
+    const out = transforms.applyDisplayTransforms(sample);
+    assert.ok(!out.includes('brand_new_preset_tag'), '未知块级标签应自动剥离');
+    assert.ok(!out.includes('inline_wrap'), '未知行内标签应自动剥离');
+    assert.ok(out.includes('她抬头看了你一眼，低声说 a &lt; b 且 3 &gt; 1。'), '正文与比较符号应保留');
+    assert.ok(out.includes('行内正文'), '标签内正文应保留');
+    assert.ok(out.includes('&lt;keep_tag&gt;'), '行内代码里的标签应保留');
+    assert.ok(out.includes('&lt;keep_block&gt;'), '围栏代码块里的标签应保留');
+  }
+
+  console.log('ok theater_core: 55/55 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);
