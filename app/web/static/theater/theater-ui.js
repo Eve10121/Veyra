@@ -1934,10 +1934,16 @@
         const editedMsg = session.messages[editIndex];
         const editedRow = editedMsg ? logEl.querySelector(`.th-row[data-msg-id="${editedMsg.id}"]`) : null;
         const editedBubble = editedRow && editedRow.querySelector('.th-bubble');
-        if (!result.shouldRegenerate && !result.removedCount && editedBubble && editedMsg) {
+        if (editedRow && editedBubble && editedMsg) {
           const rawText = activeMessageContent(editedMsg);
           const expanded = pipeline.replaceMacros(rawText, { charName, userName });
           editedBubble.innerHTML = `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg: editedMsg, index: editIndex, isStreaming: false })}</div>`;
+          // 仅移除被截断的后续楼层节点，不整页重绘，避免前面楼层 iframe 重载导致滚动条上跳
+          if (result.removedCount) {
+            while (editedRow.nextElementSibling) {
+              editedRow.nextElementSibling.remove();
+            }
+          }
         } else {
           renderMessages(card, session, { charName, userName, preserveScroll: true });
         }
