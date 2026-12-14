@@ -31,6 +31,9 @@
     active_preset_id: '',
     personas: [],
     default_persona_id: '',
+    tavern_scripts: [],
+    tavern_scripts_enabled: true,
+    preset_scripts_enabled: true,
   };
 
   function capPlugin(name) {
@@ -564,6 +567,15 @@
           default_persona_id: 'default_persona_id' in payload
             ? String(payload.default_persona_id || '').trim()
             : (cur.default_persona_id || ''),
+          tavern_scripts: Array.isArray(payload.tavern_scripts)
+            ? payload.tavern_scripts.filter((item) => item && typeof item === 'object')
+            : (Array.isArray(cur.tavern_scripts) ? cur.tavern_scripts : []),
+          tavern_scripts_enabled: 'tavern_scripts_enabled' in payload
+            ? Boolean(payload.tavern_scripts_enabled)
+            : (cur.tavern_scripts_enabled !== false),
+          preset_scripts_enabled: 'preset_scripts_enabled' in payload
+            ? Boolean(payload.preset_scripts_enabled)
+            : (cur.preset_scripts_enabled !== false),
         });
         await idbPut('meta', { key: 'config', value: next });
 
@@ -573,6 +585,86 @@
           else if (rawKey) await secretStore.setKey(rawKey);
         }
         return this.getConfig();
+      },
+
+      async getExtensionSettings() {
+        try {
+          const saved = await idbGet('meta', 'extension_settings');
+          if (saved && saved.value && typeof saved.value === 'object') {
+            return saved.value;
+          }
+        } catch (_) { /* 退回 localStorage */ }
+        try {
+          const raw = localStorage.getItem('veyra_theater_ext_settings');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') return parsed;
+          }
+        } catch (_) { /* 忽略 */ }
+        return {};
+      },
+
+      async saveExtensionSettings(settings) {
+        const obj = (settings && typeof settings === 'object') ? settings : {};
+        try {
+          localStorage.setItem('veyra_theater_ext_settings', JSON.stringify(obj));
+        } catch (_) { /* 配额满时仍继续写 IndexedDB */ }
+        await idbPut('meta', { key: 'extension_settings', value: obj });
+        return obj;
+      },
+
+      async listModels(payload) {
+        const opts = (payload && typeof payload === 'object') ? payload : {};
+        const cfg = await this.getConfig();
+        const baseUrl = String(opts.base_url || cfg.base_url || '').trim().replace(/\/+$/, '');
+        const apiKey = String(opts.api_key || '').trim() || (await secretStore.getKey());
+        if (!baseUrl) return { ok: false, error: '请先填写 API 地址', models: [] };
+        if (!apiKey) return { ok: false, error: '请先填写 API Key', models: [] };
+        const url = `${baseUrl}/models`;
+        const headers = {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json',
+        };
+        if (baseUrl.toLowerCase().includes('opencode.ai')) {
+          headers['x-opencode-session'] = 'veyra';
+        }
+        const nativePlugin = capPlugin('NativeLlm');
+        let status = 0;
+        let rawText = '';
+        try {
+          if (nativePlugin && typeof nativePlugin.request === 'function') {
+            const res = await nativePlugin.request({ url, method: 'GET', headers });
+            status = Number(res && res.status) || 0;
+            rawText = String((res && res.body) || '');
+          } else {
+            const resp = await fetch(url, { method: 'GET', headers });
+            status = resp.status;
+            rawText = await resp.text();
+          }
+        } catch (err) {
+          return { ok: false, error: `连接失败：${(err && err.message) || err}`, models: [] };
+        }
+        if (status >= 400) {
+          return { ok: false, error: `HTTP ${status}：${rawText.trim().slice(0, 140) || '拉取失败'}`, models: [] };
+        }
+        let data = null;
+        try { data = rawText ? JSON.parse(rawText) : null; } catch (_) {
+          return { ok: false, error: '接口返回的不是有效 JSON', models: [] };
+        }
+        let rawItems = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : (data && Array.isArray(data.models) ? data.models : null));
+        if (!Array.isArray(rawItems)) return { ok: false, error: '接口未返回模型列表', models: [] };
+        const seen = new Set();
+        const models = [];
+        for (const item of rawItems) {
+          const mid = typeof item === 'string' ? item : (item && (item.id || item.name));
+          const clean = String(mid || '').trim();
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            models.push(clean);
+          }
+        }
+        models.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+        return { ok: true, models };
       },
     };
   }
@@ -603,6 +695,13 @@
       const val = sampling ? sampling[key] : undefined;
       if (val === undefined || val === null || val === '') continue;
       body[key] = Number.isFinite(Number(val)) ? Number(val) : val;
+    }
+    if (sampling && typeof sampling.reasoning_effort === 'string' && sampling.reasoning_effort.trim()) {
+      body.reasoning_effort = sampling.reasoning_effort.trim();
+    }
+    if (sampling && Array.isArray(sampling.tools) && sampling.tools.length) {
+      body.tools = sampling.tools;
+      if (sampling.tool_choice !== undefined) body.tool_choice = sampling.tool_choice;
     }
     return { url, headers, body };
   }
@@ -670,6 +769,14 @@
         } else if (ev.type === 'reasoning' && typeof ev.text === 'string') {
           cb.accReasoning += ev.text;
           if (cb.onReasoning) cb.onReasoning(ev.text, cb.accReasoning);
+        } else if (ev.type === 'tool_calls') {
+          let list = ev.tool_calls;
+          if (typeof list === 'string') {
+            try { list = JSON.parse(list); } catch (_) { list = null; }
+          }
+          if (Array.isArray(list) && list.length && cb.onToolCalls) {
+            cb.onToolCalls(list);
+          }
         } else if (ev.type === 'done') {
           listeners.delete(ev.requestId);
           if (typeof ev.reasoning === 'string' && ev.reasoning) cb.accReasoning = ev.reasoning;
@@ -683,7 +790,7 @@
 
     return {
       kind: 'native-llm',
-      async stream({ messages, sampling, requestId, onDelta, onReasoning, onDone, onError }) {
+      async stream({ messages, sampling, requestId, onDelta, onReasoning, onToolCalls, onDone, onError }) {
         const rid = requestId || makeId('mth');
         let reqSpec;
         try {
@@ -698,7 +805,7 @@
         const nativePlugin = capPlugin('NativeLlm');
         if (nativePlugin && typeof nativePlugin.stream === 'function') {
           ensureNativeListener(nativePlugin);
-          listeners.set(rid, { acc: '', accReasoning: '', onDelta, onReasoning, onDone, onError });
+          listeners.set(rid, { acc: '', accReasoning: '', onDelta, onReasoning, onToolCalls, onDone, onError });
           try {
             await nativePlugin.stream({
               url: reqSpec.url,
@@ -764,6 +871,9 @@
                   if (typeof piece === 'string' && piece) {
                     acc += piece;
                     if (onDelta) onDelta(piece, acc);
+                  }
+                  if (Array.isArray(delta.tool_calls) && delta.tool_calls.length && onToolCalls) {
+                    onToolCalls(delta.tool_calls);
                   }
                 }
               } catch (_) { /* 跳过心跳 */ }
@@ -959,6 +1069,25 @@
     }
     for (const p of pullPresets) {
       if (await storage.putRawPreset(p)) pulledPresets++;
+    }
+
+    // 同步 PC 当前启用的预设 ID 与全局正则（不覆盖用户手动已选，但若本地为空或刚拉到新预设则自动对齐）
+    if (diff.pc_config && typeof diff.pc_config === 'object') {
+      try {
+        const localCfg = (await storage.getConfig()) || {};
+        const patch = {};
+        const pcPresetId = String(diff.pc_config.active_preset_id || '').trim();
+        if (pcPresetId && (!localCfg.active_preset_id || pulledPresets > 0)) {
+          patch.active_preset_id = pcPresetId;
+        }
+        const pcRx = Array.isArray(diff.pc_config.regex_scripts) ? diff.pc_config.regex_scripts : [];
+        if (pcRx.length && (!Array.isArray(localCfg.regex_scripts) || localCfg.regex_scripts.length === 0)) {
+          patch.regex_scripts = pcRx;
+        }
+        if (Object.keys(patch).length > 0) {
+          await storage.saveConfig(patch);
+        }
+      } catch (_) { /* 配置补同步失败不影响主同步 */ }
     }
 
     const pushCardIds = new Set((diff.need_push && Array.isArray(diff.need_push.cards)) ? diff.need_push.cards : []);

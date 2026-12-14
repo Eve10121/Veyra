@@ -29,6 +29,7 @@ def register(router) -> None:
 
     router.get("/api/theater/config")(get_config)
     router.post("/api/theater/config")(save_config)
+    router.post("/api/theater/models")(list_models)
 
     router.post("/api/theater/chat/stream")(chat_stream)
     router.post("/api/theater/chat/abort")(chat_abort)
@@ -148,6 +149,13 @@ def save_config(handler) -> None:
         json_reply(handler, {"ok": False, "error": str(exc)}, status=400)
         return
     json_reply(handler, {"ok": True, "config": cfg})
+
+
+def list_models(handler) -> None:
+    body = read_json(handler)
+    bridge = getattr(handler, "bridge", None)
+    res = theater.list_models(body, bridge=bridge)
+    json_reply(handler, res)
 
 
 def chat_stream(handler) -> None:

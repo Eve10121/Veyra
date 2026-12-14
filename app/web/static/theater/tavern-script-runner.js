@@ -34,6 +34,220 @@
     return String(code || '').replace(/<\/script/gi, '<\\/script');
   }
 
+  function isPlainObj(v) {
+    return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  }
+
+  function makeScriptId(prefix) {
+    const p = String(prefix || 'th_sc').replace(/[^a-zA-Z0-9_-]/g, '');
+    return `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function normalizeScriptItem(raw, fallbackIdx, idPrefix) {
+    if (!isPlainObj(raw)) return null;
+    const idx = Number.isFinite(Number(fallbackIdx)) ? Number(fallbackIdx) : 0;
+    const id = String(raw.id || `${idPrefix || 'th_script'}_${idx}`).trim();
+    const name = String(raw.name || `脚本 ${idx + 1}`).trim() || `脚本 ${idx + 1}`;
+    return {
+      type: 'script',
+      id,
+      name,
+      content: typeof raw.content === 'string' ? raw.content : '',
+      enabled: raw.enabled !== false,
+      info: typeof raw.info === 'string' ? raw.info : '',
+      button: isPlainObj(raw.button) ? raw.button : null,
+      data: isPlainObj(raw.data) ? raw.data : {},
+    };
+  }
+
+  /**
+   * 展开 JS-Slash-Runner 的 ScriptTree（兼容 Script 与 ScriptFolder 嵌套文件夹）。
+   */
+  function flattenScriptTree(rawList, idPrefix, parentEnabled) {
+    if (!Array.isArray(rawList)) return [];
+    const inheritedEnabled = parentEnabled !== false;
+    const out = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const item = rawList[i];
+      if (!isPlainObj(item)) continue;
+      if (item.type === 'folder' && Array.isArray(item.scripts)) {
+        const folderEnabled = inheritedEnabled && item.enabled !== false;
+        const children = flattenScriptTree(item.scripts, idPrefix || 'th_sc', folderEnabled);
+        for (const child of children) {
+          if (item.name && !child.folderName) child.folderName = String(item.name);
+          out.push(child);
+        }
+        continue;
+      }
+      if (typeof item.content === 'string' || item.type === 'script' || 'name' in item) {
+        const norm = normalizeScriptItem(item, out.length, idPrefix);
+        if (norm) {
+          if (!inheritedEnabled) norm.enabled = false;
+          out.push(norm);
+        }
+      }
+    }
+    return out;
+  }
+
+  function locateTavernHelperNode(container) {
+    if (!container || typeof container !== 'object') return null;
+    if (Array.isArray(container)) return container;
+    if (container.data && isPlainObj(container.data.extensions)) {
+      const ext = container.data.extensions;
+      if ('tavern_helper' in ext) return ext.tavern_helper;
+      if ('TavernHelper' in ext) return ext.TavernHelper;
+    }
+    if (container.raw && isPlainObj(container.raw.extensions)) {
+      const ext = container.raw.extensions;
+      if ('tavern_helper' in ext) return ext.tavern_helper;
+      if ('TavernHelper' in ext) return ext.TavernHelper;
+    }
+    if (isPlainObj(container.extensions)) {
+      const ext = container.extensions;
+      if ('tavern_helper' in ext) return ext.tavern_helper;
+      if ('TavernHelper' in ext) return ext.TavernHelper;
+    }
+    if ('tavern_helper' in container) return container.tavern_helper;
+    if ('TavernHelper' in container) return container.TavernHelper;
+    if (Array.isArray(container.scripts)) return container;
+    return null;
+  }
+
+  /**
+   * 从角色卡 / 预设 / 世界书 / 原始 tavern_helper 结构中提取脚本列表。
+   * 同时兼容元组数组 [["scripts", [...]]]、对象 { scripts: [...] } 与 ScriptFolder。
+   */
+  function extractScriptsFromContainer(container, idPrefix) {
+    const rawTh = locateTavernHelperNode(container);
+    let rawScripts = [];
+    if (Array.isArray(rawTh)) {
+      let matchedTuple = false;
+      for (const entry of rawTh) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const key = String(entry[0] || '').trim().toLowerCase();
+        if (key === 'scripts' && Array.isArray(entry[1])) {
+          rawScripts = entry[1];
+          matchedTuple = true;
+          break;
+        }
+      }
+      if (!matchedTuple && rawTh.every((x) => isPlainObj(x))) {
+        rawScripts = rawTh;
+      }
+    } else if (isPlainObj(rawTh)) {
+      if (Array.isArray(rawTh.scripts)) rawScripts = rawTh.scripts;
+    }
+    return {
+      scripts: flattenScriptTree(rawScripts, idPrefix || 'th_script', true),
+      rawTh,
+    };
+  }
+
+  /**
+   * 将脚本列表写回角色卡 / 预设 / 世界书，保留原有元组数组或对象格式及其他键（如 variables）。
+   */
+  function writeScriptsToContainer(container, scripts, targetKind) {
+    if (!isPlainObj(container)) return false;
+    const list = (Array.isArray(scripts) ? scripts : [])
+      .map((s, i) => normalizeScriptItem(s, i, 'th_script'))
+      .filter(Boolean);
+
+    let extHost = null;
+    if (targetKind === 'card' || (container.data && typeof container.data === 'object')) {
+      container.data = isPlainObj(container.data) ? container.data : {};
+      container.data.extensions = isPlainObj(container.data.extensions) ? container.data.extensions : {};
+      extHost = container.data.extensions;
+    } else {
+      container.raw = isPlainObj(container.raw) ? container.raw : {};
+      container.raw.extensions = isPlainObj(container.raw.extensions) ? container.raw.extensions : {};
+      extHost = container.raw.extensions;
+    }
+
+    const thKey = ('TavernHelper' in extHost && !('tavern_helper' in extHost)) ? 'TavernHelper' : 'tavern_helper';
+    const cur = extHost[thKey];
+    if (Array.isArray(cur)) {
+      const entry = cur.find((e) => Array.isArray(e) && String(e[0] || '').trim().toLowerCase() === 'scripts');
+      if (entry) {
+        entry[1] = list;
+      } else {
+        cur.push(['scripts', list]);
+      }
+    } else if (isPlainObj(cur)) {
+      cur.scripts = list;
+    } else {
+      extHost[thKey] = { scripts: list };
+    }
+    return true;
+  }
+
+  /**
+   * 解析酒馆助手导出的 JSON（支持单条 Script、ScriptFolder、ScriptTree 数组、{ scripts }、元组数组）。
+   */
+  function parseImportedScripts(input, idPrefix) {
+    let data = input;
+    if (typeof data === 'string') {
+      data = JSON.parse(data);
+    }
+    if (!data || typeof data !== 'object') return [];
+    const prefix = idPrefix || 'th_imp';
+    if (Array.isArray(data)) {
+      const tupleEntry = data.find((e) => Array.isArray(e) && String(e[0] || '').trim().toLowerCase() === 'scripts');
+      if (tupleEntry && Array.isArray(tupleEntry[1])) {
+        return flattenScriptTree(tupleEntry[1], prefix, true);
+      }
+      return flattenScriptTree(data, prefix, true);
+    }
+    if (data.type === 'folder' && Array.isArray(data.scripts)) {
+      return flattenScriptTree([data], prefix, true);
+    }
+    if (data.type === 'script' || typeof data.content === 'string') {
+      const single = normalizeScriptItem(data, 0, prefix);
+      return single ? [single] : [];
+    }
+    if (Array.isArray(data.scripts)) {
+      return flattenScriptTree(data.scripts, prefix, true);
+    }
+    if (data.tavern_helper || data.TavernHelper || data.extensions || data.data || data.raw) {
+      return extractScriptsFromContainer(data, prefix).scripts;
+    }
+    return [];
+  }
+
+  /**
+   * 识别已被 Veyra 原生接管的预设引导脚本（例如 SPreset 的父窗口 injectScript 注入壳）。
+   * 这类脚本只负责在 SillyTavern 主窗口插入外部脚本，在隔离沙盒 iframe 中运行会因 frameElement 为 null 报错；
+   * 其核心能力（ChatSquash / ToolBindings / FinalRequestProcessing / toolCallFormatter）已由 preset-engine.js 原生执行。
+   */
+  function isNativelyHandledPresetScript(script) {
+    if (!isPlainObj(script)) return false;
+    const name = String(script.name || '').trim().toLowerCase();
+    const src = String(script.content || '');
+    if (name === 'spreset' && /injectScript|frameElement|parentElement/i.test(src)) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 匹配脚本搜索词：支持普通子串（不区分大小写）和 `/正则/flags` 写法。
+   */
+  function matchesScriptSearch(script, query) {
+    const q = String(query || '').trim();
+    if (!q) return true;
+    const hay = `${(script && script.name) || ''}\n${(script && script.info) || ''}\n${(script && script.id) || ''}`;
+    const m = q.match(/^\/(.+)\/([a-z]*)$/i);
+    if (m) {
+      try {
+        const re = new RegExp(m[1], m[2] || 'i');
+        return re.test(hay);
+      } catch (_) {
+        // 非法正则退回普通包含匹配
+      }
+    }
+    return hay.toLowerCase().includes(q.toLowerCase());
+  }
+
   function buildRunnerSrcdoc(script, options) {
     const opts = options || {};
     // 兼容两种入参：单个脚本对象，或「同卡所有脚本」的数组（共用一个 iframe，window.Mvu 等可互通）
@@ -64,6 +278,10 @@
     let yamlTag = '';
     if (opts.yaml !== false && regexRenderer && typeof regexRenderer.buildYamlScriptTag === 'function') {
       yamlTag = regexRenderer.buildYamlScriptTag();
+    }
+    let lodashTag = '';
+    if (opts.lodash !== false && regexRenderer && typeof regexRenderer.buildLodashScriptTag === 'function') {
+      lodashTag = regexRenderer.buildLodashScriptTag();
     }
     // 真 localStorage 会抛 SecurityError。垫片必须在桥接与卡脚本之前。
     let storageShim = '';
@@ -124,6 +342,7 @@
       '<!DOCTYPE html><html><head><meta charset="utf-8" />' +
       storageShim +
       jqueryTag +
+      lodashTag +
       vueTag +
       yamlTag +
       bridgeTag +
@@ -134,9 +353,10 @@
     );
   }
 
-  function createRunnerManager(options) {
+    function createRunnerManager(options) {
     const opts = options || {};
     let activeFrames = [];
+    let activeScriptTotal = 0;
     let currentKey = '';
     const scriptErrors = new Map();
 
@@ -159,37 +379,25 @@
         try { frame.remove(); } catch (_) { /* 忽略 */ }
       }
       activeFrames = [];
+      activeScriptTotal = 0;
       currentKey = '';
       scriptErrors.clear();
       const host = getHostEl();
       if (host) host.innerHTML = '';
     }
 
-    function mountForSession(card, session, snapshot, forceReload) {
-      const key = `${(card && card.id) || ''}:${(session && session.id) || ''}`;
-      if (!forceReload && key && key === currentKey && activeFrames.length > 0) {
-        return activeFrames.length;
-      }
+    function filterRunnable(list) {
+      return (Array.isArray(list) ? list : [])
+        .filter((s) => s && s.enabled !== false && String(s.content || '').trim());
+    }
 
-      destroyAll();
-      if (!card) return 0;
-
-      const parser = opts.parseScripts
-        || (root && root.VeyraTheater && root.VeyraTheater.variables && root.VeyraTheater.variables.parseTavernHelperExtension);
-      const parsed = typeof parser === 'function' ? parser(card) : { scripts: [] };
-      const scripts = (parsed.scripts || []).filter((s) => s && s.enabled !== false && String(s.content || '').trim());
-      currentKey = key;
-
-      const host = getHostEl();
-      if (!host || !scripts.length) return 0;
-
-      const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
-      // 同一张卡的后台脚本共用一个隐藏 iframe：MVU 导出的 window.Mvu 才能被
-      // 章节注入器 / 触发清单 / 剧情锚点 等同卡脚本直接读到
+    function mountScopeGroup(host, scope, scripts, snapshot, allowSameOrigin) {
+      if (!scripts.length) return;
       const frameId = `thrun_${++runnerSeq}`;
       const iframe = document.createElement('iframe');
       iframe.className = 'th-script-runner';
       iframe.dataset.frameId = frameId;
+      iframe.dataset.scope = scope;
       iframe.dataset.scriptIds = scripts.map((sc) => sc.id).join(',');
       iframe.setAttribute('sandbox', allowSameOrigin ? 'allow-scripts allow-same-origin' : 'allow-scripts');
       iframe.style.display = 'none';
@@ -200,6 +408,52 @@
       });
       host.appendChild(iframe);
       activeFrames.push(iframe);
+      activeScriptTotal += scripts.length;
+    }
+
+    function mountForSession(card, session, snapshot, forceReload, extraOpts) {
+      const extra = isPlainObj(extraOpts) ? extraOpts : {};
+      const globalEnabled = extra.globalEnabled !== false;
+      const presetEnabled = extra.presetEnabled !== false;
+      const globalScripts = globalEnabled ? filterRunnable(extra.globalScripts) : [];
+      const presetScripts = presetEnabled
+        ? filterRunnable(extra.presetScripts).filter((s) => !isNativelyHandledPresetScript(s))
+        : [];
+      const worldbookScripts = filterRunnable(extra.worldbookScripts);
+
+      const parser = opts.parseScripts
+        || (root && root.VeyraTheater && root.VeyraTheater.variables && root.VeyraTheater.variables.parseTavernHelperExtension);
+      const parsedCard = (card && typeof parser === 'function')
+        ? parser(card)
+        : (card ? extractScriptsFromContainer(card, 'th_card') : { scripts: [] });
+      const cardScripts = filterRunnable(parsedCard.scripts);
+
+      const sig = [
+        (card && card.id) || '',
+        (session && session.id) || '',
+        globalScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
+        presetScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
+        worldbookScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
+        cardScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
+      ].join('|');
+
+      if (!forceReload && sig && sig === currentKey && activeFrames.length > 0) {
+        return activeFrames.length;
+      }
+
+      destroyAll();
+      currentKey = sig;
+
+      const host = getHostEl();
+      if (!host) return 0;
+
+      // 全局 / 预设 / 世界书脚本分别跑在各自隔离的隐藏沙盒 iframe 中，避免第三方全局脚本异常污染角色卡 MVU；
+      // 同一张角色卡的内嵌脚本仍共用一个 iframe，确保 window.Mvu 与同卡脚本直接互通。
+      mountScopeGroup(host, 'global', globalScripts, snapshot, false);
+      mountScopeGroup(host, 'preset', presetScripts, snapshot, false);
+      mountScopeGroup(host, 'worldbook', worldbookScripts, snapshot, false);
+      const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
+      mountScopeGroup(host, 'card', cardScripts, snapshot, allowSameOrigin);
       return activeFrames.length;
     }
 
@@ -213,6 +467,7 @@
         return scriptErrors.get(String(scriptId || '')) || '';
       },
       getActiveCount: () => activeFrames.length,
+      getActiveScriptCount: () => activeScriptTotal,
     };
   }
 
@@ -220,5 +475,14 @@
     needsModuleScript,
     buildRunnerSrcdoc,
     createRunnerManager,
+    makeScriptId,
+    normalizeScriptItem,
+    flattenScriptTree,
+    extractScriptsFromContainer,
+    extractTavernHelper: extractScriptsFromContainer,
+    writeScriptsToContainer,
+    parseImportedScripts,
+    matchesScriptSearch,
+    isNativelyHandledPresetScript,
   };
 });

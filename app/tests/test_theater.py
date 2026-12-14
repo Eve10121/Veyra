@@ -1202,7 +1202,7 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
 
     # 沙盒 iframe 桥接：window.SillyTavern.getContext() + 脚本按钮桩
     rr_self = (root / "app" / "web" / "static" / "theater" / "regex-renderer.js").read_text(encoding="utf-8")
-    assert "window.SillyTavern={getContext:stContext}" in rr_self
+    assert "window.SillyTavern=new Proxy({getContext:stContext}" in rr_self or "window.SillyTavern={getContext:stContext}" in rr_self
     assert "appendInexistentScriptButtons" in rr_self
     assert "replaceScriptButtons" in rr_self
     # 同卡脚本共用一个 runner iframe

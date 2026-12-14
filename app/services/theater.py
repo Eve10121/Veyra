@@ -57,6 +57,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "active_preset_id": "",
     "personas": [],
     "default_persona_id": "",
+    "tavern_scripts": [],
+    "tavern_scripts_enabled": True,
+    "preset_scripts_enabled": True,
 }
 
 _ACTIVE_LOCK = threading.Lock()
@@ -475,6 +478,36 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg["personas"] = personas
     if "default_persona_id" in payload:
         cfg["default_persona_id"] = str(payload.get("default_persona_id") or "").strip()[:80]
+    if "tavern_scripts_enabled" in payload:
+        cfg["tavern_scripts_enabled"] = bool(payload.get("tavern_scripts_enabled"))
+    if "preset_scripts_enabled" in payload:
+        cfg["preset_scripts_enabled"] = bool(payload.get("preset_scripts_enabled"))
+    if "tavern_scripts" in payload:
+        raw_ts = payload.get("tavern_scripts")
+        if not isinstance(raw_ts, list):
+            raise ValueError("tavern_scripts 必须是数组")
+        cleaned_ts: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_ts):
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("id") or f"th_global_{uuid.uuid4().hex[:10]}").strip()[:120]
+            name = str(item.get("name") or f"脚本 {idx + 1}").strip()[:120] or f"脚本 {idx + 1}"
+            content = str(item.get("content") or "")
+            if len(content) > 2_000_000:
+                content = content[:2_000_000]
+            cleaned_ts.append({
+                "type": "script",
+                "id": sid,
+                "name": name,
+                "content": content,
+                "enabled": item.get("enabled", True) is not False,
+                "info": str(item.get("info") or "")[:20000],
+                "button": item.get("button") if isinstance(item.get("button"), dict) else None,
+                "data": item.get("data") if isinstance(item.get("data"), dict) else {},
+            })
+            if len(cleaned_ts) >= 200:
+                break
+        cfg["tavern_scripts"] = cleaned_ts
 
     _atomic_write_json(_config_file(), cfg)
 
@@ -565,23 +598,43 @@ def strip_think_blocks(text: Any) -> str:
     return cleaned.strip()
 
 
-def _sanitize_messages_for_llm(raw_messages: Any) -> list[dict[str, str]]:
+def _sanitize_messages_for_llm(
+    raw_messages: Any,
+    *,
+    preserve_preset_tools: bool = False,
+) -> list[dict[str, Any]]:
     if not isinstance(raw_messages, list):
         raise ValueError("messages 必须是数组")
-    out: list[dict[str, str]] = []
+    allowed_roles = {"system", "user", "assistant", "tool"} if preserve_preset_tools else {"system", "user", "assistant"}
+    out: list[dict[str, Any]] = []
     for item in raw_messages:
         if not isinstance(item, dict):
             continue
         role = str(item.get("role") or "").strip().lower()
-        if role not in {"system", "user", "assistant"}:
+        if role not in allowed_roles:
             continue
-        content = str(item.get("content") or "")
-        # 只给 assistant 剥思考块：system/user 里的 <think> 可能是角色设定本身
-        if role == "assistant":
+        has_tool_calls = preserve_preset_tools and isinstance(item.get("tool_calls"), list) and len(item["tool_calls"]) > 0
+        has_thought_sig = preserve_preset_tools and bool(item.get("thoughtSignature"))
+        raw_content = item.get("content")
+        content = "" if raw_content is None else str(raw_content)
+        # 只给普通 assistant 剥思考块：system/user 里的 <think> 或带 thoughtSignature 的预设注入消息保持原样
+        if role == "assistant" and not has_thought_sig and not has_tool_calls:
             content = strip_think_blocks(content)
-        if not content and role == "system":
+        if not content and role == "system" and not has_tool_calls:
             continue
-        out.append({"role": role, "content": content})
+        msg: dict[str, Any] = {"role": role}
+        if content or not has_tool_calls:
+            msg["content"] = content
+        if preserve_preset_tools:
+            if has_tool_calls:
+                msg["tool_calls"] = item["tool_calls"]
+            if item.get("tool_call_id"):
+                msg["tool_call_id"] = str(item["tool_call_id"])
+            if item.get("name"):
+                msg["name"] = str(item["name"])
+            if item.get("thoughtSignature"):
+                msg["thoughtSignature"] = str(item["thoughtSignature"])
+        out.append(msg)
     if not out:
         raise ValueError("消息列表不能为空")
     return out
@@ -610,13 +663,14 @@ def stream_completion(
     client_factory: Any = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """流式调用 OpenAI 兼容 /chat/completions，绝不注入 tools 或伙伴记忆。"""
-    clean_msgs = _sanitize_messages_for_llm(messages)
+    samp = sampling if isinstance(sampling, dict) else {}
+    preset_tools = samp.get("tools") if isinstance(samp.get("tools"), list) and samp.get("tools") else None
+    clean_msgs = _sanitize_messages_for_llm(messages, preserve_preset_tools=bool(preset_tools))
     ep = resolve_endpoint(bridge=bridge)
     if not ep["base_url"] or not ep["model"]:
         yield ("error", {"error": "请先在「剧场设置」或伙伴「设置 → 模型连接」中配置模型与 API 地址"})
         return
 
-    samp = sampling if isinstance(sampling, dict) else {}
     temperature = float(samp.get("temperature", ep["temperature"]))
     top_p = float(samp.get("top_p", ep["top_p"]))
     max_tokens = int(samp.get("max_tokens", ep["max_tokens"]))
@@ -629,16 +683,22 @@ def stream_completion(
     if "opencode.ai" in ep["base_url"].lower():
         headers["x-opencode-session"] = "veyra"
 
-    # 强制零工具：请求体不包含 tools / tool_choice
+    # 绝不注入伙伴现实工具；仅透传酒馆预设（SPreset）声明的虚拟格式化 tools
     body: dict[str, Any] = {
         "model": model,
         "messages": clean_msgs,
         "temperature": max(0.0, min(2.0, temperature)),
         "top_p": max(0.01, min(1.0, top_p)),
-        "max_tokens": max(64, min(32768, max_tokens)),
+        "max_tokens": max(64, min(65535, max_tokens)),
         "stream": True,
     }
     _apply_sampling_extras(body, samp)
+    if isinstance(samp.get("reasoning_effort"), str) and samp["reasoning_effort"].strip():
+        body["reasoning_effort"] = samp["reasoning_effort"].strip()
+    if preset_tools:
+        body["tools"] = preset_tools
+        if samp.get("tool_choice") is not None:
+            body["tool_choice"] = samp["tool_choice"]
 
     rid = str(request_id or f"th_{uuid.uuid4().hex[:12]}").strip()
     abort_event = threading.Event()
@@ -647,6 +707,7 @@ def stream_completion(
 
     full_parts: list[str] = []
     reasoning_parts: list[str] = []
+    tool_chunks = 0
     aborted = False
     try:
         proxy_kw = net_proxy.httpx_kwargs(
@@ -654,7 +715,7 @@ def stream_completion(
             mode=ep["proxy_mode"],
             proxy_url=ep["proxy_url"],
         )
-        timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)
+        timeout = httpx.Timeout(connect=20.0, read=300.0, write=30.0, pool=10.0)
         make_client = client_factory or (lambda: httpx.Client(timeout=timeout, **proxy_kw))
         with make_client() as client:
             with client.stream("POST", url, headers=headers, json=body) as resp:
@@ -689,7 +750,10 @@ def stream_completion(
                     choices = chunk.get("choices")
                     if not isinstance(choices, list) or not choices:
                         continue
-                    delta = choices[0].get("delta")
+                    choice0 = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice0.get("delta")
+                    if not isinstance(delta, dict):
+                        delta = choice0.get("message")
                     if not isinstance(delta, dict):
                         continue
                     # 思考模型（DeepSeek R1 / Claude / Gemini）把思考放在 reasoning_content
@@ -703,6 +767,22 @@ def stream_completion(
                     if isinstance(piece, str) and piece:
                         full_parts.append(piece)
                         yield ("delta", {"text": piece})
+                    tc_delta = delta.get("tool_calls")
+                    if isinstance(tc_delta, list) and tc_delta:
+                        tool_chunks += 1
+                        yield ("tool_calls", {"tool_calls": tc_delta})
+                    elif isinstance(delta.get("function_call"), dict):
+                        tool_chunks += 1
+                        yield ("tool_calls", {"tool_calls": [{"index": 0, "function": delta["function_call"]}]})
+
+        logger.info(
+            "剧场流式结束：model=%s content=%d reasoning=%d tool_chunks=%d aborted=%s",
+            model,
+            sum(len(p) for p in full_parts),
+            sum(len(p) for p in reasoning_parts),
+            tool_chunks,
+            aborted,
+        )
 
         yield (
             "done",
@@ -836,6 +916,7 @@ def compute_sync_diff(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - 扩展模块异常不该拖垮同步
         extensions_meta = []
 
+    pc_cfg = _load_raw_config()
     return {
         "pull": {
             "cards": pull_cards,
@@ -848,6 +929,10 @@ def compute_sync_diff(payload: dict[str, Any]) -> dict[str, Any]:
             "sessions": need_push_sessions,
             "lorebooks": need_push_lorebooks,
             "presets": need_push_presets,
+        },
+        "pc_config": {
+            "active_preset_id": str(pc_cfg.get("active_preset_id") or ""),
+            "regex_scripts": pc_cfg.get("regex_scripts") if isinstance(pc_cfg.get("regex_scripts"), list) else [],
         },
         "extensions_meta": extensions_meta,
         "server_time": _now_ms(),
@@ -1009,3 +1094,67 @@ def export_mobile_api_config(bridge: Any = None) -> dict[str, Any]:
         "system_override": cfg.get("system_override", ""),
         "regex_scripts": cfg.get("regex_scripts", []),
     }
+
+
+def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> dict[str, Any]:
+    """向服务商 /models 接口拉取当前 Key 可调用的模型列表（不落盘，不污染伙伴模式）。"""
+    body = payload if isinstance(payload, dict) else {}
+    use_companion = body.get("use_companion_api")
+    base_url = str(body.get("base_url") or "").strip().rstrip("/")
+    api_key = str(body.get("api_key") or "").strip()
+
+    if use_companion is True or (use_companion is None and not base_url and not api_key):
+        ep = resolve_endpoint(bridge=bridge)
+        base_url = str(ep.get("base_url") or "").strip().rstrip("/")
+        api_key = str(ep.get("api_key") or "").strip()
+    else:
+        if not base_url:
+            cfg = _load_raw_config()
+            base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
+        if not api_key:
+            api_key = _read_secret_key()
+
+    if not base_url:
+        return {"ok": False, "error": "请先填写 API 地址", "models": []}
+    if not api_key:
+        return {"ok": False, "error": "请先填写 API Key", "models": []}
+
+    url = f"{base_url}/models"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+    }
+    if "opencode.ai" in base_url.lower():
+        headers["x-opencode-session"] = "veyra"
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(url, headers=headers)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"连接失败：{exc}", "models": []}
+
+    if resp.status_code >= 400:
+        detail = (resp.text or "").strip()[:160]
+        return {"ok": False, "error": f"HTTP {resp.status_code}：{detail or '拉取失败'}", "models": []}
+
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "接口返回的不是有效 JSON", "models": []}
+
+    raw_items = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(raw_items, list) and isinstance(data, dict):
+        raw_items = data.get("models")
+    if not isinstance(raw_items, list):
+        return {"ok": False, "error": "接口未返回模型列表", "models": []}
+
+    seen: set[str] = set()
+    models: list[str] = []
+    for item in raw_items:
+        mid = item if isinstance(item, str) else (item.get("id") or item.get("name") if isinstance(item, dict) else "")
+        clean = str(mid or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            models.append(clean)
+    models.sort(key=str.lower)
+    return {"ok": True, "models": models}

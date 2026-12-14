@@ -8,10 +8,25 @@
   if (root) {
     root.VeyraTheater = root.VeyraTheater || {};
     root.VeyraTheater.stCompat = api;
-    // 在任何已启用扩展加载前暴露 SillyTavern 全局入口
-    root.SillyTavern = {
-      getContext: () => api.getContext(),
-    };
+    // 在任何已启用扩展加载前暴露 SillyTavern 全局入口（对齐 JS-Slash-Runner predefine.js：展开 getContext() 全部字段）
+    const stGetContext = () => api.getContext();
+    root.SillyTavern = new Proxy({ getContext: stGetContext }, {
+      get(target, prop) {
+        if (prop === 'getContext') return stGetContext;
+        const ctx = stGetContext();
+        const val = ctx[prop];
+        return typeof val === 'function' ? val.bind(ctx) : val;
+      },
+      set(target, prop, val) {
+        if (prop === 'getContext') return false;
+        const ctx = stGetContext();
+        ctx[prop] = val;
+        return true;
+      },
+      has(target, prop) {
+        return prop === 'getContext' || (prop in stGetContext());
+      },
+    });
     if (typeof root.toastr === 'undefined') {
       root.toastr = {
         info: (m) => console.info('[TheaterExt]', m),
@@ -343,6 +358,60 @@
         } catch (_) { /* 继续按指令解析 */ }
       }
 
+      // 1.5. 解析 MVUbeta / MagVarUpdate 的 RFC 6902 <JSONPatch>[...]</JSONPatch>
+      const jpRe = /<JSONPatch\b[^>]*>([\s\S]*?)<\/JSONPatch>/gi;
+      let jpm;
+      while ((jpm = jpRe.exec(body)) !== null) {
+        const rawArr = String(jpm[1] || '').trim();
+        if (!rawArr) continue;
+        try {
+          const ops = JSON.parse(rawArr);
+          if (!Array.isArray(ops)) continue;
+          for (const item of ops) {
+            if (!item || typeof item !== 'object') continue;
+            const op = String(item.op || '').toLowerCase();
+            const rawPath = String(item.path || '').trim();
+            if (!rawPath) continue;
+            const segs = rawPath.replace(/^\/+/, '').split('/').filter(Boolean)
+              .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+            if (!segs.length) continue;
+            // MVU 的 JSONPatch 路径默认相对于 stat_data（除非显式以 stat_data 开头）
+            const targetPath = segs[0] === 'stat_data' ? segs : ['stat_data'].concat(segs);
+            const lastSeg = targetPath[targetPath.length - 1];
+            if (op === 'add' && lastSeg === '-') {
+              const parentPath = targetPath.slice(0, -1);
+              let arr = getPath(next, parentPath);
+              if (!Array.isArray(arr)) {
+                arr = [];
+                setPath(next, parentPath, arr);
+              }
+              arr.push(cloneDeep(item.value));
+              changed = true;
+            } else if (op === 'replace' || op === 'add' || op === 'insert') {
+              setPath(next, targetPath, cloneDeep(item.value));
+              changed = true;
+            } else if (op === 'delta') {
+              const cur = Number(getPath(next, targetPath, 0)) || 0;
+              const diff = Number(item.value) || 0;
+              setPath(next, targetPath, cur + diff);
+              changed = true;
+            } else if (op === 'move' && typeof item.from === 'string') {
+              const fromSegs = item.from.replace(/^\/+/, '').split('/').filter(Boolean)
+                .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+              if (fromSegs.length) {
+                const fromPath = fromSegs[0] === 'stat_data' ? fromSegs : ['stat_data'].concat(fromSegs);
+                const val = getPath(next, fromPath);
+                unsetPath(next, fromPath);
+                setPath(next, targetPath, cloneDeep(val));
+                changed = true;
+              }
+            } else if (op === 'remove') {
+              if (unsetPath(next, targetPath)) changed = true;
+            }
+          }
+        } catch (_) { /* 忽略单块损坏 JSONPatch */ }
+      }
+
       // 2. 解析 _.set(...) / _.assign(...) / _.merge(...) / _.unset(...) / _.remove(...)
       const callRe = /_\.(set|assign|merge|unset|remove)\s*\(/g;
       let cm;
@@ -468,7 +537,143 @@
   }
 
   /**
+   * 轻量 YAML 解析兜底（当宿主未加载 js-yaml 时解析常见 [initvar] 嵌套映射与对象数组）。
+   */
+  function parseSimpleYaml(text) {
+    const parseScalar = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (s === '{}') return {};
+      if (s === '[]') return [];
+      if (s === 'true') return true;
+      if (s === 'false') return false;
+      if (s === 'null' || s === '~') return null;
+      if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        if (s.startsWith('"')) {
+          try { return JSON.parse(s); } catch (_) { return s.slice(1, -1); }
+        }
+        return s.slice(1, -1).replace(/''/g, "'");
+      }
+      if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+      return s;
+    };
+    const stripInlineComment = (line) => {
+      let quote = '';
+      let esc = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (esc) { esc = false; continue; }
+        if (quote) {
+          if (ch === '\\' && quote === '"') esc = true;
+          else if (ch === quote) quote = '';
+          continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; continue; }
+        if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+      }
+      return line;
+    };
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const tokens = [];
+    for (const rawLine of lines) {
+      const cleaned = stripInlineComment(rawLine).replace(/\s+$/, '');
+      if (!cleaned.trim() || cleaned.trim() === '---' || cleaned.trim() === '...') continue;
+      const indent = cleaned.match(/^ */)[0].length;
+      tokens.push({ indent, text: cleaned.slice(indent) });
+    }
+    if (!tokens.length) return null;
+
+    let pos = 0;
+    const parseBlock = (minIndent) => {
+      if (pos >= tokens.length) return {};
+      const isList = tokens[pos].text.startsWith('- ') || tokens[pos].text === '-';
+      if (isList) {
+        const arr = [];
+        const baseIndent = tokens[pos].indent;
+        while (pos < tokens.length && tokens[pos].indent === baseIndent && (tokens[pos].text.startsWith('- ') || tokens[pos].text === '-')) {
+          const rest = tokens[pos].text === '-' ? '' : tokens[pos].text.slice(2).trim();
+          pos += 1;
+          if (!rest) {
+            arr.push(pos < tokens.length && tokens[pos].indent > baseIndent ? parseBlock(tokens[pos].indent) : null);
+          } else {
+            const kv = rest.match(/^([^:]+):(?:\s*(.*))?$/);
+            if (kv) {
+              const obj = {};
+              const k = kv[1].trim().replace(/^["']|["']$/g, '');
+              const vStr = (kv[2] || '').trim();
+              if (vStr) obj[k] = parseScalar(vStr);
+              else if (pos < tokens.length && tokens[pos].indent > baseIndent + 2) obj[k] = parseBlock(tokens[pos].indent);
+              else obj[k] = {};
+              const itemIndent = baseIndent + 2;
+              while (pos < tokens.length && tokens[pos].indent >= itemIndent) {
+                const sub = tokens[pos].text.match(/^([^:]+):(?:\s*(.*))?$/);
+                if (!sub) break;
+                const sk = sub[1].trim().replace(/^["']|["']$/g, '');
+                const sv = (sub[2] || '').trim();
+                const curInd = tokens[pos].indent;
+                pos += 1;
+                if (sv) obj[sk] = parseScalar(sv);
+                else if (pos < tokens.length && tokens[pos].indent > curInd) obj[sk] = parseBlock(tokens[pos].indent);
+                else obj[sk] = {};
+              }
+              arr.push(obj);
+            } else {
+              arr.push(parseScalar(rest));
+            }
+          }
+        }
+        return arr;
+      }
+
+      const obj = {};
+      const baseIndent = tokens[pos].indent;
+      while (pos < tokens.length && tokens[pos].indent === baseIndent) {
+        if (tokens[pos].text.startsWith('- ')) break;
+        const m = tokens[pos].text.match(/^([^:]+):(?:\s*(.*))?$/);
+        if (!m) { pos += 1; continue; }
+        const k = m[1].trim().replace(/^["']|["']$/g, '');
+        const vStr = (m[2] || '').trim();
+        pos += 1;
+        if (vStr) {
+          obj[k] = parseScalar(vStr);
+        } else if (pos < tokens.length && tokens[pos].indent > baseIndent) {
+          obj[k] = parseBlock(tokens[pos].indent);
+        } else {
+          obj[k] = {};
+        }
+      }
+      return obj;
+    };
+
+    const res = parseBlock(tokens[0].indent);
+    return isPlainObject(res) ? res : null;
+  }
+
+  function parseInitVarContent(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    try {
+      const parsed = JSON.parse(s);
+      if (isPlainObject(parsed)) return parsed;
+    } catch (_) { /* 继续按 YAML 解析 */ }
+    try {
+      const yamlLib = (root && (root.YAML || root.jsyaml)) || null;
+      if (yamlLib && typeof yamlLib.load === 'function') {
+        const parsed = yamlLib.load(s);
+        if (isPlainObject(parsed)) return parsed;
+      }
+    } catch (_) { /* 退回内置轻量 YAML 解析 */ }
+    try {
+      const parsed = parseSimpleYaml(s);
+      if (isPlainObject(parsed)) return parsed;
+    } catch (_) { /* 忽略无法解析的条目 */ }
+    return null;
+  }
+
+  /**
    * 扫描角色卡内嵌 character_book 中带 [initvar] 标记的条目，解析初始 stat_data。
+   * 注意：MVU 规范要求 [initvar] 条目默认保持关闭（enabled: false，如「[initvar]变量初始化勿开」），
+   * 以免被直接送进 AI 提示词，但变量初始化时必须读取！
    */
   function extractCharacterBookInitVars(card) {
     const out = {};
@@ -476,15 +681,10 @@
     const entries = book && Array.isArray(book.entries) ? book.entries : [];
     for (const entry of entries) {
       if (!entry || typeof entry !== 'object') continue;
-      if (entry.enabled === false) continue;
       const label = String(entry.comment || entry.name || '').toLowerCase();
       if (!label.includes('[initvar]')) continue;
-      const raw = String(entry.content || '').trim();
-      if (!raw) continue;
-      try {
-        const parsed = JSON.parse(raw);
-        if (isPlainObject(parsed)) mergeDeep(out, parsed);
-      } catch (_) { /* 忽略非 JSON 格式条目 */ }
+      const parsed = parseInitVarContent(entry.content);
+      if (isPlainObject(parsed)) mergeDeep(out, parsed);
     }
     return out;
   }

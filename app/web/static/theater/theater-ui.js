@@ -45,6 +45,7 @@
     // 有些状态栏 / MVU 脚本直接用全局 Vue / YAML：先读进缓存，渲染时才能内联进 iframe
     let theaterVuePromise = null;
     let theaterYamlPromise = null;
+    let theaterLodashPromise = null;
     function ensureTheaterVue() {
       if (!regexRenderer || typeof regexRenderer.loadVueSource !== 'function') return Promise.resolve(null);
       if (theaterVuePromise) return theaterVuePromise;
@@ -67,6 +68,17 @@
       });
       return theaterYamlPromise;
     }
+    function ensureTheaterLodash() {
+      if (!regexRenderer || typeof regexRenderer.loadLodashSource !== 'function') return Promise.resolve(null);
+      if (theaterLodashPromise) return theaterLodashPromise;
+      theaterLodashPromise = regexRenderer.loadLodashSource().catch((err) => {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[Theater] 本地 Lodash 加载失败（将回落内置垫片）：', err);
+        }
+        return null;
+      });
+      return theaterLodashPromise;
+    }
 
     // 持久化的 ST 扩展挂载锚点，避免切换剧场子面板重绘时销毁插件已挂载的按钮
     const persistentTopHolder = (typeof document !== 'undefined') ? document.createElement('div') : null;
@@ -81,8 +93,32 @@
     }
 
     const esc = (s) => transforms.escapeHtml(s);
+    const activeMessageContent = (m) => pipeline.activeMessageContent(m);
     const storage = () => storeMod.getStorage();
     const transport = () => storeMod.getTransport();
+
+    const HELPER_OPTS_KEY = 'veyra_theater_helper_opts';
+    function loadHelperOpts() {
+      const defaults = { enabled: true, renderDepth: 0, streamRender: false, disableMacros: false };
+      try {
+        const raw = localStorage.getItem(HELPER_OPTS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            return Object.assign(defaults, {
+              enabled: parsed.enabled !== false,
+              renderDepth: Math.max(0, Math.min(200, Math.trunc(Number(parsed.renderDepth) || 0))),
+              streamRender: Boolean(parsed.streamRender),
+              disableMacros: Boolean(parsed.disableMacros),
+            });
+          }
+        }
+      } catch (_) { /* 忽略 */ }
+      return defaults;
+    }
+    function saveHelperOpts(opts) {
+      try { localStorage.setItem(HELPER_OPTS_KEY, JSON.stringify(opts)); } catch (_) {}
+    }
 
     const state = {
       cards: [],
@@ -102,7 +138,65 @@
       editingCard: null, // null | card object
       editingMsgId: '',
       rawViewIds: new Set(),
+      settingsTab: 'api',
+      helperTab: 'render',
+      helperOpts: loadHelperOpts(),
+      helperScriptQuery: '',
+      helperScriptBookId: '',
+      lastRequest: null,
+      helperLogs: [],
     };
+
+    function collectActiveScriptScopes(card) {
+      const runner = T.scriptRunner;
+      const cfg = state.config || {};
+      const globalEnabled = cfg.tavern_scripts_enabled !== false;
+      const presetEnabled = cfg.preset_scripts_enabled !== false;
+      const globalScripts = Array.isArray(cfg.tavern_scripts) ? cfg.tavern_scripts : [];
+      const curPs = activePreset();
+      const presetScripts = (curPs && runner && typeof runner.extractScriptsFromContainer === 'function')
+        ? runner.extractScriptsFromContainer(curPs, 'th_preset').scripts
+        : [];
+      const worldbookScripts = [];
+      if (runner && typeof runner.extractScriptsFromContainer === 'function') {
+        const cardId = (card && card.id) || '';
+        for (const book of (state.lorebooks || [])) {
+          if (!book || book.deleted || book.enabled === false) continue;
+          if (book.scope === 'character') {
+            const ids = Array.isArray(book.character_ids) ? book.character_ids : [];
+            if (!cardId || !ids.includes(cardId)) continue;
+          }
+          const extracted = runner.extractScriptsFromContainer(book, `th_wb_${book.id || 'x'}`).scripts;
+          for (const sc of extracted) worldbookScripts.push(sc);
+        }
+      }
+      return {
+        globalEnabled,
+        presetEnabled,
+        globalScripts,
+        presetScripts,
+        worldbookScripts,
+      };
+    }
+
+    function remountSessionScripts(card, session, forceReload) {
+      if (!runnerMgr || !card || !session) return 0;
+      const snap = buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1));
+      runnerMgr.mountForSession(card, session, snap, Boolean(forceReload), collectActiveScriptScopes(card));
+      return typeof runnerMgr.getActiveScriptCount === 'function'
+        ? runnerMgr.getActiveScriptCount()
+        : runnerMgr.getActiveCount();
+    }
+
+    function pushHelperLog(level, source, message) {
+      state.helperLogs.unshift({
+        time: new Date().toLocaleTimeString(),
+        level: String(level || 'info'),
+        source: String(source || '剧场助手'),
+        message: String(message || ''),
+      });
+      if (state.helperLogs.length > 80) state.helperLogs.length = 80;
+    }
 
     function getCardRegexScripts(card) {
       const ext = card && card.data && card.data.extensions;
@@ -140,11 +234,26 @@
     function buildThSnapshot(card, session, currentIndex) {
       const charName = (card && card.data && card.data.name) || '角色';
       const userName = userDisplayName(card, session);
+      const expandVarMacros = (val) => {
+        if (typeof val === 'string') {
+          if (val.indexOf('{{') === -1) return val;
+          return val
+            .replace(/\{\{\s*user\s*\}\}/gi, () => userName)
+            .replace(/\{\{\s*char\s*\}\}/gi, () => charName);
+        }
+        if (Array.isArray(val)) return val.map(expandVarMacros);
+        if (val && typeof val === 'object') {
+          const out = {};
+          for (const k of Object.keys(val)) out[k] = expandVarMacros(val[k]);
+          return out;
+        }
+        return val;
+      };
       const rawMsgs = Array.isArray(session && session.messages) ? session.messages : [];
       const messages = rawMsgs.map((m, i) => {
         const sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.slice() : [String(m.content || '')];
         const si = Math.max(0, Math.min(sw.length - 1, Number(m.swipe_id) || 0));
-        const vars = (m.variables && typeof m.variables === 'object') ? m.variables : {};
+        const vars = (m.variables && typeof m.variables === 'object') ? expandVarMacros(m.variables) : {};
         return {
           message_id: i,
           name: m.name || (m.role === 'user' ? userName : charName),
@@ -159,10 +268,13 @@
         };
       });
       const chatVars = (session && session.chat_metadata && typeof session.chat_metadata.variables === 'object')
-        ? session.chat_metadata.variables
+        ? expandVarMacros(session.chat_metadata.variables)
         : {};
       const lastId = Math.max(0, messages.length - 1);
       const curId = Number.isFinite(currentIndex) ? Math.max(0, Math.min(lastId, currentIndex)) : lastId;
+      const curPreset = activePreset();
+      const curPersona = activePersonaFor(card, session);
+      const allPersonas = Array.isArray(state.config && state.config.personas) ? state.config.personas.filter((p) => p && !p.deleted) : [];
       return {
         messages,
         currentMessageId: curId,
@@ -172,6 +284,26 @@
         charName,
         userName,
         cardId: (card && card.id) || '',
+        cardAvatar: (card && card.id) ? `${card.id}.png` : `${charName}.png`,
+        chatId: (session && session.id) || '',
+        presetName: (curPreset && curPreset.name) || '',
+        presetNames: (state.presets || []).filter((p) => p && !p.deleted).map((p) => String(p.name || '')).filter(Boolean),
+        activePreset: curPreset ? { id: curPreset.id, name: curPreset.name, prompts: curPreset.prompts || [], prompt_order: curPreset.prompt_order || [] } : null,
+        personaNames: allPersonas.length ? allPersonas.map((p) => String(p.name || '')).filter(Boolean) : [userName],
+        personaIds: allPersonas.length ? allPersonas.map((p) => String(p.id || '')).filter(Boolean) : ['default'],
+        currentPersonaId: (curPersona && curPersona.id) || 'default',
+        personaDescription: (curPersona && curPersona.description) || String((state.config && state.config.user_persona) || ''),
+        tavernRegexes: collectRegexScripts(card).map((r) => ({
+          id: r.id,
+          scriptName: r.scriptName,
+          disabled: Boolean(r.disabled),
+          placement: r.placement,
+          markdownOnly: Boolean(r.markdownOnly),
+          promptOnly: Boolean(r.promptOnly),
+          minDepth: r.minDepth,
+          maxDepth: r.maxDepth,
+          findRegex: r.findRegex,
+        })),
         worldbooks: worldbookSnapshotFor(card),
       };
     }
@@ -214,7 +346,9 @@
         }
       }
 
-      if (regexRenderer && typeof regexRenderer.renderMessageWithRegex === 'function') {
+      const hOpts = state.helperOpts || { enabled: true, renderDepth: 0, streamRender: false };
+      const depthBlocked = hOpts.renderDepth > 0 && depth >= hOpts.renderDepth;
+      if (hOpts.enabled !== false && !depthBlocked && regexRenderer && typeof regexRenderer.renderMessageWithRegex === 'function') {
         const charName = (card && card.data && card.data.name) || '';
         const userName = userDisplayName(card, session);
         const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
@@ -225,9 +359,9 @@
           charName,
           userName,
           allowSameOrigin,
-          isStreaming: Boolean(isStreaming),
+          isStreaming: hOpts.streamRender ? false : Boolean(isStreaming),
           renderMarkdown: mdRender,
-          thSnapshot: isStreaming ? null : buildThSnapshot(card, session, index),
+          thSnapshot: (isStreaming && !hOpts.streamRender) ? null : buildThSnapshot(card, session, index),
           cardId: (card && card.id) || '',
         });
       }
@@ -590,9 +724,8 @@
       // 严格顺序：st-compat-shim（静态脚本，早已挂载）→ 本地 jQuery → 第三方剧场扩展。
       // 必须在画消息之前挂好：状态栏 iframe 要用加载器缓存的那份源码做内联注入。
       await ensureTheaterJQuery();
-      // 状态栏 / MVU 脚本可能在任何位置用到 Vue：每次进剧场都确保源码已缓存（只读一次）
-      await ensureTheaterVue();
-      await ensureTheaterYaml();
+      // 状态栏 / MVU 脚本可能在任何位置用到 Vue / YAML / Lodash：每次进剧场并行预缓存（只读一次）
+      await Promise.all([ensureTheaterVue(), ensureTheaterYaml(), ensureTheaterLodash()]);
       paintTheaterStage(card, state.activeSession);
       syncStContext(card, state.activeSession, true);
       if (extLoader) {
@@ -795,7 +928,11 @@
             '</div>' +
             '<div class="th-composer-hint">' +
               '<span id="thStreamStatus">Enter 发送 · Shift+Enter 换行</span>' +
-              '<button type="button" class="th-link-btn" id="thDelSession">删除当前存档</button>' +
+              '<span class="th-composer-links">' +
+                '<button type="button" class="th-link-btn th-link-soft" id="thImportJsonlFoot">导入 .jsonl</button>' +
+                '<button type="button" class="th-link-btn th-link-soft" id="thExportJsonlFoot">导出 .jsonl</button>' +
+                '<button type="button" class="th-link-btn" id="thDelSession">删除当前存档</button>' +
+              '</span>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -823,8 +960,7 @@
       renderMessages(card, session, { charName, userName });
       bindStageEvents(card, session);
       if (runnerMgr) {
-        const snap = buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1));
-        runnerMgr.mountForSession(card, session, snap, false);
+        remountSessionScripts(card, session, false);
       }
       if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
         regexRenderer.broadcastToIframes(
@@ -833,6 +969,73 @@
           buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1))
         );
       }
+    }
+
+    function buildMessageRowHtml(card, session, msg, idx, vars) {
+      const charName = vars.charName;
+      const userName = vars.userName;
+      const isUser = msg.role === 'user';
+      const swipes = Array.isArray(msg.swipes) && msg.swipes.length ? msg.swipes : null;
+      const swipeIdx = swipes ? Math.max(0, Math.min(swipes.length - 1, Number(msg.swipe_id) || 0)) : 0;
+      const rawText = swipes ? swipes[swipeIdx] : (msg.content || '');
+      const expanded = pipeline.replaceMacros(rawText, { charName, userName });
+      const isRaw = state.rawViewIds.has(msg.id);
+      const editHint = isUser ? 'Ctrl/⌘+Enter 保存并重新生成 · Esc 取消' : 'Ctrl/⌘+Enter 保存 · Esc 取消';
+      const bodyHtml = state.editingMsgId === msg.id
+        ? '<div class="th-edit-box">' +
+            `<textarea class="th-edit-area" data-edit-id="${esc(msg.id)}" rows="4" spellcheck="false">${esc(rawText)}</textarea>` +
+            '<div class="th-edit-actions">' +
+              '<button type="button" class="th-edit-btn is-ghost" data-act="cancel-edit">取消</button>' +
+              (isUser
+                ? `<button type="button" class="th-edit-btn is-ghost" data-act="save-edit" data-idx="${idx}">仅保存</button>` +
+                  `<button type="button" class="th-edit-btn is-primary" data-act="save-regen-edit" data-idx="${idx}">保存并重新生成</button>`
+                : `<button type="button" class="th-edit-btn is-primary" data-act="save-edit" data-idx="${idx}">保存</button>`) +
+            '</div>' +
+            `<div class="th-edit-hint">${editHint}</div>` +
+          '</div>'
+        : `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg, index: idx, isStreaming: false })}</div>`;
+
+      const swipeHtml = (!isUser && swipes && swipes.length > 1)
+        ? `<span class="th-swipe-ctrl"><button type="button" data-act="swipe-prev" data-idx="${idx}" title="上一版">‹</button><span class="th-swipe-count">${swipeIdx + 1}/${swipes.length}</span><button type="button" data-act="swipe-next" data-idx="${idx}" title="下一版">›</button></span>`
+        : '';
+
+      const regenBtn = (!isUser && !msg.is_greeting)
+        ? `<button type="button" data-act="regen" data-idx="${idx}" title="重新生成并保留原候选">重生成</button>`
+        : '';
+
+      return (
+        `<div class="th-row ${isUser ? 'is-user' : 'is-char'}" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
+          `<div class="th-row-speaker">${esc(isUser ? userName : charName)}</div>` +
+          `<div class="th-bubble">${bodyHtml}</div>` +
+          '<div class="th-msg-bar">' +
+            swipeHtml +
+            `<button type="button" data-act="toggle-raw" data-idx="${idx}" title="在原文与渲染视图间切换">${isRaw ? '渲染' : '原文'}</button>` +
+            `<button type="button" data-act="edit" data-idx="${idx}">编辑</button>` +
+            regenBtn +
+            `<button type="button" data-act="branch" data-idx="${idx}" title="从这一层分叉出新存档">分支</button>` +
+            `<button type="button" data-act="rewind" data-idx="${idx}" title="回溯到此层并删除后续楼层">回溯</button>` +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    /** 增量追加或原地更新单条消息行，绝不重绘前面的历史楼层和状态栏 iframe，防止页面上跳。 */
+    function upsertMessageRow(card, session, msg, idx, vars, scrollToBottom) {
+      const logEl = document.getElementById('thLog');
+      if (!logEl || !msg) return null;
+      const emptyEl = logEl.querySelector('.th-log-empty');
+      if (emptyEl) emptyEl.remove();
+      const rowHtml = buildMessageRowHtml(card, session, msg, idx, vars);
+      const existing = logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
+      if (existing) {
+        existing.outerHTML = rowHtml;
+      } else {
+        logEl.insertAdjacentHTML('beforeend', rowHtml);
+      }
+      if (scrollToBottom) {
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      return logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
     }
 
     function renderMessages(card, session, vars) {
@@ -844,56 +1047,15 @@
         return;
       }
 
-      const charName = vars.charName;
-      const userName = vars.userName;
-      const html = msgs.map((msg, idx) => {
-        const isUser = msg.role === 'user';
-        const swipes = Array.isArray(msg.swipes) && msg.swipes.length ? msg.swipes : null;
-        const swipeIdx = swipes ? Math.max(0, Math.min(swipes.length - 1, Number(msg.swipe_id) || 0)) : 0;
-        const rawText = swipes ? swipes[swipeIdx] : (msg.content || '');
-        const expanded = pipeline.replaceMacros(rawText, { charName, userName });
-        const isRaw = state.rawViewIds.has(msg.id);
-        const editHint = isUser ? 'Ctrl/⌘+Enter 保存并重新生成 · Esc 取消' : 'Ctrl/⌘+Enter 保存 · Esc 取消';
-        const bodyHtml = state.editingMsgId === msg.id
-          ? '<div class="th-edit-box">' +
-              `<textarea class="th-edit-area" data-edit-id="${esc(msg.id)}" rows="4" spellcheck="false">${esc(rawText)}</textarea>` +
-              '<div class="th-edit-actions">' +
-                '<button type="button" class="th-edit-btn is-ghost" data-act="cancel-edit">取消</button>' +
-                (isUser
-                  ? `<button type="button" class="th-edit-btn is-ghost" data-act="save-edit" data-idx="${idx}">仅保存</button>` +
-                    `<button type="button" class="th-edit-btn is-primary" data-act="save-regen-edit" data-idx="${idx}">保存并重新生成</button>`
-                  : `<button type="button" class="th-edit-btn is-primary" data-act="save-edit" data-idx="${idx}">保存</button>`) +
-              '</div>' +
-              `<div class="th-edit-hint">${editHint}</div>` +
-            '</div>'
-          : `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg, index: idx, isStreaming: false })}</div>`;
+      const html = msgs.map((msg, idx) => buildMessageRowHtml(card, session, msg, idx, vars)).join('');
 
-        const swipeHtml = (!isUser && swipes && swipes.length > 1)
-          ? `<span class="th-swipe-ctrl"><button type="button" data-act="swipe-prev" data-idx="${idx}" title="上一版">‹</button><span>${swipeIdx + 1}/${swipes.length}</span><button type="button" data-act="swipe-next" data-idx="${idx}" title="下一版">›</button></span>`
-          : '';
-
-        const regenBtn = (!isUser && !msg.is_greeting)
-          ? `<button type="button" data-act="regen" data-idx="${idx}" title="重新生成并保留原候选">重生成</button>`
-          : '';
-
-        return (
-          `<div class="th-row ${isUser ? 'is-user' : 'is-char'}" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
-            `<div class="th-row-speaker">${esc(isUser ? userName : charName)}</div>` +
-            `<div class="th-bubble">${bodyHtml}</div>` +
-            '<div class="th-msg-bar">' +
-              swipeHtml +
-              `<button type="button" data-act="toggle-raw" data-idx="${idx}" title="在原文与渲染视图间切换">${isRaw ? '渲染' : '原文'}</button>` +
-              `<button type="button" data-act="edit" data-idx="${idx}">编辑</button>` +
-              regenBtn +
-              `<button type="button" data-act="branch" data-idx="${idx}" title="从这一层分叉出新存档">分支</button>` +
-              `<button type="button" data-act="rewind" data-idx="${idx}" title="回溯到此层并删除后续楼层">回溯</button>` +
-            '</div>' +
-          '</div>'
-        );
-      }).join('');
-
+      const prevScrollTop = vars && vars.preserveScroll ? logEl.scrollTop : null;
       logEl.innerHTML = html;
-      logEl.scrollTop = logEl.scrollHeight;
+      if (prevScrollTop !== null) {
+        logEl.scrollTop = prevScrollTop;
+      } else {
+        logEl.scrollTop = logEl.scrollHeight;
+      }
     }
 
     function bindStageEvents(card, session) {
@@ -906,7 +1068,7 @@
       const selectEl = document.getElementById('thSessionSelect');
       const bgFile = document.getElementById('thBgFile');
 
-      // 顶栏预设切换：只改配置里的 active_preset_id，下一次生成就用新预设
+      // 顶栏预设切换：保存 active_preset_id 并立刻重渲染当前对话（让预设内嵌前端正则即时生效）
       const presetSelectEl = document.getElementById('thPresetSelect');
       if (presetSelectEl) {
         presetSelectEl.onchange = async () => {
@@ -917,6 +1079,7 @@
           } catch (err) {
             if (statusEl) statusEl.textContent = `预设保存失败：${err.message || err}`;
           }
+          renderMessages(card, session, { charName, userName });
         };
       }
 
@@ -963,13 +1126,27 @@
         state.streaming = true;
         updateSendBtn();
         if (statusEl) statusEl.textContent = `${charName} 正在演绎…`;
+        try {
         if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED, genType, {}, false);
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+          // 若是重生成旧楼层且紧邻的前一条用户消息尚未写入本轮冻结变量，先补发一次 message_sent
+          const priorUserIdx = typeof targetMsgIndex === 'number' ? targetMsgIndex - 1 : -1;
+          const priorMsg = priorUserIdx >= 0 ? session.messages[priorUserIdx] : null;
+          if (priorMsg && priorMsg.role === 'user' && (!priorMsg.variables || !Object.keys(priorMsg.variables).length)) {
+            regexRenderer.broadcastToIframes(
+              'message_sent',
+              priorUserIdx,
+              buildThSnapshot(card, session, priorUserIdx)
+            );
+            await new Promise((r) => setTimeout(r, 60));
+          }
           regexRenderer.broadcastToIframes(
             'generation_started',
             [genType, {}, false],
             buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1))
           );
+          // 给后台 tavern_helper 脚本一个短暂结算窗口，让 prepare() 的 injectPrompts 及时落进 extensionPrompts
+          await new Promise((r) => setTimeout(r, 60));
         }
 
         // 构造用于请求的临时历史（如果 targetMsgIndex 是已有楼层重生成，则截断到其之前）
@@ -987,8 +1164,17 @@
           })(),
           lorebooks: state.lorebooks,
           preset: activePreset(),
+          regexScripts: collectRegexScripts(card),
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
         });
+        state.lastRequest = {
+          time: new Date().toLocaleTimeString(),
+          cardName: charName,
+          presetName: (activePreset() && activePreset().name) || '默认无预设',
+          messages: req.messages,
+          sampling: req.sampling,
+        };
+        pushHelperLog('info', '提示词管线', `已组装 ${req.messages.length} 条消息${req.sampling && req.sampling.tools ? ` + ${req.sampling.tools.length} 个预设工具` : ''}`);
 
         let targetMsg = null;
         if (typeof targetMsgIndex === 'number') {
@@ -1011,33 +1197,48 @@
           session.messages.push(targetMsg);
         }
 
-        renderMessages(card, session, { charName, userName });
-        const bubbleBody = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"] .th-bubble-body`);
+        const targetIdx = typeof targetMsgIndex === 'number' ? targetMsgIndex : (session.messages.length - 1);
+        const targetRow = upsertMessageRow(card, session, targetMsg, targetIdx, { charName, userName }, typeof targetMsgIndex !== 'number');
+        const bubbleBody = targetRow ? targetRow.querySelector('.th-bubble-body') : null;
 
         const rid = `th_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         state.activeRequestId = rid;
+        const presetApi = T.preset;
+        const toolFormatter = (presetApi && typeof presetApi.createSPresetToolCallFormatter === 'function')
+          ? presetApi.createSPresetToolCallFormatter(activePreset())
+          : null;
+
+        const updateStreamBubble = (full) => {
+          targetMsg.content = full;
+          if (Array.isArray(targetMsg.swipes)) {
+            targetMsg.swipes[targetMsg.swipe_id] = full;
+          }
+          if (bubbleBody) {
+            const expanded = pipeline.replaceMacros(full, { charName, userName });
+            const curIdx = session.messages.indexOf(targetMsg);
+            bubbleBody.innerHTML = renderBubbleHtml(expanded, {
+              card,
+              session,
+              msg: targetMsg,
+              index: curIdx >= 0 ? curIdx : session.messages.length - 1,
+              isStreaming: true,
+            });
+            logEl.scrollTop = logEl.scrollHeight;
+          }
+        };
 
         await transport().stream({
           messages: req.messages,
           sampling: req.sampling,
           requestId: rid,
           onDelta(_piece, full) {
-            targetMsg.content = full;
-            if (Array.isArray(targetMsg.swipes)) {
-              targetMsg.swipes[targetMsg.swipe_id] = full;
-            }
-            if (bubbleBody) {
-              const expanded = pipeline.replaceMacros(full, { charName, userName });
-              const curIdx = session.messages.indexOf(targetMsg);
-              bubbleBody.innerHTML = renderBubbleHtml(expanded, {
-                card,
-                session,
-                msg: targetMsg,
-                index: curIdx >= 0 ? curIdx : session.messages.length - 1,
-                isStreaming: true,
-              });
-              logEl.scrollTop = logEl.scrollHeight;
-            }
+            updateStreamBubble(full);
+          },
+          onToolCalls(tcDeltas) {
+            if (!toolFormatter) return;
+            toolFormatter.pushDelta(tcDeltas);
+            const formatted = toolFormatter.format('');
+            if (formatted) updateStreamBubble(formatted);
           },
           onReasoning(_piece, fullReasoning) {
             // 思考过程单独存，气泡里折叠展示，不拼进正文
@@ -1054,17 +1255,40 @@
               });
             }
           },
-          async onDone(finalText, aborted, finalReasoning) {
+          async onDone(rawFinalText, aborted, finalReasoning) {
             state.streaming = false;
             state.activeRequestId = '';
             updateSendBtn();
-            targetMsg.content = finalText;
+            const formattedTools = (toolFormatter && toolFormatter.hasCalls())
+              ? toolFormatter.format(rawFinalText || '')
+              : '';
+            const finalText = formattedTools || rawFinalText || targetMsg.content || '';
+            // MVU 角色卡（开场白含 <StatusPlaceHolderImpl/> 且卡片正则消费该占位符）在回复漏写时自动补齐，
+            // 让每条 AI 回复下方都能挂载手机/状态栏前端面板（与酒馆 MVU 行为一致）。
+            let storedText = finalText;
+            if (!storedText && finalReasoning) {
+              storedText = '（模型仅输出了思考过程，正文为空；可调大 Max Tokens 或点重生成）';
+            }
+            if (storedText && !/<StatusPlaceHolderImpl\s*\/?>/i.test(storedText)) {
+              const firstMsgText = String((session.messages[0] && session.messages[0].content) || '');
+              const cardRxList = Array.isArray(card && card.data && card.data.extensions && card.data.extensions.regex_scripts)
+                ? card.data.extensions.regex_scripts
+                : [];
+              const cardHasStatusPlaceholder = /<StatusPlaceHolderImpl\s*\/?>/i.test(firstMsgText)
+                && cardRxList.some((r) => r && !r.disabled && /StatusPlaceHolderImpl/i.test(String(r.findRegex || '')));
+              const cardAutoInjects = cardRxList.some((r) => r && !r.disabled && /StatusPlaceHolderImpl/i.test(String(r.replaceString || '')));
+              if (cardHasStatusPlaceholder && !cardAutoInjects) {
+                storedText = `${storedText.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
+              }
+            }
+            targetMsg.content = storedText;
             if (finalReasoning) targetMsg.reasoning = finalReasoning;
             if (Array.isArray(targetMsg.swipes)) {
-              targetMsg.swipes[targetMsg.swipe_id] = finalText;
+              targetMsg.swipes[targetMsg.swipe_id] = storedText;
             }
-            // 若完全为空且被中断，移除空候选
-            if (!finalText && typeof targetMsgIndex !== 'number') {
+            // 若完全为空且被中断/空回，移除空候选并明确提示原因，绝不静默消失
+            const wasEmpty = !storedText;
+            if (wasEmpty && typeof targetMsgIndex !== 'number') {
               session.messages.pop();
             } else if (varUtils) {
               const floorIdx = session.messages.indexOf(targetMsg);
@@ -1079,11 +1303,24 @@
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
             state.sessions = await storage().listSessions(card.id);
-            renderMessages(card, session, { charName, userName });
+            if (wasEmpty && typeof targetMsgIndex !== 'number') {
+              const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
+              if (staleRow) staleRow.remove();
+            } else {
+              const doneIdx = session.messages.findIndex((m) => m && m.id === targetMsg.id);
+              const doneMsg = doneIdx >= 0 ? session.messages[doneIdx] : null;
+              if (doneMsg) {
+                upsertMessageRow(card, session, doneMsg, doneIdx, { charName, userName }, false);
+              } else {
+                renderMessages(card, session, { charName, userName, preserveScroll: true });
+              }
+            }
             syncStContext(card, session, false);
             if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
-              const snap = buildThSnapshot(card, session, session.messages.length - 1);
-              regexRenderer.broadcastToIframes('message_received', session.messages.length - 1, snap);
+              const lastIdx = Math.max(0, session.messages.length - 1);
+              const snap = buildThSnapshot(card, session, lastIdx);
+              regexRenderer.broadcastToIframes('message_received', lastIdx, snap);
+              regexRenderer.broadcastToIframes('character_message_rendered', lastIdx, snap);
               regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
               regexRenderer.broadcastToIframes(
                 'variable_updated',
@@ -1097,7 +1334,11 @@
               stCompat.emit(stCompat.EVENT_TYPES.GENERATION_ENDED, session.messages.length);
             }
             if (statusEl) {
-              statusEl.textContent = aborted ? '已停止生成' : 'Enter 发送 · Shift+Enter 换行';
+              if (wasEmpty && !aborted) {
+                statusEl.textContent = '模型返回了空内容（未输出正文或工具参数），请点重生成或检查模型设置';
+              } else {
+                statusEl.textContent = aborted ? '已停止生成' : 'Enter 发送 · Shift+Enter 换行';
+              }
             }
           },
           async onError(err) {
@@ -1106,11 +1347,26 @@
             updateSendBtn();
             if (!targetMsg.content && typeof targetMsgIndex !== 'number') {
               session.messages.pop();
+              const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
+              if (staleRow) staleRow.remove();
+            } else {
+              renderMessages(card, session, { charName, userName, preserveScroll: true });
             }
-            renderMessages(card, session, { charName, userName });
             if (statusEl) statusEl.textContent = `生成失败：${err.message || err}`;
           },
         });
+        } catch (err) {
+          state.streaming = false;
+          state.activeRequestId = '';
+          updateSendBtn();
+          if (targetMsg && !targetMsg.content && typeof targetMsgIndex !== 'number') {
+            const idx = session.messages.indexOf(targetMsg);
+            if (idx >= 0) session.messages.splice(idx, 1);
+            const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
+            if (staleRow) staleRow.remove();
+          }
+          if (statusEl) statusEl.textContent = `生成异常：${(err && err.message) || err}`;
+        }
       }
 
       async function handleSend() {
@@ -1122,18 +1378,25 @@
         if (!text) return;
         inputEl.value = '';
         inputEl.style.height = '';
-        session.messages.push({
+        const newUserMsg = {
           id: `m_${Date.now()}_u`,
           role: 'user',
           content: text,
           created_at: Date.now(),
-        });
+        };
+        session.messages.push(newUserMsg);
         state.activeSession = await storage().saveSession(session);
         session = state.activeSession;
-        renderMessages(card, session, { charName, userName });
+        const uIdx = Math.max(0, session.messages.length - 1);
+        upsertMessageRow(card, session, session.messages[uIdx] || newUserMsg, uIdx, { charName, userName }, true);
         syncStContext(card, session, false);
+        if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+          const uSnap = buildThSnapshot(card, session, uIdx);
+          regexRenderer.broadcastToIframes('message_sent', uIdx, uSnap);
+          regexRenderer.broadcastToIframes('user_message_rendered', uIdx, uSnap);
+          await new Promise((r) => setTimeout(r, 60));
+        }
         if (stCompat) {
-          const uIdx = Math.max(0, session.messages.length - 1);
           stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_SENT, uIdx);
           stCompat.emit(stCompat.EVENT_TYPES.USER_MESSAGE_RENDERED, uIdx);
         }
@@ -1254,12 +1517,16 @@
             if (runnerMgr && errData && errData.scriptId) {
               runnerMgr.recordError(errData.scriptId, errData.error || '脚本运行异常');
             }
+            if (errData && errData.error) {
+              pushHelperLog('error', errData.scriptName || errData.scriptId || 'iframe', String(errData.error));
+            }
             if (statusEl && errData && errData.error) {
               statusEl.textContent = `脚本异常（${errData.scriptName || errData.scriptId || ''}）：${String(errData.error).slice(0, 80)}`;
             }
           },
           async onSetChatMessages(data) {
             if (!session || !Array.isArray(data && data.messages)) return;
+            let contentChanged = false;
             for (const u of data.messages) {
               if (!u || typeof u !== 'object') continue;
               const n = Number(u.message_id);
@@ -1269,6 +1536,7 @@
               const m = session.messages[idx];
               if (!m) continue;
               if (typeof u.message === 'string') {
+                if (m.content !== u.message) contentChanged = true;
                 m.content = u.message;
                 if (Array.isArray(m.swipes) && m.swipes.length) {
                   m.swipes[Number(m.swipe_id) || 0] = u.message;
@@ -1284,6 +1552,9 @@
             }
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
+            if (contentChanged) {
+              renderMessages(card, session, { charName, userName, preserveScroll: true });
+            }
             syncStContext(card, session, false);
             if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
               regexRenderer.broadcastToIframes(
@@ -1307,15 +1578,155 @@
               }
             }
           },
+          async onRpc(action, payload) {
+            const p = (payload && typeof payload === 'object') ? payload : {};
+            if (action === 'createChatMessages') {
+              if (!session || !Array.isArray(p.messages)) return;
+              const opt = (p.option && typeof p.option === 'object') ? p.option : {};
+              const insertAt = opt.insert_at === 'end' || opt.insert_at === undefined
+                ? session.messages.length
+                : Math.max(0, Math.min(session.messages.length, Number(opt.insert_at) || 0));
+              const items = p.messages.map((m, idx) => {
+                const role = m && (m.role === 'user' || m.role === 'system') ? m.role : 'assistant';
+                const content = String((m && (m.message !== undefined ? m.message : m.content)) || '');
+                return {
+                  id: `m_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                  role,
+                  content,
+                  swipes: [content],
+                  swipe_id: 0,
+                  variables: (m && m.data && typeof m.data === 'object') ? Object.assign({}, m.data) : undefined,
+                  created_at: Date.now(),
+                };
+              });
+              session.messages.splice(insertAt, 0, ...items);
+              state.activeSession = await storage().saveSession(session);
+              session = state.activeSession;
+              renderMessages(card, session, { charName, userName });
+              syncStContext(card, session, false);
+              if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+                regexRenderer.broadcastToIframes('message_updated', session.messages.length - 1, buildThSnapshot(card, session, session.messages.length - 1));
+              }
+              return true;
+            }
+            if (action === 'deleteChatMessages') {
+              if (!session || !Array.isArray(p.messageIds)) return;
+              const desc = Array.from(new Set(p.messageIds.map(Number).filter(Number.isFinite))).sort((a, b) => b - a);
+              for (const idx of desc) {
+                if (idx >= 0 && idx < session.messages.length) session.messages.splice(idx, 1);
+              }
+              state.activeSession = await storage().saveSession(session);
+              session = state.activeSession;
+              renderMessages(card, session, { charName, userName });
+              syncStContext(card, session, false);
+              if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+                regexRenderer.broadcastToIframes('message_deleted', desc[0] || 0, buildThSnapshot(card, session, Math.max(0, session.messages.length - 1)));
+              }
+              return true;
+            }
+            if (action === 'rotateChatMessages') {
+              if (!session) return;
+              const b = Math.max(0, Math.min(session.messages.length, Number(p.begin) || 0));
+              const e = Math.max(b, Math.min(session.messages.length, Number(p.end) || session.messages.length));
+              const m = Math.max(b, Math.min(e, Number(p.middle) || b));
+              const slice = session.messages.slice(b, e);
+              const pivot = m - b;
+              session.messages.splice(b, e - b, ...slice.slice(pivot).concat(slice.slice(0, pivot)));
+              state.activeSession = await storage().saveSession(session);
+              session = state.activeSession;
+              renderMessages(card, session, { charName, userName });
+              syncStContext(card, session, false);
+              return true;
+            }
+            if (action === 'refreshOneMessage') {
+              if (session) renderMessages(card, session, { charName, userName, preserveScroll: true });
+              return true;
+            }
+            if (action === 'generateRaw' || action === 'generate') {
+              const promptParts = [];
+              if (Array.isArray(p.ordered_prompts)) {
+                for (const item of p.ordered_prompts) {
+                  if (typeof item === 'string') {
+                    if (item === 'user_input' && p.user_input) promptParts.push({ role: 'user', content: String(p.user_input) });
+                  } else if (item && typeof item === 'object' && item.content) {
+                    promptParts.push({
+                      role: item.role === 'user' || item.role === 'assistant' ? item.role : 'system',
+                      content: String(item.content),
+                    });
+                  }
+                }
+              }
+              if (!promptParts.length) {
+                if (p.system_prompt) promptParts.push({ role: 'system', content: String(p.system_prompt) });
+                if (p.user_input) promptParts.push({ role: 'user', content: String(p.user_input) });
+                else if (p.prompt) promptParts.push({ role: 'user', content: String(p.prompt) });
+              }
+              if (!promptParts.length) return '';
+              const tr = transport();
+              if (tr && typeof tr.complete === 'function') {
+                return await tr.complete({
+                  messages: promptParts,
+                  sampling: {
+                    temperature: Number(state.config && state.config.temperature) || 0.7,
+                    max_tokens: Number(p.max_tokens || (state.config && state.config.max_tokens) || 1024),
+                  },
+                });
+              }
+              if (stCompat && stCompat.getContext && typeof stCompat.getContext().generateRaw === 'function') {
+                const sys = promptParts.filter((x) => x.role === 'system').map((x) => x.content).join('\n\n');
+                const usr = promptParts.filter((x) => x.role !== 'system').map((x) => x.content).join('\n\n');
+                return await stCompat.getContext().generateRaw({ systemPrompt: sys, prompt: usr });
+              }
+              return '';
+            }
+            if (action === 'getModelList') {
+              if (typeof storage().listModels === 'function') {
+                const res = await storage().listModels({
+                  base_url: p.apiurl || (state.config && state.config.base_url) || '',
+                  api_key: p.key || '',
+                });
+                return (res && Array.isArray(res.models)) ? res.models : [];
+              }
+              return [];
+            }
+            if (action === 'stopGenerationById' || action === 'stopAllGeneration') {
+              if (state.activeRequestId) {
+                await transport().abort(state.activeRequestId).catch(() => {});
+              }
+              return true;
+            }
+            if (action === 'loadPreset') {
+              const target = (state.presets || []).find((x) => x && !x.deleted && String(x.name || '') === String(p.name || ''));
+              if (!target) return false;
+              state.activePresetId = target.id;
+              await storage().saveConfig({ active_preset_id: target.id });
+              renderMessages(card, session, { charName, userName });
+              return true;
+            }
+            if (action === 'createWorldbook') {
+              const name = String(p.name || '').trim();
+              if (!name) return false;
+              await storage().saveLorebook({ name, entries: Array.isArray(p.entries) ? p.entries : [], enabled: true });
+              state.lorebooks = (await storage().listLorebooks()) || state.lorebooks;
+              return true;
+            }
+            if (action === 'deleteWorldbook') {
+              const target = (state.lorebooks || []).find((b) => b && !b.deleted && String(b.name || '') === String(p.name || ''));
+              if (!target) return false;
+              await storage().deleteLorebook(target.id);
+              state.lorebooks = (await storage().listLorebooks()) || state.lorebooks;
+              return true;
+            }
+            return undefined;
+          },
         });
       }
 
       const reloadScBtn = document.getElementById('thReloadScripts');
       if (reloadScBtn && runnerMgr) {
         reloadScBtn.onclick = () => {
-          const snap = buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1));
-          const n = runnerMgr.mountForSession(card, session, snap, true);
-          if (statusEl) statusEl.textContent = `已重新加载 ${n} 条角色卡内嵌脚本`;
+          const n = remountSessionScripts(card, session, true);
+          if (statusEl) statusEl.textContent = `已重新加载 ${n} 条剧场脚本`;
         };
       }
       inputEl.addEventListener('input', () => {
@@ -1371,11 +1782,14 @@
       const delMenuBtn = document.getElementById('thDelSessionMenu');
       if (delMenuBtn) delMenuBtn.onclick = deleteCurrentSession;
 
-      // 酒馆 .jsonl 记录导入 / 导出
+      // 酒馆 .jsonl 记录导入 / 导出（手机端在抽屉，桌面端收纳在底部提示栏）
       const jsonlFileEl = document.getElementById('thJsonlFile');
+      const triggerImportJsonl = () => { if (jsonlFileEl) jsonlFileEl.click(); };
       const importJsonlBtn = document.getElementById('thImportJsonl');
-      if (importJsonlBtn && jsonlFileEl) {
-        importJsonlBtn.onclick = () => jsonlFileEl.click();
+      const importJsonlFootBtn = document.getElementById('thImportJsonlFoot');
+      if (importJsonlBtn) importJsonlBtn.onclick = triggerImportJsonl;
+      if (importJsonlFootBtn) importJsonlFootBtn.onclick = triggerImportJsonl;
+      if (jsonlFileEl) {
         jsonlFileEl.onchange = async () => {
           const file = (jsonlFileEl.files || [])[0];
           if (!file) return;
@@ -1408,43 +1822,44 @@
         };
       }
 
-      const exportJsonlBtn = document.getElementById('thExportJsonl');
-      if (exportJsonlBtn) {
-        exportJsonlBtn.onclick = async () => {
-          try {
-            const builder = T.stJsonl;
-            if (!builder || typeof builder.buildSillyTavernJsonl !== 'function') {
-              throw new Error('缺少 .jsonl 导出模块');
-            }
-            const text = builder.buildSillyTavernJsonl({
-              card,
-              session,
-              config: state.config || {},
-              userName,
-            });
-            const filename = `${String(charName || 'theater').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.jsonl`;
-            const canDownload = typeof document !== 'undefined'
-              && typeof URL !== 'undefined'
-              && typeof URL.createObjectURL === 'function';
-            if (canDownload) {
-              const blob = new Blob([text], { type: 'application/jsonl' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = filename;
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
-            } else if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
-              await navigator.clipboard.writeText(text);
-            }
-            if (statusEl) statusEl.textContent = `已导出 ${filename}`;
-          } catch (err) {
-            if (statusEl) statusEl.textContent = `导出失败：${err.message || err}`;
+      const triggerExportJsonl = async () => {
+        try {
+          const builder = T.stJsonl;
+          if (!builder || typeof builder.buildSillyTavernJsonl !== 'function') {
+            throw new Error('缺少 .jsonl 导出模块');
           }
-        };
-      }
+          const text = builder.buildSillyTavernJsonl({
+            card,
+            session,
+            config: state.config || {},
+            userName,
+          });
+          const filename = `${String(charName || 'theater').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.jsonl`;
+          const canDownload = typeof document !== 'undefined'
+            && typeof URL !== 'undefined'
+            && typeof URL.createObjectURL === 'function';
+          if (canDownload) {
+            const blob = new Blob([text], { type: 'application/jsonl' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
+          } else if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          }
+          if (statusEl) statusEl.textContent = `已导出 ${filename}`;
+        } catch (err) {
+          if (statusEl) statusEl.textContent = `导出失败：${err.message || err}`;
+        }
+      };
+      const exportJsonlBtn = document.getElementById('thExportJsonl');
+      const exportJsonlFootBtn = document.getElementById('thExportJsonlFoot');
+      if (exportJsonlBtn) exportJsonlBtn.onclick = triggerExportJsonl;
+      if (exportJsonlFootBtn) exportJsonlFootBtn.onclick = triggerExportJsonl;
 
       const moreBtn = document.getElementById('thMoreToggle');
       const actionsBox = document.getElementById('thTopActions');
@@ -1516,7 +1931,16 @@
         }
         state.activeSession = await storage().saveSession(session);
         session = state.activeSession;
-        renderMessages(card, session, { charName, userName });
+        const editedMsg = session.messages[editIndex];
+        const editedRow = editedMsg ? logEl.querySelector(`.th-row[data-msg-id="${editedMsg.id}"]`) : null;
+        const editedBubble = editedRow && editedRow.querySelector('.th-bubble');
+        if (!result.shouldRegenerate && !result.removedCount && editedBubble && editedMsg) {
+          const rawText = activeMessageContent(editedMsg);
+          const expanded = pipeline.replaceMacros(rawText, { charName, userName });
+          editedBubble.innerHTML = `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg: editedMsg, index: editIndex, isStreaming: false })}</div>`;
+        } else {
+          renderMessages(card, session, { charName, userName, preserveScroll: true });
+        }
         syncStContext(card, session, false);
         if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_EDITED, editIndex);
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
@@ -1540,8 +1964,19 @@
         if (!area) return;
         if (e.key === 'Escape') {
           e.preventDefault();
+          const prevId = state.editingMsgId;
           state.editingMsgId = '';
-          renderMessages(card, session, { charName, userName });
+          const prevIdx = session.messages.findIndex((m) => m && m.id === prevId);
+          const prevMsg = prevIdx >= 0 ? session.messages[prevIdx] : null;
+          const rowEl = prevId ? logEl.querySelector(`.th-row[data-msg-id="${prevId}"]`) : null;
+          const bubbleEl = rowEl && rowEl.querySelector('.th-bubble');
+          if (bubbleEl && prevMsg) {
+            const rawText = activeMessageContent(prevMsg);
+            const expanded = pipeline.replaceMacros(rawText, { charName, userName });
+            bubbleEl.innerHTML = `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg: prevMsg, index: prevIdx, isStreaming: false })}</div>`;
+          } else {
+            renderMessages(card, session, { charName, userName, preserveScroll: true });
+          }
           return;
         }
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -1565,17 +2000,58 @@
         if (act === 'toggle-raw' && msg) {
           if (state.rawViewIds.has(msg.id)) state.rawViewIds.delete(msg.id);
           else state.rawViewIds.add(msg.id);
-          renderMessages(card, session, { charName, userName });
+          const rowEl = logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
+          const bubbleEl = rowEl && rowEl.querySelector('.th-bubble');
+          if (bubbleEl && state.editingMsgId !== msg.id) {
+            const rawText = activeMessageContent(msg);
+            const expanded = pipeline.replaceMacros(rawText, { charName, userName });
+            bubbleEl.innerHTML = `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg, index: idx, isStreaming: false })}</div>`;
+            btn.textContent = state.rawViewIds.has(msg.id) ? '渲染' : '原文';
+          } else {
+            renderMessages(card, session, { charName, userName, preserveScroll: true });
+          }
           return;
         }
         if (act === 'edit' && msg) {
           state.editingMsgId = msg.id;
-          renderMessages(card, session, { charName, userName });
+          const rowEl = logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
+          const bubbleEl = rowEl && rowEl.querySelector('.th-bubble');
+          if (bubbleEl) {
+            const rawText = activeMessageContent(msg);
+            const isUser = msg.role === 'user';
+            bubbleEl.innerHTML =
+              '<div class="th-edit-box">' +
+                `<textarea class="th-edit-area" data-edit-id="${esc(msg.id)}" rows="4" spellcheck="false">${esc(rawText)}</textarea>` +
+                '<div class="th-edit-actions">' +
+                  `<button type="button" class="th-edit-btn is-ghost" data-act="cancel-edit" data-idx="${idx}">取消</button>` +
+                  (isUser
+                    ? `<button type="button" class="th-edit-btn is-ghost" data-act="save-edit" data-idx="${idx}">仅保存</button>` +
+                      `<button type="button" class="th-edit-btn is-primary" data-act="save-regen-edit" data-idx="${idx}">保存并重新生成</button>`
+                    : `<button type="button" class="th-edit-btn is-primary" data-act="save-edit" data-idx="${idx}">保存</button>`) +
+                '</div>' +
+                `<div class="th-edit-hint">Ctrl/⌘+Enter ${isUser ? '保存并重新生成' : '保存'} · Esc 取消</div>` +
+              '</div>';
+            const ta = bubbleEl.querySelector('.th-edit-area');
+            if (ta) ta.focus({ preventScroll: true });
+          } else {
+            renderMessages(card, session, { charName, userName, preserveScroll: true });
+          }
           return;
         }
         if (act === 'cancel-edit') {
+          const prevId = state.editingMsgId;
           state.editingMsgId = '';
-          renderMessages(card, session, { charName, userName });
+          const prevIdx = session.messages.findIndex((m) => m && m.id === prevId);
+          const prevMsg = prevIdx >= 0 ? session.messages[prevIdx] : null;
+          const rowEl = prevId ? logEl.querySelector(`.th-row[data-msg-id="${prevId}"]`) : null;
+          const bubbleEl = rowEl && rowEl.querySelector('.th-bubble');
+          if (bubbleEl && prevMsg) {
+            const rawText = activeMessageContent(prevMsg);
+            const expanded = pipeline.replaceMacros(rawText, { charName, userName });
+            bubbleEl.innerHTML = `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg: prevMsg, index: prevIdx, isStreaming: false })}</div>`;
+          } else {
+            renderMessages(card, session, { charName, userName, preserveScroll: true });
+          }
           return;
         }
 
@@ -1594,7 +2070,17 @@
           msg.content = msg.swipes[msg.swipe_id];
           state.activeSession = await storage().saveSession(session);
           session = state.activeSession;
-          renderMessages(card, session, { charName, userName });
+          const rowEl = logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
+          const bubbleEl = rowEl && rowEl.querySelector('.th-bubble');
+          if (bubbleEl) {
+            const rawText = activeMessageContent(msg);
+            const expanded = pipeline.replaceMacros(rawText, { charName, userName });
+            bubbleEl.innerHTML = `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg, index: idx, isStreaming: false })}</div>`;
+            const countEl = rowEl.querySelector('.th-swipe-count');
+            if (countEl) countEl.textContent = `${msg.swipe_id + 1}/${len}`;
+          } else {
+            renderMessages(card, session, { charName, userName, preserveScroll: true });
+          }
           syncStContext(card, session, false);
           if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_SWIPED, idx);
           return;
@@ -1631,7 +2117,7 @@
           }
           state.activeSession = await storage().saveSession(session);
           session = state.activeSession;
-          renderMessages(card, session, { charName, userName });
+          renderMessages(card, session, { charName, userName, preserveScroll: true });
           syncStContext(card, session, false);
           if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_DELETED, session.messages.length);
         }
@@ -1923,9 +2409,8 @@
           reloadBtn.onclick = () => {
             const st = document.getElementById('thEdStatus');
             if (runnerMgr && state.activeSession && card.id === state.activeCardId) {
-              const snap = buildThSnapshot(card, state.activeSession, Math.max(0, (state.activeSession.messages || []).length - 1));
-              const n = runnerMgr.mountForSession(card, state.activeSession, snap, true);
-              if (st) { st.textContent = `已重新加载 ${n} 条内嵌脚本`; st.className = 'status ok'; }
+              const n = remountSessionScripts(card, state.activeSession, true);
+              if (st) { st.textContent = `已重新加载 ${n} 条剧场脚本`; st.className = 'status ok'; }
             } else if (st) {
               st.textContent = '请先保存角色卡并进入该角色的剧场对话以加载脚本';
               st.className = 'status';
@@ -2568,115 +3053,850 @@
       // 手机离线模式：设置页最顶部给一条「连回电脑」出口，顶栏收起时也能一键回去
       const canGoPcEndpoint = Boolean(offlineMode && androidNet
         && typeof androidNet.openPcEndpoint === 'function');
+      const activeTab = ['api', 'preset', 'lorebook', 'extensions', 'user'].includes(state.settingsTab)
+        ? state.settingsTab
+        : 'api';
+      const hOpts = state.helperOpts || { enabled: true, renderDepth: 0, streamRender: false, disableMacros: false };
+      const activeHelperTab = ['render', 'scripts', 'tools'].includes(state.helperTab) ? state.helperTab : 'render';
+      const activeCardObj = (state.cards || []).find((c) => c && c.id === state.activeCardId) || null;
+      const helperCardHtml =
+        '<div class="form-card th-helper-card">' +
+          '<div class="th-helper-head">' +
+            '<div class="th-helper-title"><strong>酒馆助手</strong><span class="th-helper-ver">Veyra 内置兼容层</span></div>' +
+            '<div class="th-helper-subtabs" id="thHelperSubtabs" role="tablist">' +
+              `<button type="button" class="th-helper-subtab${activeHelperTab === 'render' ? ' active' : ''}" data-htab="render">渲染</button>` +
+              `<button type="button" class="th-helper-subtab${activeHelperTab === 'scripts' ? ' active' : ''}" data-htab="scripts">脚本</button>` +
+              `<button type="button" class="th-helper-subtab${activeHelperTab === 'tools' ? ' active' : ''}" data-htab="tools">工具</button>` +
+            '</div>' +
+          '</div>' +
+          `<div class="th-helper-pane" data-hpane="render"${activeHelperTab === 'render' ? '' : ' hidden'}>` +
+            '<div class="th-helper-row">' +
+              '<div><div class="th-helper-label">启用前端渲染器</div><div class="th-helper-desc">启用后，符合条件的 HTML 状态栏与前端面板将在沙盒 iframe 中渲染</div></div>' +
+              `<input type="checkbox" id="thHelpEnabled"${hOpts.enabled ? ' checked' : ''} />` +
+            '</div>' +
+            '<div class="th-helper-row">' +
+              '<div><div class="th-helper-label">渲染深度</div><div class="th-helper-desc">仅渲染最近 N 层消息的前端界面；填 0 表示渲染全部楼层，手机端长对话建议设 3 到 5</div></div>' +
+              `<input type="number" id="thHelpDepth" min="0" max="200" step="1" value="${esc(hOpts.renderDepth || 0)}" style="width:84px;text-align:center" />` +
+            '</div>' +
+            '<div class="th-helper-row">' +
+              '<div><div class="th-helper-label">允许流式渲染</div><div class="th-helper-desc">在模型边输出边渲染前端界面，关闭时等整条回复结束后再挂载 iframe（更省电稳定）</div></div>' +
+              `<input type="checkbox" id="thHelpStream"${hOpts.streamRender ? ' checked' : ''} />` +
+            '</div>' +
+            '<div class="th-helper-row">' +
+              '<div><div class="th-helper-label">调试模式：保留宏原文</div><div class="th-helper-desc">编辑角色卡变量模板时开启，避免消息气泡里的宏被自动替换</div></div>' +
+              `<input type="checkbox" id="thHelpDisableMacros"${hOpts.disableMacros ? ' checked' : ''} />` +
+            '</div>' +
+            '<div class="status" id="thHelpRenderStatus"></div>' +
+          '</div>' +
+          `<div class="th-helper-pane" data-hpane="scripts"${activeHelperTab === 'scripts' ? '' : ' hidden'}>` +
+            '<div class="th-sc-toolbar">' +
+              '<button type="button" class="th-btn-sm" id="thHelpAddScript">+ 脚本</button>' +
+              '<button type="button" class="th-btn-sm" id="thHelpImportScript">导入 JSON</button>' +
+              '<button type="button" class="th-btn-sm" id="thHelpReloadScripts">重载脚本</button>' +
+              '<input type="file" id="thHelpImportFile" accept=".json,application/json" multiple hidden />' +
+            '</div>' +
+            '<div class="th-sc-search-wrap">' +
+              `<input type="search" id="thHelpScriptSearch" class="th-sc-search" placeholder="搜索脚本（支持普通和 /正则/）" value="${esc(state.helperScriptQuery || '')}" />` +
+            '</div>' +
+            '<div class="status" id="thHelpScriptStatus"></div>' +
+            '<div class="th-sc-editor" id="thHelpScriptEditor" hidden></div>' +
+            '<div class="th-sc-section">' +
+              '<div class="th-sc-sec-head">' +
+                '<div><div class="th-helper-label">全局脚本</div><div class="th-helper-desc">剧场全局可用（变量 / MVU / 辅助逻辑脚本）</div></div>' +
+                `<input type="checkbox" id="thHelpGlobalEnabled"${(state.config && state.config.tavern_scripts_enabled === false) ? '' : ' checked'} />` +
+              '</div>' +
+              '<div class="th-sc-list" id="thHelpGlobalScripts"></div>' +
+            '</div>' +
+            '<div class="th-sc-section">' +
+              '<div class="th-sc-sec-head">' +
+                '<div><div class="th-helper-label">预设脚本</div><div class="th-helper-desc" id="thHelpPresetInfo">检测中…</div></div>' +
+                `<input type="checkbox" id="thHelpPresetEnabled"${(state.config && state.config.preset_scripts_enabled === false) ? '' : ' checked'} />` +
+              '</div>' +
+              '<div class="th-sc-list" id="thHelpPresetScripts"></div>' +
+            '</div>' +
+            '<div class="th-sc-section">' +
+              '<div class="th-sc-sec-head">' +
+                `<div><div class="th-helper-label">角色卡脚本</div><div class="th-helper-desc">${activeCardObj ? `绑定到角色卡「${esc((activeCardObj.data && activeCardObj.data.name) || '未命名')}」` : '请先进入角色对话以管理当前角色卡脚本'}</div></div>` +
+              '</div>' +
+              '<div class="th-sc-list" id="thHelpCardScripts"></div>' +
+            '</div>' +
+            '<div class="th-sc-section">' +
+              '<div class="th-sc-sec-head">' +
+                '<div><div class="th-helper-label">世界书脚本</div><div class="th-helper-desc">选择世界书以管理绑定的酒馆助手脚本</div></div>' +
+              '</div>' +
+              '<select id="thHelpWbSelect" class="th-sc-wb-select"></select>' +
+              '<div class="th-sc-list" id="thHelpWbScripts"></div>' +
+            '</div>' +
+          '</div>' +
+          `<div class="th-helper-pane" data-hpane="tools"${activeHelperTab === 'tools' ? '' : ' hidden'}>` +
+            '<div class="th-helper-tool-row">' +
+              '<div><div class="th-helper-label">提示词查看器</div><div class="th-helper-desc">查看最近一次实际发给大模型的完整 messages、世界书注入与预设 tools</div></div>' +
+              '<button type="button" class="th-btn-sm" id="thHelpOpenPrompt">查看</button>' +
+            '</div>' +
+            '<div class="th-helper-viewer" id="thHelpPromptBox" hidden></div>' +
+            '<div class="th-helper-tool-row">' +
+              '<div><div class="th-helper-label">变量管理器</div><div class="th-helper-desc">查看并手动编辑当前剧场会话与最新楼层的变量 JSON（stat_data 等）</div></div>' +
+              '<button type="button" class="th-btn-sm" id="thHelpOpenVars">打开</button>' +
+            '</div>' +
+            '<div class="th-helper-viewer" id="thHelpVarsBox" hidden></div>' +
+            '<div class="th-helper-tool-row">' +
+              '<div><div class="th-helper-label">日志查看器</div><div class="th-helper-desc">查看角色卡脚本、状态栏 iframe 与提示词管线的运行日志与报错</div></div>' +
+              '<button type="button" class="th-btn-sm" id="thHelpOpenLogs">查看</button>' +
+            '</div>' +
+            '<div class="th-helper-viewer" id="thHelpLogsBox" hidden></div>' +
+          '</div>' +
+        '</div>';
+
       panelEl.innerHTML =
-        '<h2>剧场设置</h2>' +
-        (canGoPcEndpoint
-          ? '<div class="form-card th-device-switch">' +
-              '<h3 class="sub">手机离线独立模式</h3>' +
-              '<p class="muted">当前剧场跑在手机本地。电脑在线时可一键切回电脑端（数据各自独立，需要同步请用「同步剧场」）。</p>' +
-              '<div class="form-actions">' +
-                '<button type="button" class="primary" id="thGoPcEndpoint">连回电脑 / 伙伴模式</button>' +
+        '<div class="th-set-header">' +
+          '<h2>剧场设置</h2>' +
+          '<div class="th-set-tabs" id="thSetTabs" role="tablist">' +
+            `<button type="button" class="th-set-tab${activeTab === 'api' ? ' active' : ''}" data-tab="api">模型连接</button>` +
+            `<button type="button" class="th-set-tab${activeTab === 'preset' ? ' active' : ''}" data-tab="preset">预设</button>` +
+            `<button type="button" class="th-set-tab${activeTab === 'lorebook' ? ' active' : ''}" data-tab="lorebook">世界书</button>` +
+            `<button type="button" class="th-set-tab${activeTab === 'extensions' ? ' active' : ''}" data-tab="extensions">扩展</button>` +
+            `<button type="button" class="th-set-tab${activeTab === 'user' ? ' active' : ''}" data-tab="user">User</button>` +
+          '</div>' +
+        '</div>' +
+
+        // ── 页签 1：模型连接 ──
+        `<div class="th-set-pane" data-pane="api"${activeTab === 'api' ? '' : ' hidden'}>` +
+          (canGoPcEndpoint
+            ? '<div class="form-card th-device-switch">' +
+                '<h3 class="sub">手机离线独立模式</h3>' +
+                '<p class="muted">当前剧场跑在手机本地。电脑在线时可一键切回电脑端（数据各自独立，需要同步请用「同步剧场」）。</p>' +
+                '<div class="form-actions">' +
+                  '<button type="button" class="primary" id="thGoPcEndpoint">连回电脑 / 伙伴模式</button>' +
+                '</div>' +
+              '</div>'
+            : '') +
+          (canGoOfflineTheater
+            ? '<div class="form-card th-device-switch">' +
+                '<h3 class="sub">手机本地剧场</h3>' +
+                '<p class="muted">当前是手机 App 打开的电脑页面；点下面可直接切到手机内置的离线剧场（电脑在线时也能用，随时能切回来）。</p>' +
+                '<div class="form-actions">' +
+                  '<button type="button" class="primary" id="thGoOfflineTheater">切换至手机离线剧场</button>' +
+                '</div>' +
+              '</div>'
+            : '') +
+          syncCardHtml +
+          '<div class="form-card">' +
+            `<p class="th-iso-note">${isoNotice}</p>` +
+            useCompRow +
+            `<div id="thCfgApiBox"${useComp ? ' hidden' : ''}>` +
+              '<div class="form-grid">' +
+                `<label>剧场 API 地址<input type="text" id="thCfgBase" value="${esc(cfg.base_url || '')}" placeholder="https://api.openai.com/v1" /></label>` +
+                `<label><span>剧场 API Key（<span id="thCfgKeyHint">${cfg.has_api_key ? `已保存 ${esc(cfg.api_key_masked)}` : '未设置'}</span>）</span><input type="password" id="thCfgKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
               '</div>' +
-            '</div>'
-          : '') +
-        (canGoOfflineTheater
-          ? '<div class="form-card th-device-switch">' +
-              '<h3 class="sub">手机本地剧场</h3>' +
-              '<p class="muted">当前是手机 App 打开的电脑页面；点下面可直接切到手机内置的离线剧场（电脑在线时也能用，随时能切回来）。</p>' +
-              '<div class="form-actions">' +
-                '<button type="button" class="primary" id="thGoOfflineTheater">切换至手机离线剧场</button>' +
-              '</div>' +
-            '</div>'
-          : '') +
-        syncCardHtml +
-        '<div class="form-card">' +
-          `<p class="th-iso-note">${isoNotice}</p>` +
-          useCompRow +
-          `<div id="thCfgApiBox"${useComp ? ' hidden' : ''}>` +
+            '</div>' +
             '<div class="form-grid">' +
-              `<label>剧场 API 地址<input type="text" id="thCfgBase" value="${esc(cfg.base_url || '')}" placeholder="https://api.openai.com/v1" /></label>` +
-              `<label>剧场 API Key（${cfg.has_api_key ? `已保存 ${esc(cfg.api_key_masked)}` : '未设置'}）<input type="password" id="thCfgKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
+              '<div class="th-model-field">' +
+                '<div class="th-model-head">' +
+                  '<span>模型名（留空则沿用接口默认模型）</span>' +
+                  '<span class="th-model-tools">' +
+                    '<span class="th-model-badge" id="thCfgModelBadge"></span>' +
+                    '<button type="button" class="th-model-refresh" id="thCfgModelRefresh" title="从服务商重新拉取该 Key 可调用的模型">刷新</button>' +
+                  '</span>' +
+                '</div>' +
+                '<div class="th-model-combo" id="thCfgModelCombo">' +
+                  `<input type="text" id="thCfgModel" value="${esc(cfg.model || '')}" placeholder="例如：deepseek-v4-pro" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="thCfgModelMenu" />` +
+                  '<button type="button" class="th-model-toggle" id="thCfgModelToggle" tabindex="-1" aria-label="展开全部可用模型">▾</button>' +
+                  '<div class="th-model-menu" id="thCfgModelMenu" role="listbox" hidden></div>' +
+                '</div>' +
+              '</div>' +
+              `<label>Temperature<input type="number" id="thCfgTemp" step="0.05" min="0" max="2" value="${esc(cfg.temperature ?? 0.9)}" /></label>` +
+              `<label>Top P<input type="number" id="thCfgTopP" step="0.05" min="0.05" max="1" value="${esc(cfg.top_p ?? 0.95)}" /></label>` +
+              `<label>Max Tokens<input type="number" id="thCfgMaxTok" step="128" min="64" max="65535" value="${esc(cfg.max_tokens ?? 2048)}" /></label>` +
+            '</div>' +
+            '<div class="form-actions">' +
+              '<button type="button" class="primary" id="thCfgApiSave">保存 API 配置</button>' +
+              '<span class="status" id="thCfgApiSaveStatus"></span>' +
             '</div>' +
           '</div>' +
-          '<div class="form-grid">' +
-            `<label>模型名（留空则沿用接口默认模型）<input type="text" id="thCfgModel" value="${esc(cfg.model || '')}" placeholder="例如：deepseek-v4-pro" /></label>` +
-            `<label>Temperature<input type="number" id="thCfgTemp" step="0.05" min="0" max="2" value="${esc(cfg.temperature ?? 0.9)}" /></label>` +
-            `<label>Top P<input type="number" id="thCfgTopP" step="0.05" min="0.05" max="1" value="${esc(cfg.top_p ?? 0.95)}" /></label>` +
-            `<label>Max Tokens<input type="number" id="thCfgMaxTok" step="128" min="64" max="32768" value="${esc(cfg.max_tokens ?? 2048)}" /></label>` +
-          '</div>' +
         '</div>' +
-        '<div class="form-card">' +
-          '<h3 class="sub">我的剧场身份（用于 {{user}} 替换）</h3>' +
-          '<div class="form-grid">' +
-            `<label>我的称呼<input type="text" id="thCfgUserName" value="${esc(cfg.user_name || '你')}" placeholder="你" /></label>` +
-          '</div>' +
-          `<label class="th-field-block"><span>我的剧场人设（可选）</span><textarea id="thCfgUserBio" rows="3" placeholder="例如：旅途中的流浪学者…">${esc(cfg.user_persona || '')}</textarea></label>` +
-          `<label class="th-field-block"><span>全局剧场系统提示词覆盖（可选，留空用默认与角色卡设定）</span><textarea id="thCfgSys" rows="3" placeholder="留空使用默认剧场规则…">${esc(cfg.system_override || '')}</textarea></label>` +
-          '<div class="th-rx-section">' +
+
+        // ── 页签 2：预设 ──
+        `<div class="th-set-pane" data-pane="preset"${activeTab === 'preset' ? '' : ' hidden'}>` +
+          '<div class="form-card">' +
             '<div class="th-rx-head">' +
-              '<span>全局剧场正则（按「全局正则 → 角色卡正则」顺序执行）</span>' +
-              '<button type="button" class="th-btn-sm" id="thCfgImportRx">导入全局正则 .json</button>' +
-              '<input type="file" id="thCfgRxFile" accept=".json,application/json" multiple hidden />' +
+              '<span>酒馆预设（Chat Completion Preset）</span>' +
+              '<button type="button" class="th-btn-sm" id="thPsImport">导入酒馆预设 .json</button>' +
+              '<input type="file" id="thPsFile" accept=".json,application/json" multiple hidden />' +
             '</div>' +
-            '<div class="th-rx-list" id="thCfgRxList"></div>' +
+            '<p class="muted">选中预设后，按酒馆的提示词顺序与采样参数生成；「默认无预设」则用默认剧场管线。</p>' +
+            '<label class="th-field-block"><span>当前预设</span><select id="thPsSelect"></select></label>' +
+            '<div id="thPsEditor"></div>' +
+            '<span class="status" id="thPsStatus"></span>' +
           '</div>' +
-          '<div class="form-actions">' +
-            '<button type="button" class="primary" id="thCfgSave">保存剧场设置</button>' +
-            '<span class="status" id="thCfgStatus"></span>' +
+          '<div class="form-card">' +
+            '<h3 class="sub">全局提示词与正则</h3>' +
+            `<label class="th-field-block"><span>全局剧场系统提示词覆盖（可选，留空用默认与角色卡设定）</span><textarea id="thCfgSys" rows="3" placeholder="留空使用默认剧场规则…">${esc(cfg.system_override || '')}</textarea></label>` +
+            '<div class="th-rx-section">' +
+              '<div class="th-rx-head">' +
+                '<span>全局剧场正则（按「全局正则 → 预设正则 → 角色卡正则」顺序执行）</span>' +
+                '<button type="button" class="th-btn-sm" id="thCfgImportRx">导入全局正则 .json</button>' +
+                '<input type="file" id="thCfgRxFile" accept=".json,application/json" multiple hidden />' +
+              '</div>' +
+              '<div class="th-rx-list" id="thCfgRxList"></div>' +
+            '</div>' +
+            '<div class="form-actions">' +
+              '<button type="button" class="primary" id="thCfgPresetSave">保存全局提示词与正则</button>' +
+              '<span class="status" id="thCfgPresetStatus"></span>' +
+            '</div>' +
           '</div>' +
         '</div>' +
-        '<div class="form-card">' +
-          '<div class="th-rx-head">' +
-            '<span>世界书（Lorebook / World Info）</span>' +
-            '<button type="button" class="th-btn-sm" id="thOpenLorebooks">打开世界书库</button>' +
+
+        // ── 页签 3：世界书 ──
+        `<div class="th-set-pane" data-pane="lorebook"${activeTab === 'lorebook' ? '' : ' hidden'}>` +
+          '<div class="form-card">' +
+            '<div class="th-rx-head">' +
+              '<span>世界书（Lorebook / World Info）</span>' +
+              '<button type="button" class="primary" id="thOpenLorebooks">打开世界书库</button>' +
+            '</div>' +
+            '<p class="muted">角色卡内嵌的 character_book 导入时会自动提取成世界书（来源卡记在 source_card_id 上，不会重复注入）；外部世界书按关键词触发。词条增删、关键词和开关都在「世界书」页面管理。</p>' +
+            '<div class="th-rx-list" id="thSetLoreSummary"></div>' +
           '</div>' +
-          '<p class="muted">角色卡内嵌的 character_book 导入时会自动提取成世界书（来源卡记在 source_card_id 上，不会重复注入）；外部世界书按关键词触发。管理、词条开关与编辑都在「世界书」页面。</p>' +
         '</div>' +
-        '<div class="form-card">' +
-          '<div class="th-rx-head">' +
-            '<span>玩家马甲（User Persona）</span>' +
-            '<button type="button" class="th-btn-sm" id="thPersonaAdd">新建马甲</button>' +
-          '</div>' +
-          '<p class="muted">取名字与人设的顺序：会话显式选择 → 绑定当前角色卡 → 默认马甲 → 上面的全局昵称。</p>' +
-          '<div class="th-rx-list" id="thPersonaList"></div>' +
-          '<span class="status" id="thPersonaStatus"></span>' +
-        '</div>' +
-        '<div class="form-card">' +
-          '<div class="th-rx-head">' +
-            '<span>酒馆预设（Chat Completion Preset）</span>' +
-            '<button type="button" class="th-btn-sm" id="thPsImport">导入酒馆预设 .json</button>' +
-            '<input type="file" id="thPsFile" accept=".json,application/json" multiple hidden />' +
-          '</div>' +
-          '<p class="muted">选中预设后，按酒馆的提示词顺序与采样参数生成；「默认无预设」则用上面这套默认管线。</p>' +
-          '<label class="th-field-block"><span>当前预设</span><select id="thPsSelect"></select></label>' +
-          '<div id="thPsEditor"></div>' +
-          '<span class="status" id="thPsStatus"></span>' +
-        '</div>' +
-        (offlineMode
-          ? '<div class="form-card">' +
-              '<h3 class="sub">扩展程序（SillyTavern Git 扩展）</h3>' +
-              (directInstaller
-                ? '<p class="muted">直接粘贴 GitHub / gh-proxy 的 <code>.git</code> 链接即可在手机上离线安装（走原生下载解压）；也可以连回电脑点「同步剧场」一键同步电脑端已装扩展。</p>' +
-                  '<div class="th-ext-install-row">' +
-                    '<input type="url" id="thExtUrl" placeholder="https://gh-proxy.org/https://github.com/baibai-git/ST-BaiBai-Book.git" autocomplete="off" spellcheck="false" />' +
-                    '<button type="button" class="primary" id="thExtInstall">安装扩展</button>' +
-                  '</div>'
-                : '<p class="muted">手机离线模式下暂不支持直接 Git 克隆；连上电脑后点「同步剧场」，即可自动同步电脑端已安装的扩展离线使用。</p>') +
-              '<div class="status" id="thExtStatus"></div>' +
-              '<div class="th-rx-list" id="thExtList">读取中…</div>' +
-            '</div>'
-          : (extLoader
+
+        // ── 页签 4：扩展（内置酒馆助手 + SillyTavern Git 扩展）──
+        `<div class="th-set-pane" data-pane="extensions"${activeTab === 'extensions' ? '' : ' hidden'}>` +
+          helperCardHtml +
+          (offlineMode
             ? '<div class="form-card">' +
                 '<h3 class="sub">扩展程序（SillyTavern Git 扩展）</h3>' +
-                '<p class="muted">粘贴 SillyTavern 扩展的 Git 仓库链接（支持 gh-proxy 等代理前缀），自动安装并按顺序加载到剧场模式。</p>' +
-                '<div class="th-ext-install-row">' +
-                  '<input type="url" id="thExtUrl" placeholder="https://gh-proxy.org/https://github.com/baibai-git/ST-BaiBai-Book.git" autocomplete="off" spellcheck="false" />' +
-                  '<button type="button" class="primary" id="thExtInstall">安装扩展</button>' +
-                '</div>' +
+                (directInstaller
+                  ? '<p class="muted">直接粘贴 GitHub / gh-proxy 的 <code>.git</code> 链接即可在手机上离线安装（走原生下载解压）；也可以连回电脑点「同步剧场」一键同步电脑端已装扩展。</p>' +
+                    '<div class="th-ext-install-row">' +
+                      '<input type="url" id="thExtUrl" placeholder="https://gh-proxy.org/https://github.com/baibai-git/ST-BaiBai-Book.git" autocomplete="off" spellcheck="false" />' +
+                      '<button type="button" class="primary" id="thExtInstall">安装扩展</button>' +
+                    '</div>'
+                  : '<p class="muted">手机离线模式下暂不支持直接 Git 克隆；连上电脑后点「同步剧场」，即可自动同步电脑端已安装的扩展离线使用。</p>') +
                 '<div class="status" id="thExtStatus"></div>' +
                 '<div class="th-rx-list" id="thExtList">读取中…</div>' +
               '</div>'
-            : ''));
+            : (extLoader
+              ? '<div class="form-card">' +
+                  '<h3 class="sub">扩展程序（SillyTavern Git 扩展）</h3>' +
+                  '<p class="muted">粘贴 SillyTavern 扩展的 Git 仓库链接（支持 gh-proxy 等代理前缀），自动安装并按顺序加载到剧场模式。</p>' +
+                  '<div class="th-ext-install-row">' +
+                    '<input type="url" id="thExtUrl" placeholder="https://gh-proxy.org/https://github.com/baibai-git/ST-BaiBai-Book.git" autocomplete="off" spellcheck="false" />' +
+                    '<button type="button" class="primary" id="thExtInstall">安装扩展</button>' +
+                  '</div>' +
+                  '<div class="status" id="thExtStatus"></div>' +
+                  '<div class="th-rx-list" id="thExtList">读取中…</div>' +
+                '</div>'
+              : '')) +
+        '</div>' +
+
+        // ── 页签 5：User（玩家身份与马甲）──
+        `<div class="th-set-pane" data-pane="user"${activeTab === 'user' ? '' : ' hidden'}>` +
+          '<div class="form-card">' +
+            '<h3 class="sub">我的剧场身份（用于 {{user}} 替换）</h3>' +
+            '<div class="form-grid">' +
+              `<label>我的称呼<input type="text" id="thCfgUserName" value="${esc(cfg.user_name || '你')}" placeholder="你" /></label>` +
+            '</div>' +
+            `<label class="th-field-block"><span>我的剧场人设（可选）</span><textarea id="thCfgUserBio" rows="3" placeholder="例如：旅途中的流浪学者…">${esc(cfg.user_persona || '')}</textarea></label>` +
+            '<div class="form-actions">' +
+              '<button type="button" class="primary" id="thCfgSave">保存身份设置</button>' +
+              '<span class="status" id="thCfgStatus"></span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="form-card">' +
+            '<div class="th-rx-head">' +
+              '<span>玩家马甲（User Persona）</span>' +
+              '<button type="button" class="th-btn-sm" id="thPersonaAdd">新建马甲</button>' +
+            '</div>' +
+            '<p class="muted">取名字与人设的顺序：会话显式选择 → 绑定当前角色卡 → 默认马甲 → 上面的全局昵称。</p>' +
+            '<div class="th-rx-list" id="thPersonaList"></div>' +
+            '<span class="status" id="thPersonaStatus"></span>' +
+          '</div>' +
+        '</div>';
+
+      // 顶部分类胶囊页签切换
+      const setTabsEl = document.getElementById('thSetTabs');
+      if (setTabsEl) {
+        setTabsEl.onclick = (ev) => {
+          const btn = ev.target.closest('button[data-tab]');
+          if (!btn) return;
+          const nextTab = String(btn.dataset.tab || 'api');
+          state.settingsTab = nextTab;
+          setTabsEl.querySelectorAll('button[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+          panelEl.querySelectorAll('.th-set-pane[data-pane]').forEach((pane) => {
+            pane.hidden = pane.dataset.pane !== nextTab;
+          });
+        };
+      }
+
+      // 世界书页签摘要列表
+      const loreSumEl = document.getElementById('thSetLoreSummary');
+      if (loreSumEl) {
+        const books = (state.lorebooks || []).filter((b) => b && !b.deleted);
+        loreSumEl.innerHTML = books.length
+          ? books.map((b) => (
+            '<div class="th-rx-item">' +
+              `<span class="th-rx-name">${esc(b.name || '未命名世界书')}</span>` +
+              `<span class="th-rx-meta">${Array.isArray(b.entries) ? b.entries.length : 0} 条 · ${b.enabled === false ? '已停用' : '已启用'}</span>` +
+            '</div>'
+          )).join('')
+          : '<p class="muted">暂无已导入的世界书，点击上方「打开世界书库」导入或新建。</p>';
+      }
+
+      // 酒馆助手面板交互（渲染 / 脚本 / 工具）
+      const helperSubtabsEl = document.getElementById('thHelperSubtabs');
+      if (helperSubtabsEl) {
+        helperSubtabsEl.onclick = (ev) => {
+          const btn = ev.target.closest('button[data-htab]');
+          if (!btn) return;
+          const nextH = String(btn.dataset.htab || 'render');
+          state.helperTab = nextH;
+          helperSubtabsEl.querySelectorAll('button[data-htab]').forEach((b) => b.classList.toggle('active', b === btn));
+          panelEl.querySelectorAll('.th-helper-pane[data-hpane]').forEach((pane) => {
+            pane.hidden = pane.dataset.hpane !== nextH;
+          });
+        };
+      }
+      const bindHelperRenderChange = () => {
+        const en = document.getElementById('thHelpEnabled');
+        const dp = document.getElementById('thHelpDepth');
+        const st = document.getElementById('thHelpStream');
+        const dm = document.getElementById('thHelpDisableMacros');
+        const tip = document.getElementById('thHelpRenderStatus');
+        const saveNow = () => {
+          state.helperOpts = {
+            enabled: en ? Boolean(en.checked) : true,
+            renderDepth: dp ? Math.max(0, Math.min(200, Math.trunc(Number(dp.value) || 0))) : 0,
+            streamRender: st ? Boolean(st.checked) : false,
+            disableMacros: dm ? Boolean(dm.checked) : false,
+          };
+          saveHelperOpts(state.helperOpts);
+          if (tip) { tip.textContent = '渲染设置已保存'; tip.className = 'status ok'; }
+        };
+        if (en) en.onchange = saveNow;
+        if (dp) dp.onchange = saveNow;
+        if (st) st.onchange = saveNow;
+        if (dm) dm.onchange = saveNow;
+      };
+      bindHelperRenderChange();
+
+      // ── 酒馆助手「脚本」统一管理（全局 / 预设 / 角色卡 / 世界书）──
+      (() => {
+        const runner = T.scriptRunner;
+        if (!runner) return;
+        const statusTip = document.getElementById('thHelpScriptStatus');
+        const editorHost = document.getElementById('thHelpScriptEditor');
+        const searchInput = document.getElementById('thHelpScriptSearch');
+        const globalEnCb = document.getElementById('thHelpGlobalEnabled');
+        const presetEnCb = document.getElementById('thHelpPresetEnabled');
+        const wbSelect = document.getElementById('thHelpWbSelect');
+        const globalListEl = document.getElementById('thHelpGlobalScripts');
+        const presetListEl = document.getElementById('thHelpPresetScripts');
+        const cardListEl = document.getElementById('thHelpCardScripts');
+        const wbListEl = document.getElementById('thHelpWbScripts');
+        const helpPresetInfo = document.getElementById('thHelpPresetInfo');
+
+        const setScriptStatus = (msg, isErr) => {
+          if (!statusTip) return;
+          statusTip.textContent = msg || '';
+          statusTip.className = isErr ? 'status err' : (msg ? 'status ok' : 'status');
+        };
+
+        const getSelectedBook = () => {
+          const books = (state.lorebooks || []).filter((b) => b && !b.deleted);
+          if (!books.length) return null;
+          if (state.helperScriptBookId) {
+            const hit = books.find((b) => b.id === state.helperScriptBookId);
+            if (hit) return hit;
+          }
+          // 若未手动选过，优先定位第一本自带脚本的世界书，否则保持空选择
+          return null;
+        };
+
+        const getScopeList = (scope) => {
+          if (scope === 'global') {
+            return Array.isArray(state.config && state.config.tavern_scripts)
+              ? state.config.tavern_scripts
+              : [];
+          }
+          if (scope === 'preset') {
+            const curPs = activePreset();
+            return curPs ? runner.extractScriptsFromContainer(curPs, 'th_preset').scripts : [];
+          }
+          if (scope === 'card') {
+            return activeCardObj ? runner.extractScriptsFromContainer(activeCardObj, 'th_card').scripts : [];
+          }
+          if (scope === 'worldbook') {
+            const book = getSelectedBook();
+            return book ? runner.extractScriptsFromContainer(book, `th_wb_${book.id}`).scripts : [];
+          }
+          return [];
+        };
+
+        const saveScopeList = async (scope, nextList) => {
+          if (scope === 'global') {
+            state.config = await storage().saveConfig({ tavern_scripts: nextList });
+          } else if (scope === 'preset') {
+            const curPs = activePreset();
+            if (!curPs) throw new Error('当前未启用预设');
+            runner.writeScriptsToContainer(curPs, nextList, 'preset');
+            const saved = await storage().savePreset(curPs);
+            state.presets = (state.presets || []).map((p) => (p.id === saved.id ? saved : p));
+          } else if (scope === 'card') {
+            if (!activeCardObj) throw new Error('请先进入角色对话');
+            runner.writeScriptsToContainer(activeCardObj, nextList, 'card');
+            const saved = await storage().saveCard(activeCardObj);
+            state.cards = (state.cards || []).map((c) => (c.id === saved.id ? saved : c));
+            Object.assign(activeCardObj, saved);
+          } else if (scope === 'worldbook') {
+            const book = getSelectedBook();
+            if (!book) throw new Error('请先选择一本世界书');
+            runner.writeScriptsToContainer(book, nextList, 'worldbook');
+            const saved = await storage().saveLorebook(book);
+            state.lorebooks = (state.lorebooks || []).map((b) => (b.id === saved.id ? saved : b));
+          }
+          if (activeCardObj && state.activeSession) {
+            remountSessionScripts(activeCardObj, state.activeSession, true);
+          }
+        };
+
+        const renderScriptRows = (hostEl, scope, list, emptyText) => {
+          if (!hostEl) return;
+          const q = String(state.helperScriptQuery || '').trim();
+          const filtered = list.filter((sc) => runner.matchesScriptSearch(sc, q));
+          if (!filtered.length) {
+            hostEl.innerHTML = `<p class="muted th-sc-empty">${esc(q ? '没有匹配搜索条件的脚本' : emptyText)}</p>`;
+            return;
+          }
+          hostEl.innerHTML = filtered.map((sc, i) => {
+            const errMsg = runnerMgr && typeof runnerMgr.getError === 'function' ? runnerMgr.getError(sc.id) : '';
+            const nativeTag = (scope === 'preset' && typeof runner.isNativelyHandledPresetScript === 'function' && runner.isNativelyHandledPresetScript(sc))
+              ? '<span class="th-sc-badge">Veyra 原生接管</span>'
+              : '';
+            const folderTag = sc.folderName ? `<span class="th-sc-badge">${esc(sc.folderName)}</span>` : '';
+            const errTag = errMsg ? `<span class="th-sc-badge is-err" title="${esc(errMsg)}">异常</span>` : '';
+            return (
+              `<div class="th-sc-item" data-scope="${esc(scope)}" data-sc-id="${esc(sc.id)}">` +
+                '<div class="th-sc-main">' +
+                  `<span class="th-sc-name">${esc(sc.name || `脚本 ${i + 1}`)}</span>` +
+                  nativeTag + folderTag + errTag +
+                  `<span class="th-sc-meta">${String(sc.content || '').length} 字符</span>` +
+                '</div>' +
+                '<div class="th-sc-actions">' +
+                  `<input type="checkbox" class="th-sc-toggle" data-act="toggle" title="启用 / 停用"${sc.enabled === false ? '' : ' checked'} />` +
+                  '<button type="button" class="th-btn-sm th-sc-icon-btn" data-act="info" title="脚本说明">详情</button>' +
+                  '<button type="button" class="th-btn-sm th-sc-icon-btn" data-act="edit" title="编辑脚本">编辑</button>' +
+                  '<button type="button" class="th-btn-sm th-sc-icon-btn danger" data-act="delete" title="删除脚本">删除</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join('');
+        };
+
+        const openScriptEditor = (scope, scriptObj, isNew) => {
+          if (!editorHost) return;
+          const sc = scriptObj || {
+            type: 'script',
+            id: runner.makeScriptId('th_sc'),
+            name: '',
+            content: '',
+            enabled: true,
+            info: '',
+          };
+          const curPs = activePreset();
+          const curWb = getSelectedBook();
+          editorHost.hidden = false;
+          editorHost.innerHTML =
+            '<div class="th-sc-ed-head">' +
+              `<strong>${isNew ? '新建酒馆助手脚本' : `编辑脚本：${esc(sc.name)}`}</strong>` +
+              '<button type="button" class="th-btn-sm" id="thScEdClose">关闭</button>' +
+            '</div>' +
+            (isNew
+              ? '<div class="th-sc-ed-row">' +
+                  '<label>保存位置</label>' +
+                  '<select id="thScEdScope">' +
+                    `<option value="global"${scope === 'global' ? ' selected' : ''}>全局脚本（剧场全局可用）</option>` +
+                    (curPs ? `<option value="preset"${scope === 'preset' ? ' selected' : ''}>预设脚本（${esc(curPs.name || '当前预设')}）</option>` : '') +
+                    (activeCardObj ? `<option value="card"${scope === 'card' ? ' selected' : ''}>角色卡脚本（${esc((activeCardObj.data && activeCardObj.data.name) || '当前角色')}）</option>` : '') +
+                    (curWb ? `<option value="worldbook"${scope === 'worldbook' ? ' selected' : ''}>世界书脚本（${esc(curWb.name || '当前世界书')}）</option>` : '') +
+                  '</select>' +
+                '</div>'
+              : '') +
+            '<div class="th-sc-ed-row">' +
+              '<label>脚本名称</label>' +
+              `<input type="text" id="thScEdName" value="${esc(sc.name || '')}" placeholder="例如：状态栏变量同步" />` +
+            '</div>' +
+            '<div class="th-sc-ed-row">' +
+              '<label>说明（可选）</label>' +
+              `<input type="text" id="thScEdInfo" value="${esc(sc.info || '')}" placeholder="脚本用途、版本或作者说明" />` +
+            '</div>' +
+            '<div class="th-sc-ed-row">' +
+              '<label>脚本内容（JavaScript）</label>' +
+              `<textarea id="thScEdContent" rows="10" class="th-helper-textarea" placeholder="// 可使用 TavernHelper、eventOn、getVariables 等接口">${esc(sc.content || '')}</textarea>` +
+            '</div>' +
+            '<div class="form-actions" style="margin-top:8px">' +
+              '<button type="button" class="primary" id="thScEdSave">保存脚本</button>' +
+              (!isNew ? '<button type="button" class="th-btn-sm" id="thScEdExport">导出 JSON</button>' : '') +
+              '<button type="button" class="th-btn-sm" id="thScEdCancel">取消</button>' +
+            '</div>';
+
+          const closeEd = () => {
+            editorHost.hidden = true;
+            editorHost.innerHTML = '';
+          };
+          const closeBtn = document.getElementById('thScEdClose');
+          const cancelBtn = document.getElementById('thScEdCancel');
+          if (closeBtn) closeBtn.onclick = closeEd;
+          if (cancelBtn) cancelBtn.onclick = closeEd;
+
+          const expBtn = document.getElementById('thScEdExport');
+          if (expBtn) {
+            expBtn.onclick = () => {
+              try {
+                const payload = Object.assign({}, sc, {
+                  type: 'script',
+                  name: (document.getElementById('thScEdName').value || sc.name || 'script').trim(),
+                  info: document.getElementById('thScEdInfo').value || '',
+                  content: document.getElementById('thScEdContent').value || '',
+                });
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${(payload.name || 'script').replace(/[\\/:*?"<>|]/g, '_')}.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              } catch (err) {
+                setScriptStatus(`导出失败：${err.message}`, true);
+              }
+            };
+          }
+
+          const saveBtn = document.getElementById('thScEdSave');
+          if (saveBtn) {
+            saveBtn.onclick = async () => {
+              const targetScope = isNew
+                ? String((document.getElementById('thScEdScope') && document.getElementById('thScEdScope').value) || scope)
+                : scope;
+              const nextName = String(document.getElementById('thScEdName').value || '').trim() || '未命名脚本';
+              const nextInfo = String(document.getElementById('thScEdInfo').value || '');
+              const nextContent = String(document.getElementById('thScEdContent').value || '');
+              try {
+                const list = getScopeList(targetScope).slice();
+                if (isNew) {
+                  list.push(runner.normalizeScriptItem({
+                    id: sc.id,
+                    name: nextName,
+                    info: nextInfo,
+                    content: nextContent,
+                    enabled: true,
+                  }, list.length, `th_${targetScope}`));
+                } else {
+                  const idx = list.findIndex((item) => item.id === sc.id);
+                  const updated = runner.normalizeScriptItem(Object.assign({}, sc, {
+                    name: nextName,
+                    info: nextInfo,
+                    content: nextContent,
+                  }), idx >= 0 ? idx : list.length, `th_${targetScope}`);
+                  if (idx >= 0) list[idx] = updated;
+                  else list.push(updated);
+                }
+                await saveScopeList(targetScope, list);
+                closeEd();
+                paintAllScopes();
+                setScriptStatus(`已保存脚本「${nextName}」`, false);
+              } catch (err) {
+                setScriptStatus(`保存失败：${err.message}`, true);
+              }
+            };
+          }
+        };
+
+        const paintAllScopes = () => {
+          const curPs = activePreset();
+          if (helpPresetInfo) {
+            const hasSp = Boolean(curPs && T.preset && typeof T.preset.extractSPreset === 'function' && T.preset.extractSPreset(curPs));
+            helpPresetInfo.textContent = curPs
+              ? `绑定到预设「${curPs.name || '未命名'}」${hasSp ? ' · Veyra 已原生兼容 SPreset' : ''}`
+              : '当前未选择预设';
+          }
+          if (wbSelect) {
+            const books = (state.lorebooks || []).filter((b) => b && !b.deleted);
+            const curVal = state.helperScriptBookId || '';
+            wbSelect.innerHTML = '<option value="">未选择世界书</option>' + books.map((b) => {
+              const cnt = runner.extractScriptsFromContainer(b, `th_wb_${b.id}`).scripts.length;
+              const label = cnt > 0 ? `${b.name || '未命名世界书'}（${cnt} 条脚本）` : (b.name || '未命名世界书');
+              return `<option value="${esc(b.id)}"${b.id === curVal ? ' selected' : ''}>${esc(label)}</option>`;
+            }).join('');
+          }
+
+          renderScriptRows(globalListEl, 'global', getScopeList('global'), '暂无全局脚本，可点「+ 脚本」新建或「导入 JSON」导入。');
+          renderScriptRows(
+            presetListEl,
+            'preset',
+            getScopeList('preset'),
+            curPs ? '当前预设未绑定酒馆助手脚本。' : '未启用酒馆预设。'
+          );
+          renderScriptRows(
+            cardListEl,
+            'card',
+            getScopeList('card'),
+            activeCardObj ? '当前角色卡未包含内嵌脚本。' : '请先进入角色对话以管理该角色卡脚本。'
+          );
+          const selBook = getSelectedBook();
+          renderScriptRows(
+            wbListEl,
+            'worldbook',
+            getScopeList('worldbook'),
+            selBook ? `世界书「${selBook.name || '未命名'}」暂无绑定脚本。` : '请在上方下拉框选择一本世界书。'
+          );
+        };
+
+        paintAllScopes();
+
+        if (searchInput) {
+          searchInput.oninput = () => {
+            state.helperScriptQuery = searchInput.value || '';
+            paintAllScopes();
+          };
+        }
+        if (wbSelect) {
+          wbSelect.onchange = () => {
+            state.helperScriptBookId = wbSelect.value || '';
+            paintAllScopes();
+          };
+        }
+        if (globalEnCb) {
+          globalEnCb.onchange = async () => {
+            try {
+              state.config = await storage().saveConfig({ tavern_scripts_enabled: Boolean(globalEnCb.checked) });
+              if (activeCardObj && state.activeSession) remountSessionScripts(activeCardObj, state.activeSession, true);
+              setScriptStatus(globalEnCb.checked ? '已开启全局脚本' : '已停用全局脚本', false);
+            } catch (err) {
+              setScriptStatus(`保存失败：${err.message}`, true);
+            }
+          };
+        }
+        if (presetEnCb) {
+          presetEnCb.onchange = async () => {
+            try {
+              state.config = await storage().saveConfig({ preset_scripts_enabled: Boolean(presetEnCb.checked) });
+              if (activeCardObj && state.activeSession) remountSessionScripts(activeCardObj, state.activeSession, true);
+              setScriptStatus(presetEnCb.checked ? '已开启预设脚本' : '已停用预设脚本', false);
+            } catch (err) {
+              setScriptStatus(`保存失败：${err.message}`, true);
+            }
+          };
+        }
+
+        const addBtn = document.getElementById('thHelpAddScript');
+        if (addBtn) {
+          addBtn.onclick = () => openScriptEditor('global', null, true);
+        }
+
+        const importBtn = document.getElementById('thHelpImportScript');
+        const importFile = document.getElementById('thHelpImportFile');
+        if (importBtn && importFile) {
+          importBtn.onclick = () => { importFile.value = ''; importFile.click(); };
+          importFile.onchange = async () => {
+            const files = Array.from(importFile.files || []);
+            if (!files.length) return;
+            try {
+              const cur = getScopeList('global').slice();
+              let added = 0;
+              for (const f of files) {
+                const txt = await f.text();
+                const parsed = runner.parseImportedScripts(txt, 'th_global');
+                for (const sc of parsed) {
+                  const existIdx = cur.findIndex((x) => x.id === sc.id);
+                  if (existIdx >= 0) cur[existIdx] = sc;
+                  else cur.push(sc);
+                  added += 1;
+                }
+              }
+              if (!added) {
+                setScriptStatus('未在所选 JSON 中识别到酒馆助手脚本', true);
+                return;
+              }
+              await saveScopeList('global', cur);
+              paintAllScopes();
+              setScriptStatus(`已导入 ${added} 条全局脚本`, false);
+            } catch (err) {
+              setScriptStatus(`导入失败：${err.message}`, true);
+            }
+          };
+        }
+
+        const helpReloadBtn = document.getElementById('thHelpReloadScripts');
+        if (helpReloadBtn) {
+          helpReloadBtn.onclick = () => {
+            if (runnerMgr && activeCardObj && state.activeSession) {
+              const n = remountSessionScripts(activeCardObj, state.activeSession, true);
+              pushHelperLog('info', '酒馆助手', `手动重载 ${n} 条剧场脚本`);
+              helpReloadBtn.textContent = `已重载 (${n})`;
+              setTimeout(() => { helpReloadBtn.textContent = '重载脚本'; }, 1500);
+            } else {
+              helpReloadBtn.textContent = '请先打开对话';
+              setTimeout(() => { helpReloadBtn.textContent = '重载脚本'; }, 1500);
+            }
+          };
+        }
+
+        const bindListActions = (hostEl) => {
+          if (!hostEl) return;
+          hostEl.addEventListener('change', async (ev) => {
+            const cb = ev.target.closest('input[data-act="toggle"]');
+            const row = ev.target.closest('.th-sc-item[data-scope][data-sc-id]');
+            if (!cb || !row) return;
+            const scope = row.dataset.scope;
+            const scId = row.dataset.scId;
+            try {
+              const list = getScopeList(scope).map((item) => (
+                item.id === scId ? Object.assign({}, item, { enabled: Boolean(cb.checked) }) : item
+              ));
+              await saveScopeList(scope, list);
+              setScriptStatus(cb.checked ? '脚本已启用' : '脚本已停用', false);
+            } catch (err) {
+              setScriptStatus(`切换失败：${err.message}`, true);
+            }
+          });
+          hostEl.addEventListener('click', async (ev) => {
+            const btn = ev.target.closest('button[data-act]');
+            const row = ev.target.closest('.th-sc-item[data-scope][data-sc-id]');
+            if (!btn || !row) return;
+            const act = btn.dataset.act;
+            const scope = row.dataset.scope;
+            const scId = row.dataset.scId;
+            const list = getScopeList(scope);
+            const target = list.find((item) => item.id === scId);
+            if (!target) return;
+            if (act === 'info') {
+              const errMsg = runnerMgr && typeof runnerMgr.getError === 'function' ? runnerMgr.getError(scId) : '';
+              const detail = [
+                `名称：${target.name}`,
+                `ID：${target.id}`,
+                `长度：${String(target.content || '').length} 字符`,
+                target.folderName ? `原文件夹：${target.folderName}` : '',
+                target.info ? `说明：${target.info}` : '说明：无',
+                errMsg ? `最近报错：${errMsg}` : '',
+              ].filter(Boolean).join('\n');
+              alert(detail);
+            } else if (act === 'edit') {
+              openScriptEditor(scope, target, false);
+            } else if (act === 'delete') {
+              if (!confirm(`确定删除脚本「${target.name}」吗？`)) return;
+              try {
+                const next = list.filter((item) => item.id !== scId);
+                await saveScopeList(scope, next);
+                paintAllScopes();
+                setScriptStatus(`已删除脚本「${target.name}」`, false);
+              } catch (err) {
+                setScriptStatus(`删除失败：${err.message}`, true);
+              }
+            }
+          });
+        };
+        bindListActions(globalListEl);
+        bindListActions(presetListEl);
+        bindListActions(cardListEl);
+        bindListActions(wbListEl);
+      })();
+
+      const promptBtn = document.getElementById('thHelpOpenPrompt');
+      const promptBox = document.getElementById('thHelpPromptBox');
+      if (promptBtn && promptBox) {
+        promptBtn.onclick = () => {
+          promptBox.hidden = !promptBox.hidden;
+          if (!promptBox.hidden) {
+            if (!state.lastRequest) {
+              promptBox.innerHTML = '<p class="muted">本次会话尚未发起过模型请求。发送一条消息后再点查看，即可看到完整发给大模型的 messages 与 tools。</p>';
+            } else {
+              const lr = state.lastRequest;
+              const summary = `时间 ${lr.time} · 角色 ${lr.cardName} · 预设 ${lr.presetName} · 共 ${lr.messages.length} 条消息` +
+                (lr.sampling && lr.sampling.tools ? ` · ${lr.sampling.tools.length} 个工具` : '');
+              const pretty = JSON.stringify({ sampling: lr.sampling, messages: lr.messages }, null, 2);
+              promptBox.innerHTML =
+                `<div class="th-helper-meta">${esc(summary)}</div>` +
+                `<pre class="th-helper-pre">${esc(pretty.slice(0, 24000))}${pretty.length > 24000 ? '\n…（已截断，完整长度 ' + pretty.length + ' 字符）' : ''}</pre>`;
+            }
+          }
+        };
+      }
+
+      const varsBtn = document.getElementById('thHelpOpenVars');
+      const varsBox = document.getElementById('thHelpVarsBox');
+      if (varsBtn && varsBox) {
+        varsBtn.onclick = () => {
+          varsBox.hidden = !varsBox.hidden;
+          if (!varsBox.hidden) {
+            const sess = state.activeSession;
+            if (!sess) {
+              varsBox.innerHTML = '<p class="muted">当前未打开剧场会话，请先进入一个角色对话。</p>';
+            } else {
+              const msgs = Array.isArray(sess.messages) ? sess.messages : [];
+              const lastIdx = Math.max(0, msgs.length - 1);
+              const curVars = (msgs[lastIdx] && msgs[lastIdx].variables && Object.keys(msgs[lastIdx].variables).length)
+                ? msgs[lastIdx].variables
+                : ((sess.chat_metadata && sess.chat_metadata.variables) || {});
+              varsBox.innerHTML =
+                `<div class="th-helper-meta">会话：${esc(sess.title || sess.id)} · 最新第 ${lastIdx} 楼变量</div>` +
+                `<textarea id="thHelpVarsEditor" rows="10" spellcheck="false" class="th-helper-textarea">${esc(JSON.stringify(curVars, null, 2))}</textarea>` +
+                '<div class="form-actions" style="margin-top:8px">' +
+                  '<button type="button" class="primary" id="thHelpVarsSave">保存变量到当前楼层</button>' +
+                  '<span class="status" id="thHelpVarsStatus"></span>' +
+                '</div>';
+              const vSave = document.getElementById('thHelpVarsSave');
+              if (vSave) {
+                vSave.onclick = async () => {
+                  const vSt = document.getElementById('thHelpVarsStatus');
+                  const ta = document.getElementById('thHelpVarsEditor');
+                  try {
+                    const parsed = JSON.parse((ta && ta.value) || '{}');
+                    if (msgs[lastIdx]) msgs[lastIdx].variables = parsed;
+                    if (!sess.chat_metadata || typeof sess.chat_metadata !== 'object') sess.chat_metadata = {};
+                    sess.chat_metadata.variables = parsed;
+                    state.activeSession = await storage().saveSession(sess);
+                    if (vSt) { vSt.textContent = '已保存并落盘'; vSt.className = 'status ok'; }
+                  } catch (err) {
+                    if (vSt) { vSt.textContent = `JSON 格式错误：${err.message}`; vSt.className = 'status err'; }
+                  }
+                };
+              }
+            }
+          }
+        };
+      }
+
+      const logsBtn = document.getElementById('thHelpOpenLogs');
+      const logsBox = document.getElementById('thHelpLogsBox');
+      if (logsBtn && logsBox) {
+        logsBtn.onclick = () => {
+          logsBox.hidden = !logsBox.hidden;
+          if (!logsBox.hidden) {
+            const renderLogs = () => {
+              if (!state.helperLogs.length) {
+                logsBox.innerHTML = '<p class="muted">暂无日志记录。</p>';
+                return;
+              }
+              logsBox.innerHTML =
+                '<div class="th-helper-meta" style="display:flex;justify-content:space-between;align-items:center">' +
+                  `<span>最近 ${state.helperLogs.length} 条日志</span>` +
+                  '<button type="button" class="th-btn-sm" id="thHelpLogsClear">清空</button>' +
+                '</div>' +
+                '<div class="th-helper-log-list">' +
+                  state.helperLogs.map((item) => (
+                    `<div class="th-helper-log-item is-${esc(item.level)}">` +
+                      `<span class="th-helper-log-time">${esc(item.time)}</span>` +
+                      `<span class="th-helper-log-src">[${esc(item.source)}]</span>` +
+                      `<span class="th-helper-log-msg">${esc(item.message)}</span>` +
+                    '</div>'
+                  )).join('') +
+                '</div>';
+              const clr = document.getElementById('thHelpLogsClear');
+              if (clr) clr.onclick = () => { state.helperLogs = []; renderLogs(); };
+            };
+            renderLogs();
+          }
+        };
+      }
 
       let globalRegexScripts = JSON.parse(JSON.stringify(Array.isArray(cfg.regex_scripts) ? cfg.regex_scripts : []));
       function renderGlobalRxList() {
@@ -3431,8 +4651,12 @@
             try {
               const r = await T.offline.syncWithPc(storage(), syncUrlInput.value);
               state.cards = await storage().listCards();
+              if (typeof storage().listLorebooks === 'function') state.lorebooks = await storage().listLorebooks();
+              if (typeof storage().listPresets === 'function') state.presets = await storage().listPresets();
+              state.config = await storage().getConfig();
+              state.activePresetId = String((state.config && state.config.active_preset_id) || '');
               state.activeSession = null;
-              syncSt.textContent = `同步完成：拉取 ${r.pulledCards} 张卡 / ${r.pulledSessions} 段会话，上传 ${r.pushedCards} 张卡 / ${r.pushedSessions} 段会话`;
+              syncSt.textContent = `同步完成：拉取 ${r.pulledCards} 张卡 / ${r.pulledSessions} 段会话 / ${r.pulledPresets || 0} 个预设，上传 ${r.pushedCards} 张卡 / ${r.pushedSessions} 段会话`;
               syncSt.className = 'status ok';
             } catch (err) {
               syncSt.textContent = err.message || String(err);
@@ -3465,8 +4689,165 @@
         }
       }
 
-      document.getElementById('thCfgSave').onclick = async () => {
-        const st = document.getElementById('thCfgStatus');
+      // ── 剧场模型列表自动拉取 + 可搜索下拉（与伙伴模式一致：填完 Key / 地址自动连通拉取）──
+      {
+        const baseInput = document.getElementById('thCfgBase');
+        const keyInput = document.getElementById('thCfgKey');
+        const modelInput = document.getElementById('thCfgModel');
+        const modelBadge = document.getElementById('thCfgModelBadge');
+        const refreshBtn = document.getElementById('thCfgModelRefresh');
+        const comboEl = document.getElementById('thCfgModelCombo');
+        const toggleBtn = document.getElementById('thCfgModelToggle');
+        const menuEl = document.getElementById('thCfgModelMenu');
+
+        let modelList = [];
+        let fetchSeq = 0;
+        let menuOpen = false;
+        let debounceTimer = null;
+
+        function setModelBadge(text, cls, title) {
+          if (!modelBadge) return;
+          modelBadge.textContent = text || '';
+          modelBadge.className = 'th-model-badge' + (cls ? ` ${cls}` : '');
+          modelBadge.title = title || text || '';
+        }
+
+        function closeMenu() {
+          if (!menuEl) return;
+          menuOpen = false;
+          menuEl.hidden = true;
+          if (modelInput) modelInput.setAttribute('aria-expanded', 'false');
+        }
+
+        function renderModelMenu(filterText) {
+          if (!menuEl) return;
+          const kw = String(filterText || '').trim().toLowerCase();
+          const current = (modelInput ? modelInput.value : '').trim();
+          const matched = kw
+            ? modelList.filter((id) => id.toLowerCase().includes(kw))
+            : modelList;
+          if (!matched.length) {
+            menuEl.innerHTML = `<div class="th-model-empty">${modelList.length ? '无匹配模型（可直接手动输入）' : '暂无拉取到的模型，填好 API 地址与 Key 后点刷新'}</div>`;
+            return;
+          }
+          menuEl.innerHTML = matched.map((id) => (
+            `<button type="button" class="th-model-opt${id === current ? ' is-active' : ''}" role="option" data-model-id="${esc(id)}">${esc(id)}</button>`
+          )).join('');
+        }
+
+        function openMenu(useFilter) {
+          if (!menuEl) return;
+          menuOpen = true;
+          renderModelMenu(useFilter && modelInput ? modelInput.value : '');
+          menuEl.hidden = false;
+          if (modelInput) modelInput.setAttribute('aria-expanded', 'true');
+        }
+
+        async function fetchTheaterModels(opts) {
+          const { quiet = false, openAfter = false, preferFirst = false } = opts || {};
+          if (!storage() || typeof storage().listModels !== 'function') return;
+          const useCompNow = Boolean(useCompCb && useCompCb.checked);
+          const baseVal = (baseInput ? baseInput.value : '').trim();
+          const keyVal = (keyInput ? keyInput.value : '').trim();
+          const hasCreds = useCompNow || (Boolean(baseVal) && (Boolean(keyVal) || Boolean(cfg.has_api_key)));
+          if (!hasCreds) {
+            setModelBadge(baseVal ? '填 Key 拉取全部' : '', '');
+            return;
+          }
+          const seq = ++fetchSeq;
+          setModelBadge('读取模型列表…', '');
+          if (refreshBtn) refreshBtn.disabled = true;
+          try {
+            const res = await storage().listModels({
+              use_companion_api: useCompNow,
+              base_url: baseVal,
+              api_key: keyVal,
+            });
+            if (seq !== fetchSeq) return;
+            if (!res || !res.ok || !Array.isArray(res.models) || !res.models.length) {
+              const errMsg = (res && res.error) || '拉取失败';
+              if (!quiet) setModelBadge(errMsg, 'is-bad', errMsg);
+              else setModelBadge('可手动输入', '', errMsg);
+              return;
+            }
+            modelList = res.models;
+            if (modelInput && (preferFirst || !modelInput.value.trim()) && !modelList.includes(modelInput.value.trim())) {
+              modelInput.value = modelList[0];
+            }
+            setModelBadge(`共 ${modelList.length} 个可用`, 'is-good');
+            if (openAfter || menuOpen) openMenu(false);
+          } catch (err) {
+            if (seq !== fetchSeq) return;
+            if (!quiet) setModelBadge('拉取失败', 'is-bad', String((err && err.message) || err));
+            else setModelBadge('可手动输入', '');
+          } finally {
+            if (seq === fetchSeq && refreshBtn) refreshBtn.disabled = false;
+          }
+        }
+
+        function scheduleFetch() {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            fetchTheaterModels({ quiet: true, preferFirst: false });
+          }, 550);
+        }
+
+        if (menuEl) {
+          menuEl.addEventListener('mousedown', (e) => {
+            const btn = e.target.closest('button[data-model-id]');
+            if (!btn) return;
+            e.preventDefault();
+            if (modelInput) modelInput.value = btn.dataset.modelId || '';
+            closeMenu();
+          });
+        }
+        if (toggleBtn) {
+          toggleBtn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            if (menuOpen) {
+              closeMenu();
+            } else if (modelList.length) {
+              openMenu(false);
+            } else {
+              fetchTheaterModels({ quiet: false, openAfter: true });
+            }
+          });
+        }
+        if (modelInput) {
+          modelInput.addEventListener('focus', () => {
+            if (modelList.length) openMenu(false);
+          });
+          modelInput.addEventListener('input', () => {
+            if (modelList.length) openMenu(true);
+          });
+          modelInput.addEventListener('blur', () => {
+            setTimeout(() => closeMenu(), 120);
+          });
+          modelInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeMenu();
+          });
+        }
+        if (refreshBtn) {
+          refreshBtn.onclick = () => fetchTheaterModels({ quiet: false, openAfter: true });
+        }
+        if (keyInput) {
+          keyInput.addEventListener('input', scheduleFetch);
+          keyInput.addEventListener('change', () => fetchTheaterModels({ quiet: false, openAfter: false }));
+        }
+        if (baseInput) {
+          baseInput.addEventListener('change', () => fetchTheaterModels({ quiet: true, openAfter: false }));
+        }
+        if (useCompCb) {
+          useCompCb.addEventListener('change', () => fetchTheaterModels({ quiet: true, openAfter: false }));
+        }
+        if (comboEl) {
+          // 进入设置页时若已配好 API 地址与 Key，自动静默拉一次模型列表
+          fetchTheaterModels({ quiet: true, openAfter: false });
+        }
+      }
+
+      const saveAllTheaterSettings = async (statusTargetEl) => {
+        const st = statusTargetEl || document.getElementById('thCfgStatus');
         const payload = {
           use_companion_api: useCompCb ? useCompCb.checked : false,
           base_url: (document.getElementById('thCfgBase').value || '').trim(),
@@ -3479,17 +4860,39 @@
           system_override: document.getElementById('thCfgSys').value || '',
           regex_scripts: globalRegexScripts,
         };
-        const rawKey = (document.getElementById('thCfgKey').value || '').trim();
+        const keyInput = document.getElementById('thCfgKey');
+        const rawKey = (keyInput && keyInput.value || '').trim();
         if (rawKey) payload.api_key = rawKey;
         try {
           state.config = await storage().saveConfig(payload);
-          st.textContent = '已保存';
-          st.className = 'status ok';
+          if (keyInput && rawKey) keyInput.value = '';
+          const keyHint = document.getElementById('thCfgKeyHint');
+          if (keyHint) {
+            keyHint.textContent = state.config.has_api_key
+              ? `已保存 ${state.config.api_key_masked || ''}`
+              : '未设置';
+          }
+          if (st) {
+            st.textContent = '已保存';
+            st.className = 'status ok';
+          }
         } catch (err) {
-          st.textContent = err.message || String(err);
-          st.className = 'status err';
+          if (st) {
+            st.textContent = err.message || String(err);
+            st.className = 'status err';
+          }
         }
       };
+
+      const apiSaveBtn = document.getElementById('thCfgApiSave');
+      if (apiSaveBtn) {
+        apiSaveBtn.onclick = () => saveAllTheaterSettings(document.getElementById('thCfgApiSaveStatus'));
+      }
+      const presetSaveBtn = document.getElementById('thCfgPresetSave');
+      if (presetSaveBtn) {
+        presetSaveBtn.onclick = () => saveAllTheaterSettings(document.getElementById('thCfgPresetStatus'));
+      }
+      document.getElementById('thCfgSave').onclick = () => saveAllTheaterSettings(document.getElementById('thCfgStatus'));
     }
 
     // 横竖屏 / 窗口宽度跨过 680px 时重新摆放抽屉，避免两端布局串味

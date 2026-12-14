@@ -16,18 +16,85 @@
     '你正在进行纯粹的虚构角色扮演。请完全沉浸在角色设定与当前剧情中，' +
     '遵循角色的性格、语气和背景进行自然演绎，不要跳出角色或提及现实工具。';
 
+  function lookupVarPath(obj, rawPath) {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const path = String(rawPath || '').trim();
+    if (!path) return obj;
+    const keys = path.replace(/^\/+/, '').split(/[.\/]+/).filter(Boolean);
+    let cur = obj;
+    for (const k of keys) {
+      if (cur === null || cur === undefined || typeof cur !== 'object' || !(k in cur)) return undefined;
+      cur = cur[k];
+    }
+    return cur;
+  }
+
+  function formatVariableValue(val, pretty) {
+    if (val === undefined || val === null) return '';
+    if (typeof val === 'string') return val;
+    if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+    try {
+      return pretty ? JSON.stringify(val, null, 2) : JSON.stringify(val);
+    } catch (_) {
+      return String(val);
+    }
+  }
+
+  function collectSessionVariables(session) {
+    const merged = {};
+    const chatVars = session && session.chat_metadata && typeof session.chat_metadata.variables === 'object'
+      ? session.chat_metadata.variables
+      : null;
+    if (chatVars) Object.assign(merged, chatVars);
+    const msgs = Array.isArray(session && session.messages) ? session.messages : [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      const mv = (m && m.variables && typeof m.variables === 'object' && Object.keys(m.variables).length)
+        ? m.variables
+        : (m && m.extra && m.extra.variables && typeof m.extra.variables === 'object' && Object.keys(m.extra.variables).length
+          ? m.extra.variables
+          : null);
+      if (mv) {
+        Object.assign(merged, mv);
+        break;
+      }
+    }
+    return merged;
+  }
+
   function replaceMacros(text, vars) {
     const raw = String(text || '');
     if (!raw) return '';
     const charName = String((vars && vars.charName) || '角色');
     const userName = String((vars && vars.userName) || '你');
     const personaText = String((vars && vars.personaDescription) || '');
-    return raw
-      .replace(/\{\{\s*char\s*\}\}/gi, charName)
-      .replace(/\{\{\s*user\s*\}\}/gi, userName)
-      .replace(/\{\{\s*persona\s*\}\}/gi, personaText)
-      .replace(/<BOT>/g, charName)
-      .replace(/<USER>/g, userName);
+    const msgVars = (vars && vars.messageVariables && typeof vars.messageVariables === 'object')
+      ? vars.messageVariables
+      : null;
+    const lastId = (vars && Number.isFinite(Number(vars.lastMessageId))) ? String(Number(vars.lastMessageId)) : '0';
+    const lastUserMessage = String((vars && vars.lastUserMessage) || '');
+    const lastCharMessage = String((vars && vars.lastCharMessage) || '');
+    const lastMessage = String((vars && vars.lastMessage) || '');
+    let out = raw
+      // 酒馆注释宏 {{// ...}} 直接剥离，不发给模型
+      .replace(/\{\{\/\/[\s\S]*?\}\}/g, '')
+      // 酒馆 {{trim}} 宏去除其周围空白与换行
+      .replace(/[ \t\r\n]*\{\{\s*trim\s*\}\}[ \t\r\n]*/gi, '')
+      .replace(/\{\{\s*char\s*\}\}/gi, () => charName)
+      .replace(/\{\{\s*user\s*\}\}/gi, () => userName)
+      .replace(/\{\{\s*persona\s*\}\}/gi, () => personaText)
+      .replace(/\{\{\s*lastMessageId\s*\}\}/gi, () => lastId)
+      .replace(/\{\{\s*lastUserMessage\s*\}\}/gi, () => lastUserMessage)
+      .replace(/\{\{\s*lastCharMessage\s*\}\}/gi, () => lastCharMessage)
+      .replace(/\{\{\s*lastMessage\s*\}\}/gi, () => lastMessage)
+      .replace(/<BOT>/g, () => charName)
+      .replace(/<USER>/g, () => userName);
+    if (msgVars && out.indexOf('{{') !== -1) {
+      out = out
+        .replace(/\{\{\s*format_message_variable\s*::\s*([^}]+?)\s*\}\}/gi, (_, p) => formatVariableValue(lookupVarPath(msgVars, p), true))
+        .replace(/\{\{\s*(?:get_message_variable|getvar)\s*::\s*([^}]+?)\s*\}\}/gi, (_, p) => formatVariableValue(lookupVarPath(msgVars, p), false));
+    }
+    return out;
   }
 
   /** 剥掉 assistant 正文里的 <think> 思考块（落盘保留，发给模型的不带，省 token 防污染）。 */
@@ -66,41 +133,96 @@
       (opts.userPersona && opts.userPersona.description) || settings.user_persona || ''
     ).trim();
 
-    const vars = { charName, userName, personaDescription: userBio };
+    const sessionMsgs = Array.isArray(session.messages) ? session.messages : [];
+    let lastUserMessage = '';
+    let lastCharMessage = '';
+    let lastMessage = '';
+    for (let i = sessionMsgs.length - 1; i >= 0; i -= 1) {
+      const m = sessionMsgs[i];
+      if (!m || typeof m !== 'object') continue;
+      const txt = activeMessageContent(m);
+      if (!txt) continue;
+      if (!lastMessage) lastMessage = txt;
+      if (!lastUserMessage && m.role === 'user') lastUserMessage = txt;
+      if (!lastCharMessage && m.role === 'assistant') lastCharMessage = txt;
+      if (lastMessage && lastUserMessage && lastCharMessage) break;
+    }
+    const vars = {
+      charName,
+      userName,
+      personaDescription: userBio,
+      messageVariables: collectSessionVariables(session),
+      lastMessageId: Math.max(0, sessionMsgs.length - 1),
+      lastUserMessage,
+      lastCharMessage,
+      lastMessage,
+    };
 
     const macro = (s) => replaceMacros(s, vars).trim();
+
+    // 发给模型前执行的 promptOnly 正则（全局 + 预设 + 角色卡）
+    const scope = typeof globalThis !== 'undefined' ? globalThis : null;
+    const regexApi = scope && scope.VeyraTheater && (scope.VeyraTheater.regexRenderer || scope.VeyraTheater.regex);
+    const presetEngineRef = scope && scope.VeyraTheater && scope.VeyraTheater.preset;
+    const promptRegexScripts = Array.isArray(opts.regexScripts)
+      ? opts.regexScripts
+      : (presetEngineRef && typeof presetEngineRef.mergeRegexScripts === 'function'
+        ? presetEngineRef.mergeRegexScripts(
+          Array.isArray(settings.regex_scripts) ? settings.regex_scripts : [],
+          opts.preset,
+          Array.isArray(cardData && cardData.extensions && cardData.extensions.regex_scripts)
+            ? cardData.extensions.regex_scripts
+            : []
+        )
+        : []);
+    const applyPromptRegex = (text, role, depth) => {
+      if (!text || !promptRegexScripts.length || !regexApi || typeof regexApi.applyPromptRegexScripts !== 'function') {
+        return text;
+      }
+      return regexApi.applyPromptRegexScripts(text, promptRegexScripts, {
+        role,
+        depth,
+        charName,
+        userName,
+      });
+    };
 
     // ── 世界书（Lorebook / World Info）──────────────────────────────────────
     // beforeChar 拼在角色设定之前、afterChar 拼在角色设定之后；atDepth 插进历史对话。
     // 传了 lorebookResult 就直接用（上层算一次给多处用），否则用世界书引擎现算。
     const books = Array.isArray(opts.lorebooks) ? opts.lorebooks : [];
+    const cardBook = cardData && cardData.character_book && typeof cardData.character_book === 'object'
+      ? cardData.character_book
+      : null;
+    const hasCardBook = Boolean(cardBook && Array.isArray(cardBook.entries) && cardBook.entries.length);
     let lore = (opts.lorebookResult && typeof opts.lorebookResult === 'object') ? opts.lorebookResult : null;
-    if (!lore && books.length) {
-      const scope = typeof globalThis !== 'undefined' ? globalThis : null;
+    if (!lore && (books.length || hasCardBook)) {
       const engine = scope && scope.VeyraTheater && scope.VeyraTheater.lorebook;
       const evaluate = typeof opts.evaluateLorebooks === 'function'
         ? opts.evaluateLorebooks
         : (engine && typeof engine.evaluateLorebooks === 'function' ? engine.evaluateLorebooks : null);
       if (typeof evaluate === 'function') {
-        const depths = books.map((b) => Number(b && b.scan_depth) || 0);
-        // token_budget 0 = 不限制（酒馆约定）；null/缺省按没配处理，不能被 `|| 2048` 或 Number(null)=0 带偏
-        const budgetValues = books
+        const allBooksForMeta = hasCardBook ? books.concat([cardBook]) : books;
+        const depths = allBooksForMeta.map((b) => Number(b && b.scan_depth) || 0);
+        // token_budget 0 = 不限制（酒馆约定）；若世界书均未显式配置正数预算，默认不截断（0），
+        // 避免把大角色卡自带世界书里的核心人设档案截断丢失。
+        const budgetValues = allBooksForMeta
           .map((b) => {
             const raw = b ? b.token_budget : undefined;
             if (raw === undefined || raw === null || raw === '') return NaN;
             return Number(raw);
           })
           .filter((num) => Number.isFinite(num) && num >= 0);
-        const tokenBudget = budgetValues.indexOf(0) >= 0
+        const tokenBudget = (!budgetValues.length || budgetValues.indexOf(0) >= 0)
           ? 0
-          : Math.max(512, ...(budgetValues.length ? budgetValues : [2048]));
+          : Math.max(512, ...budgetValues);
         lore = evaluate({
           books,
           card,
-          messages: Array.isArray(session.messages) ? session.messages : [],
+          messages: sessionMsgs,
           scanDepth: Math.max(4, ...depths),
           tokenBudget,
-          recursiveScanning: books.some((b) => !b || b.recursive_scanning !== false),
+          recursiveScanning: allBooksForMeta.some((b) => !b || b.recursive_scanning !== false),
           substituteParams: macro,
         });
       }
@@ -119,12 +241,16 @@
       const presetEngine = scope && scope.VeyraTheater && scope.VeyraTheater.preset;
       if (presetEngine && typeof presetEngine.buildMessagesWithPreset === 'function') {
         const historyMessages = [];
-        for (const msg of (Array.isArray(session.messages) ? session.messages : [])) {
+        for (let i = 0; i < sessionMsgs.length; i += 1) {
+          const msg = sessionMsgs[i];
           if (!msg || typeof msg !== 'object') continue;
           const role = msg.role === 'user' || msg.role === 'assistant' ? msg.role : '';
           if (!role) continue;
+          const depth = sessionMsgs.length - 1 - i;
           let content = macro(activeMessageContent(msg));
+          content = applyPromptRegex(content, role, depth);
           if (role === 'assistant') content = stripThinkBlocks(content);
+          content = String(content || '').trim();
           if (!content) continue;
           historyMessages.push({ role, content });
         }
@@ -150,7 +276,13 @@
           sampling.max_tokens = Number.isFinite(Number(settings.max_tokens)) ? Number(settings.max_tokens) : 2048;
         }
         if (settings.model) sampling.model = String(settings.model).trim();
-        return { messages: built.messages, sampling };
+        const assembled = { messages: built.messages, sampling };
+        if (typeof presetEngine.applySPresetRequest === 'function') {
+          return presetEngine.applySPresetRequest(presetObj, assembled, {
+            substituteParams: (s) => replaceMacros(s, vars),
+          });
+        }
+        return assembled;
       }
     }
 
@@ -215,14 +347,18 @@
       }
     }
 
-    const history = Array.isArray(session.messages) ? session.messages : [];
+    const history = sessionMsgs;
     const historyMsgs = [];
-    for (const msg of history) {
+    for (let i = 0; i < history.length; i += 1) {
+      const msg = history[i];
       if (!msg || typeof msg !== 'object') continue;
       const role = msg.role === 'user' || msg.role === 'assistant' ? msg.role : '';
       if (!role) continue;
+      const depth = history.length - 1 - i;
       let content = macro(activeMessageContent(msg));
+      content = applyPromptRegex(content, role, depth);
       if (role === 'assistant') content = stripThinkBlocks(content);
+      content = String(content || '').trim();
       if (!content) continue;
       historyMsgs.push({ role, content });
     }

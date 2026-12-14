@@ -270,6 +270,55 @@
       return storage.listExtensions();
     }
 
+    function getNativeLlmPlugin() {
+      const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+      const plugins = cap && cap.Plugins ? cap.Plugins : null;
+      return (plugins && plugins.NativeLlm && typeof plugins.NativeLlm.request === 'function')
+        ? plugins.NativeLlm
+        : null;
+    }
+
+    function normalizeHeadersObj(rawHeaders) {
+      const out = {};
+      if (!rawHeaders) return out;
+      if (typeof Headers !== 'undefined' && rawHeaders instanceof Headers) {
+        rawHeaders.forEach((v, k) => { out[k] = v; });
+        return out;
+      }
+      if (Array.isArray(rawHeaders)) {
+        for (const pair of rawHeaders) {
+          if (Array.isArray(pair) && pair.length >= 2) out[String(pair[0])] = String(pair[1]);
+        }
+        return out;
+      }
+      if (typeof rawHeaders === 'object') {
+        for (const k of Object.keys(rawHeaders)) {
+          if (rawHeaders[k] !== undefined && rawHeaders[k] !== null) out[k] = String(rawHeaders[k]);
+        }
+      }
+      return out;
+    }
+
+    async function nativeHttpFetch(urlText, init) {
+      const plugin = getNativeLlmPlugin();
+      if (!plugin) return null;
+      const method = String((init && init.method) || 'GET').toUpperCase();
+      const headers = normalizeHeadersObj(init && init.headers);
+      if (urlText.toLowerCase().includes('opencode.ai') && !headers['x-opencode-session']) {
+        headers['x-opencode-session'] = 'veyra';
+      }
+      const bodyStr = init && init.body !== undefined && init.body !== null
+        ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body))
+        : '';
+      const res = await plugin.request({ url: urlText, method, headers, body: bodyStr });
+      const status = Number(res && res.status) || 200;
+      const respBody = String((res && res.body) || '');
+      return new Response(respBody, {
+        status,
+        headers: { 'Content-Type': respBody.trim().startsWith('{') || respBody.trim().startsWith('[') ? 'application/json' : 'text/plain; charset=utf-8' },
+      });
+    }
+
     function installOfflineFetchBridge() {
       if (typeof window === 'undefined' || window.__veyraOfflineFetchPatched) return;
       window.__veyraOfflineFetchPatched = true;
@@ -289,6 +338,15 @@
             const res = await offlineCompletionResponse(init);
             if (res) return res;
           }
+          // 手机离线模式：扩展直连外部副 API（测试连接 / 拉模型 / 对话补全）走 NativeLlm 原生桥接绕过 WebView CORS
+          const isExternalHttp = /^https?:\/\//i.test(urlText)
+            && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(urlText);
+          if (isExternalHttp && getNativeLlmPlugin()) {
+            try {
+              const nativeResp = await nativeHttpFetch(urlText, init);
+              if (nativeResp) return nativeResp;
+            } catch (_) { /* 退回原 fetch */ }
+          }
         }
         if (origFetch) return origFetch(input, init);
         throw new Error('离线模式下没有可用的网络通道');
@@ -304,10 +362,46 @@
       }
       const messages = Array.isArray(body.messages) ? body.messages : [];
       if (!messages.length) return null;
+
+      // 若扩展（如柏宝书副 API）自带 custom_url / reverse_proxy，优先走原生桥接直连该自定义渠道
+      const customBase = String(body.custom_url || body.reverse_proxy || body.api_url || '').trim().replace(/\/+$/, '');
+      const customKey = String(body.custom_api_key || body.api_key || body.proxy_password || '').trim();
+      const customModel = String(body.model || body.custom_model_id || '').trim();
+      if (customBase && getNativeLlmPlugin()) {
+        const targetUrl = /\/chat\/completions$/i.test(customBase)
+          ? customBase
+          : `${customBase}/chat/completions`;
+        const headers = { 'Content-Type': 'application/json' };
+        if (customKey) headers.Authorization = `Bearer ${customKey}`;
+        if (targetUrl.toLowerCase().includes('opencode.ai')) headers['x-opencode-session'] = 'veyra';
+        const fwdBody = {
+          model: customModel,
+          messages,
+          stream: false,
+        };
+        if (Number.isFinite(Number(body.temperature))) fwdBody.temperature = Number(body.temperature);
+        if (Number.isFinite(Number(body.top_p))) fwdBody.top_p = Number(body.top_p);
+        if (Number.isFinite(Number(body.max_tokens))) fwdBody.max_tokens = Number(body.max_tokens);
+        try {
+          const nativeResp = await nativeHttpFetch(targetUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(fwdBody),
+          });
+          if (nativeResp) return nativeResp;
+        } catch (err) {
+          return new Response(JSON.stringify({ error: (err && err.message) || String(err) }), {
+            status: 502,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      }
+
       const offline = T.offline;
       const storage = offlineStorage();
       if (!offline || typeof offline.completeWithNative !== 'function' || !storage) return null;
       const sampling = {
+        model: customModel || undefined,
         max_tokens: body.max_tokens,
         temperature: body.temperature,
         top_p: body.top_p,
@@ -320,8 +414,11 @@
           text,
           choices: [{ message: { role: 'assistant', content: text }, text, finish_reason: 'stop' }],
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      } catch (_) {
-        return null;
+      } catch (err) {
+        return new Response(JSON.stringify({ error: (err && err.message) || String(err) }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
     }
 
@@ -390,6 +487,25 @@
         try {
           await ensureJQuery();
           installOfflineFetchBridge();
+          // 手机离线模式：先从本机 IndexedDB / localStorage 恢复扩展设置并绑定保存回调，
+          // 确保柏宝书副 API 渠道等配置在调用 saveSettingsDebounced() 后持久落盘、重启不丢。
+          const store = offlineStorage();
+          if (T.stCompat) {
+            let loadedSettings = {};
+            if (store && typeof store.getExtensionSettings === 'function') {
+              try {
+                loadedSettings = (await store.getExtensionSettings()) || {};
+              } catch (_) { loadedSettings = {}; }
+            }
+            if (store && typeof store.saveExtensionSettings === 'function' && typeof T.stCompat.configureHost === 'function') {
+              T.stCompat.configureHost({
+                saveSettingsFn: (next) => store.saveExtensionSettings(next),
+              });
+            }
+            if (typeof T.stCompat.setLoadedExtensionSettings === 'function') {
+              T.stCompat.setLoadedExtensionSettings(loadedSettings);
+            }
+          }
           const records = await listCachedExtensionRecords();
           installed = records.map((record) => Object.assign({}, record.meta || {}, {
             id: record.id,

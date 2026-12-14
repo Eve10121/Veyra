@@ -1,5 +1,5 @@
 {
-    "versionCode":  88,
+    "versionCode":  122,
     "versionName":  "0.3.10",
-    "notes":  "TavernHelper 版本号/世界书动态更新 API；YAML 别名 window.YAML"
+    "notes":  "发送消息与回复完成改为增量追加/更新单条气泡，不再重绘历史消息与iframe"
 }

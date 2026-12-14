@@ -164,7 +164,7 @@
   function coercePreset(payload, fallbackName) {
     const raw = (payload && typeof payload === 'object') ? payload : {};
     const looksOwn = Array.isArray(raw.prompt_order) && raw.prompt_order.every(
-      (item) => item && typeof item === 'object' && item.identifier && Number(item.character_id) === undefined
+      (item) => item && typeof item === 'object' && item.identifier && item.character_id === undefined
     ) && Array.isArray(raw.prompts) && ('id' in raw || 'updated_at' in raw);
     const parsed = parseSillyTavernPreset(raw, fallbackName);
     if (looksOwn) {
@@ -313,8 +313,246 @@
       const val = numOrNull(preset[key]);
       if (val !== null) samplingParams[key] = val;
     }
+    const rawRoot = (preset.raw && typeof preset.raw === 'object') ? preset.raw : preset;
+    if (samplingParams.max_tokens === undefined) {
+      const oaiMax = numOrNull(rawRoot.openai_max_tokens);
+      if (oaiMax !== null) samplingParams.max_tokens = oaiMax;
+    }
+    if (typeof rawRoot.reasoning_effort === 'string' && rawRoot.reasoning_effort.trim()) {
+      samplingParams.reasoning_effort = rawRoot.reasoning_effort.trim();
+    }
 
     return { messages: chain, samplingParams };
+  }
+
+  /** 提取预设内嵌的 SPreset 扩展配置（向下解包嵌套 raw，最多 5 层）。 */
+  function extractSPreset(preset) {
+    if (!preset || typeof preset !== 'object') return null;
+    let cur = preset;
+    for (let depth = 0; depth < 6 && cur && typeof cur === 'object'; depth += 1) {
+      const sp = cur.extensions && cur.extensions.SPreset;
+      if (sp && typeof sp === 'object') return sp;
+      cur = (cur.raw && typeof cur.raw === 'object' && cur.raw !== cur) ? cur.raw : null;
+    }
+    return null;
+  }
+
+  function compileScriptFn(code) {
+    const src = String(code || '').trim().replace(/;+\s*$/, '');
+    if (!src) return null;
+    try {
+      // eslint-disable-next-line no-new-func
+      const fn = new Function(`return (${src});`)();
+      return typeof fn === 'function' ? fn : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function buildToolBindings(sp) {
+    const bindings = sp && sp.ToolBindings;
+    if (!bindings || typeof bindings !== 'object') return [];
+    const out = [];
+    for (const key of Object.keys(bindings)) {
+      const item = bindings[key];
+      if (!item || typeof item !== 'object' || item.enabled !== true) continue;
+      let def = null;
+      if (item.form && typeof item.form === 'object' && item.form.name) {
+        const props = {};
+        const req = [];
+        const params = Array.isArray(item.form.parameters) ? item.form.parameters : [];
+        for (const p of params) {
+          if (!p || !p.name) continue;
+          props[p.name] = {
+            type: String(p.type || 'string'),
+            description: String(p.description || ''),
+          };
+          if (p.required) req.push(p.name);
+        }
+        def = {
+          name: String(item.form.name),
+          description: String(item.form.description || ''),
+          parameters: { type: 'object', properties: props, required: req },
+        };
+      } else if (typeof item.code === 'string' && item.code.trim()) {
+        try {
+          // eslint-disable-next-line no-new-func
+          def = new Function(item.code)();
+        } catch (_) {
+          def = null;
+        }
+      }
+      if (def && def.name) {
+        out.push({
+          type: 'function',
+          function: {
+            name: String(def.name),
+            description: String(def.description || ''),
+            parameters: (def.parameters && typeof def.parameters === 'object')
+              ? def.parameters
+              : { type: 'object', properties: {} },
+          },
+        });
+      }
+    }
+    return out;
+  }
+
+  function applyChatSquash(messages, sq, substituteParams) {
+    if (!sq || sq.enabled !== true || !Array.isArray(messages) || !messages.length) return messages;
+    const sub = typeof substituteParams === 'function' ? substituteParams : (s) => String(s || '');
+    const condTag = sq.conditional_enabled && typeof sq.conditional_tag === 'string' ? sq.conditional_tag : '';
+    if (condTag) {
+      const hasTag = messages.some((m) => String((m && m.content) || '').indexOf(condTag) !== -1);
+      if (!hasTag) return messages;
+    }
+
+    const userPrefix = sub(sq.user_prefix || '');
+    const userSuffix = sub(sq.user_suffix || '');
+    const charPrefix = sub(sq.char_prefix || '');
+    const charSuffix = sub(sq.char_suffix || '');
+    const sysPrefix = sub(sq.prefix_system || '');
+    const sysSuffix = sub(sq.suffix_system || '');
+    const sepTag = sq.enable_squashed_separator && typeof sq.squashed_separator_string === 'string'
+      ? sq.squashed_separator_string
+      : '';
+
+    const parts = [];
+    for (const msg of messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      let text = String(msg.content || '');
+      if (condTag) text = text.split(condTag).join('');
+      if (sepTag) text = text.split(sepTag).join('');
+      if (!text.trim()) continue;
+      const role = normalizeRole(msg.role);
+      if (role === 'user') {
+        text = `${userPrefix}${text}${userSuffix}`;
+      } else if (role === 'assistant') {
+        text = `${charPrefix}${text}${charSuffix}`;
+      } else {
+        text = `${sysPrefix}${text}${sysSuffix}`;
+      }
+      parts.push(text);
+    }
+
+    let squashed = parts.join('\n');
+    if (sq.squashed_post_script_enable && sq.squashed_post_script) {
+      const postFn = compileScriptFn(sq.squashed_post_script);
+      if (postFn) {
+        try {
+          const res = postFn(squashed);
+          if (typeof res === 'string') squashed = res;
+        } catch (_) { /* 容错保留原文 */ }
+      }
+    }
+
+    return [{ role: normalizeRole(sq.role || 'system'), content: squashed }];
+  }
+
+  /**
+   * 执行酒馆预设内嵌的 SPreset 请求管线：
+   * ChatSquash 消息压合 → ToolBindings 虚拟格式化工具注入 → FinalRequestProcessing 请求改写。
+   * 仅作用于角色扮演格式控制，绝不注入任何现实工具执行能力。
+   */
+  function applySPresetRequest(preset, request, options) {
+    const req = request && typeof request === 'object' ? request : {};
+    const sp = extractSPreset(preset);
+    if (!sp) return req;
+    const opts = options || {};
+    const substitute = typeof opts.substituteParams === 'function'
+      ? opts.substituteParams
+      : (s) => String(s || '');
+
+    let messages = Array.isArray(req.messages) ? req.messages.slice() : [];
+    const sampling = Object.assign({}, req.sampling || {});
+
+    if (sp.ChatSquash && sp.ChatSquash.enabled) {
+      messages = applyChatSquash(messages, sp.ChatSquash, substitute);
+    }
+
+    const boundTools = buildToolBindings(sp);
+    let workingReq = Object.assign({}, sampling, { messages });
+    if (boundTools.length) {
+      workingReq.tools = boundTools;
+    }
+
+    const frp = sp.FinalRequestProcessing;
+    if (frp && frp.enabled && typeof frp.script === 'string' && frp.script.trim()) {
+      const frpFn = compileScriptFn(frp.script);
+      if (frpFn) {
+        try {
+          const next = frpFn({ request: workingReq });
+          if (next && typeof next === 'object') {
+            workingReq = next;
+          }
+        } catch (_) { /* 脚本异常时保留压合前/后请求，不阻断对话 */ }
+      }
+    }
+
+    const finalMessages = Array.isArray(workingReq.messages) ? workingReq.messages : messages;
+    const finalSampling = Object.assign({}, sampling);
+    if (Array.isArray(workingReq.tools) && workingReq.tools.length) {
+      finalSampling.tools = workingReq.tools;
+    }
+    if (workingReq.tool_choice !== undefined) {
+      finalSampling.tool_choice = workingReq.tool_choice;
+    }
+    if (workingReq.reasoning_effort !== undefined) {
+      finalSampling.reasoning_effort = workingReq.reasoning_effort;
+    }
+    return { messages: finalMessages, sampling: finalSampling };
+  }
+
+  /**
+   * 为 SPreset 的 OutputPreprocessing.toolCallFormatter 创建流式工具调用组装器。
+   * 将模型返回的 delta.tool_calls 实时拼接成可读剧场正文（如 <think_nya>/<game>/<options>）。
+   */
+  function createSPresetToolCallFormatter(preset) {
+    const sp = extractSPreset(preset);
+    const op = sp && sp.OutputPreprocessing;
+    const tcf = op && op.toolCallFormatter;
+    if (!op || !op.enabled || !tcf || !tcf.enabled || !tcf.script) return null;
+    const fn = compileScriptFn(tcf.script);
+    if (!fn) return null;
+
+    const callMap = new Map();
+    const toCalls = () => Array.from(callMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, item]) => ({
+        id: item.id,
+        name: item.name,
+        arguments: item.arguments,
+      }));
+
+    return {
+      hasCalls: () => callMap.size > 0,
+      pushDelta(deltaToolCalls) {
+        if (!Array.isArray(deltaToolCalls)) return;
+        for (let i = 0; i < deltaToolCalls.length; i += 1) {
+          const tc = deltaToolCalls[i];
+          if (!tc || typeof tc !== 'object') continue;
+          const idx = Number.isFinite(Number(tc.index)) ? Number(tc.index) : i;
+          let slot = callMap.get(idx);
+          if (!slot) {
+            slot = { id: '', name: '', arguments: '' };
+            callMap.set(idx, slot);
+          }
+          if (typeof tc.id === 'string' && tc.id) slot.id = tc.id;
+          const fnObj = tc.function && typeof tc.function === 'object' ? tc.function : tc;
+          if (typeof fnObj.name === 'string' && fnObj.name) slot.name += fnObj.name;
+          if (typeof fnObj.arguments === 'string' && fnObj.arguments) slot.arguments += fnObj.arguments;
+        }
+      },
+      format(defaultText) {
+        const calls = toCalls();
+        try {
+          const out = fn({ calls, defaultText: String(defaultText || '') });
+          if (typeof out === 'string' && out.trim()) return out;
+        } catch (_) { /* 兜底输出原始工具参数 */ }
+        if (defaultText && String(defaultText).trim()) return String(defaultText);
+        return calls.map((c) => String(c.arguments || '')).filter(Boolean).join('\n');
+      },
+    };
   }
 
   /**
@@ -323,15 +561,17 @@
    */
   function extractPresetRegexScripts(preset) {
     if (!preset || typeof preset !== 'object') return [];
-    const raw = (preset.raw && typeof preset.raw === 'object') ? preset.raw : {};
-    const candidates = [
-      raw.extensions && raw.extensions.regex_scripts,
-      preset.extensions && preset.extensions.regex_scripts,
-      raw.regex_scripts,
-      preset.regex_scripts,
-    ];
-    for (const list of candidates) {
-      if (Array.isArray(list) && list.length > 0) return list;
+    // 兼容历史上 coercePreset 误把 raw 套娃（preset.raw.raw.extensions.regex_scripts）的旧存档：向下解包最多 5 层
+    let cur = preset;
+    for (let depth = 0; depth < 6 && cur && typeof cur === 'object'; depth += 1) {
+      const candidates = [
+        cur.extensions && cur.extensions.regex_scripts,
+        cur.regex_scripts,
+      ];
+      for (const list of candidates) {
+        if (Array.isArray(list) && list.length > 0) return list;
+      }
+      cur = (cur.raw && typeof cur.raw === 'object' && cur.raw !== cur) ? cur.raw : null;
     }
     return [];
   }
@@ -375,5 +615,8 @@
     extractPresetRegexScripts,
     mergeRegexScripts,
     applyImportFileName,
+    extractSPreset,
+    applySPresetRequest,
+    createSPresetToolCallFormatter,
   };
 });

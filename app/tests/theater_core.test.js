@@ -1959,6 +1959,14 @@ function buildFakePngWithTextChunk(keyword, text) {
       { a: { b: 1, c: 2 } },
       'defaultsDeep 只补空缺，不覆盖已有值'
     );
+    const updObj = { stats: { hp: 10 } };
+    _.update(updObj, 'stats.hp', (n) => (n || 0) + 5);
+    _.update(updObj, 'stats.mp', (n) => (n || 0) + 3);
+    assert.deepStrictEqual(updObj, { stats: { hp: 15, mp: 3 } });
+    assert.deepStrictEqual(_.pickBy({ a: 1, b: 0, c: 2 }, (v) => v > 0), { a: 1, c: 2 });
+    assert.deepStrictEqual(_.omitBy({ a: 1, b: 0, c: 2 }, (v) => v === 0), { a: 1, c: 2 });
+    const r = _.random(1, 5);
+    assert.ok(Number.isInteger(r) && r >= 1 && r <= 5);
   }
 
   // 40. TavernHelper 补丁 API：版本号 + 世界书动态更新
@@ -1984,7 +1992,548 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.strictEqual(removed.length, 2);
   }
 
-  console.log('ok theater_core: 40/40 passed');
+  // 41. buildSandboxedSrcdoc 注入完整 HTML 文档时，绝不把内联 jQuery 里的 $1 / $& 当正则替换符破坏掉
+  {
+    const fakeJq = '/* jQuery 3.7.1 */ var a = t.replace(ve, "$1"); var b = t.replace(U, "-$&");';
+    const fullDoc = '<!DOCTYPE html><html><head><title>t</title></head><body><script>$(document).on("click", "#ok", fn);</script></body></html>';
+    const srcdoc = regexRenderer.buildSandboxedSrcdoc(fullDoc, { jquerySource: fakeJq, cardId: 'c1' });
+    assert.ok(srcdoc.includes('t.replace(ve, "$1")'), '内联 jQuery 的 $1 必须原样保留（否则事件委托匹配失效）');
+    assert.ok(srcdoc.includes('t.replace(U, "-$&")'), '内联 jQuery 的 $& 必须原样保留（绝不能被替换成 <head>）');
+    assert.strictEqual(srcdoc.includes('-<head>'), false);
+
+    const noHeadDoc = '<html><body><script>$("#x")</script></body></html>';
+    const srcdoc2 = regexRenderer.buildSandboxedSrcdoc(noHeadDoc, { jquerySource: fakeJq, cardId: 'c1' });
+    assert.ok(srcdoc2.includes('t.replace(ve, "$1")'));
+    assert.ok(srcdoc2.includes('t.replace(U, "-$&")'));
+  }
+
+  // 42. iframe 内 SillyTavern.getContext() 必须提供稳定的 characters[characterId].avatar，且不覆盖宿主透传的 SillyTavern
+  {
+    const srcdoc = regexRenderer.buildSandboxedSrcdoc('<div>ok</div>', {
+      cardId: 'card_lily_123',
+      thSnapshot: {
+        charName: '白百合',
+        userName: '你',
+        cardId: 'card_lily_123',
+        cardAvatar: 'card_lily_123.png',
+        chatId: 'sess_456',
+      },
+    });
+    const m = srcdoc.match(/<script data-veyra-tavern-helper>([\s\S]*?)<\/script>/);
+    assert.ok(m, '应包含 tavern-helper 内联脚本');
+    // 场景 A：无 parent.SillyTavern（严格沙盒）→ 兜底 stContext() 必须带 avatar 与 chatId
+    const fakeWinA = { addEventListener: () => {}, parent: { postMessage: () => {} } };
+    new Function('window', 'document', m[1])(fakeWinA, { readyState: 'complete', addEventListener: () => {} });
+    const ctxA = fakeWinA.SillyTavern.getContext();
+    assert.strictEqual(ctxA.characters[ctxA.characterId].avatar, 'card_lily_123.png');
+    assert.strictEqual(ctxA.chatId, 'sess_456');
+
+    // 场景 B：有 parent.SillyTavern（可信卡透传）→ 绝不能被兜底覆盖
+    const hostST = { getContext: () => ({ characters: [{ avatar: 'host_avatar.png' }], characterId: 0 }) };
+    const fakeWinB = { addEventListener: () => {}, parent: { postMessage: () => {}, SillyTavern: hostST } };
+    new Function('window', 'document', m[1])(fakeWinB, { readyState: 'complete', addEventListener: () => {} });
+    assert.strictEqual(fakeWinB.SillyTavern, hostST, '不得覆盖从父页面透传的 SillyTavern');
+  }
+
+  // 43. getAllVariables 合并全局/会话/楼层变量，且 applyUpdateVariableBlock 支持 MVUbeta 的 <JSONPatch>
+  {
+    const base = { stat_data: { 世界: { 当前时间: '2024-01-01 12:00' }, 小程序: { 帖子列表: [] } } };
+    const msgText =
+      '剧情正文\n<UpdateVariable>\n<Analysis>更新</Analysis>\n<JSONPatch>\n' +
+      '[{"op":"replace","path":"/世界/当前时间","value":"2024/9/27 18:42"},' +
+      '{"op":"replace","path":"/小程序/帖子列表","value":[{"client":"苏梦","price":200}]},' +
+      '{"op":"add","path":"/小程序/帖子列表/-","value":{"client":"林溪","price":250}}]\n' +
+      '</JSONPatch>\n</UpdateVariable>';
+    const res = stCompatMod.variables.applyUpdateVariableBlock(base, msgText);
+    assert.strictEqual(res.changed, true);
+    assert.strictEqual(res.variables.stat_data.世界.当前时间, '2024/9/27 18:42');
+    assert.strictEqual(res.variables.stat_data.小程序.帖子列表.length, 2);
+    assert.strictEqual(res.variables.stat_data.小程序.帖子列表[1].client, '林溪');
+
+    const rt = regexRenderer.createTavernHelperRuntime({
+      globalVariables: { g: 1 },
+      chatVariables: res.variables,
+      currentMessageId: 0,
+      messages: [{ message_id: 0, data: { stat_data: { 主角: { 金钱: 500 } } } }],
+    });
+    const all = rt.getAllVariables();
+    assert.strictEqual(all.g, 1);
+    assert.strictEqual(all.stat_data.世界.当前时间, '2024/9/27 18:42');
+    assert.strictEqual(all.stat_data.主角.金钱, 500);
+    assert.strictEqual(all.stat_data.小程序.帖子列表.length, 2);
+  }
+
+  // 44. extractInitialCardVariables 必须读取 enabled:false 的 YAML [initvar] 条目，并支持 JSONPatch delta
+  {
+    const card = {
+      data: {
+        character_book: {
+          entries: [
+            {
+              comment: '[initvar]变量初始化勿开',
+              enabled: false,
+              content: '世界:\n  当前时间: "2024-09-06 17:30"\n主角:\n  金钱: 100\n小程序:\n  帖子列表:\n    - client: "夏沫"\n      price: 500\n',
+            },
+          ],
+        },
+      },
+    };
+    const init = stCompatMod.variables.extractInitialCardVariables(card);
+    assert.strictEqual(init.stat_data.世界.当前时间, '2024-09-06 17:30');
+    assert.strictEqual(init.stat_data.主角.金钱, 100);
+    assert.strictEqual(init.stat_data.小程序.帖子列表.length, 1);
+    assert.strictEqual(init.stat_data.小程序.帖子列表[0].client, '夏沫');
+
+    const deltaRes = stCompatMod.variables.applyUpdateVariableBlock(
+      init,
+      '<UpdateVariable><JSONPatch>[{"op":"delta","path":"/主角/金钱","value":500}]</JSONPatch></UpdateVariable>'
+    );
+    assert.strictEqual(deltaRes.changed, true);
+    assert.strictEqual(deltaRes.variables.stat_data.主角.金钱, 600);
+  }
+
+  // 45. 官方 lodash 注入、Proxy SillyTavern 展开、新增 TavernHelper API 与 MVU 变量宏展开
+  {
+    const fs = require('fs');
+    const lodashSrc = fs.readFileSync(path.join(theaterDir, 'vendor', 'lodash.min.js'), 'utf8');
+    assert.ok(lodashSrc.length > 50000, 'vendor/lodash.min.js 应为完整官方压缩版');
+    const tag = regexRenderer.buildLodashScriptTag(lodashSrc);
+    assert.ok(tag.includes('data-veyra-lodash'));
+
+    const srcdoc = regexRenderer.buildSandboxedSrcdoc('<!DOCTYPE html><html><head></head><body>ok</body></html>', {
+      cardId: 'card_proxy_test',
+      thSnapshot: { cardId: 'card_proxy_test', chatId: 'sess_proxy', charName: '测试角色', userName: '玩家' },
+    });
+    assert.ok(srcdoc.includes('data-veyra-lodash'), '完整 HTML srcdoc 应注入官方 lodash');
+    const m = srcdoc.match(/<script data-veyra-tavern-helper>([\s\S]*?)<\/script>/);
+    const fakeWin = { addEventListener: () => {}, parent: { postMessage: () => {} } };
+    new Function('window', 'document', m[1])(fakeWin, { readyState: 'complete', addEventListener: () => {} });
+    assert.strictEqual(fakeWin.SillyTavern.getCurrentChatId(), 'sess_proxy');
+    assert.strictEqual(fakeWin.SillyTavern.name2, '测试角色');
+    assert.strictEqual(fakeWin.getCurrentCharacterName(), '测试角色');
+    assert.strictEqual(fakeWin.getCurrentPersonaName(), '玩家');
+    assert.strictEqual(fakeWin.__VUE_PROD_DEVTOOLS__, true);
+    fakeWin.insertVariables({ a: 1, b: 2 });
+    fakeWin.insertVariables({ a: 99, c: 3 });
+    assert.deepStrictEqual(fakeWin.getVariables(), { a: 1, b: 2, c: 3 });
+    const delRes = fakeWin.deleteVariable('b');
+    assert.strictEqual(delRes.delete_occurred, true);
+    assert.deepStrictEqual(fakeWin.getVariables(), { a: 1, c: 3 });
+
+    // prompt-pipeline MVU 变量宏展开
+    const built = pipeline.buildTheaterRequest({
+      card: { data: { name: '角色A', system_prompt: '当前金钱：{{get_message_variable::stat_data.主角.金钱}}\n<vars>{{format_message_variable::stat_data}}</vars>' } },
+      session: {
+        chat_metadata: { variables: { stat_data: { 主角: { 金钱: 320 } } } },
+        messages: [{ role: 'user', content: '你好' }],
+      },
+      settings: {},
+    });
+    assert.ok(built.messages[0].content.includes('当前金钱：320'));
+    assert.ok(built.messages[0].content.includes('"金钱": 320'));
+  }
+
+  // 46. coercePreset 不得把已有预设的 raw 套娃，且 extractPresetRegexScripts 兼容解包旧套娃
+  {
+    const pe = require(path.join(theaterDir, 'preset-engine.js'));
+    const orig = {
+      id: 'ps_cat',
+      name: '小猫之神',
+      prompts: [{ identifier: 'main', role: 'system', content: 'hi' }],
+      prompt_order: [{ identifier: 'main', enabled: true }],
+      raw: { extensions: { regex_scripts: [{ scriptName: '前端综合面板', findRegex: '/<options>/', replaceString: '<div>ok</div>' }] } },
+    };
+    const once = pe.coercePreset(orig);
+    const twice = pe.coercePreset(once);
+    assert.strictEqual(pe.extractPresetRegexScripts(once).length, 1);
+    assert.strictEqual(pe.extractPresetRegexScripts(twice).length, 1);
+    assert.strictEqual(Boolean(twice.raw && twice.raw.raw), false, 'coercePreset 不得把 raw 套娃');
+    // 兼容旧手机 IndexedDB 里已经套娃的预设
+    const legacyWrapped = { id: 'ps_old', raw: { raw: orig.raw } };
+    assert.strictEqual(pe.extractPresetRegexScripts(legacyWrapped).length, 1);
+  }
+
+  // 47. 角色卡内嵌世界书在全局世界书为空时也会评估，且未设 token_budget 时默认不截断
+  {
+    const longBio = '【白百合档案】' + '详细设定。'.repeat(1200);
+    const card = {
+      data: {
+        name: '白百合',
+        description: '',
+        character_book: {
+          name: '内嵌书',
+          entries: [
+            { enabled: true, constant: true, position: 'after_char', content: '基础规则'.repeat(400) },
+            { enabled: true, constant: true, position: 'after_char', content: longBio },
+          ],
+        },
+      },
+    };
+    const built = pipeline.buildTheaterRequest({
+      card,
+      session: { messages: [{ role: 'user', content: '你好' }] },
+      lorebooks: [],
+      settings: {},
+    });
+    assert.ok(built.messages[0].content.includes('【白百合档案】'), '大体积角色卡内嵌世界书不得被默认 2048 预算截断');
+  }
+
+  // 48. ST 标准宏（注释/trim/lastUserMessage）与发给模型前的 promptOnly 正则过滤
+  {
+    const expanded = pipeline.replaceMacros('{{// 这是注释}}\n  {{trim}} 前言：{{lastUserMessage}}', {
+      charName: '百合',
+      userName: '神人',
+      lastUserMessage: '你怎么想的',
+    });
+    assert.strictEqual(expanded.trim(), '前言：你怎么想的');
+
+    const scripts = [
+      { scriptName: '隐藏思维链', findRegex: '/<think_nya>[\\s\\S]*?<\\/think_nya>/gi', replaceString: '', placement: [2], markdownOnly: false, promptOnly: true },
+      { scriptName: '双开规则', findRegex: '/<options>[\\s\\S]*?<\\/options>/gi', replaceString: '', placement: [2], markdownOnly: true, promptOnly: true },
+    ];
+    const promptOut = regexRenderer.applyPromptRegexScripts('<think_nya>密语</think_nya>正文<options>选项</options>', scripts, { role: 'assistant', depth: 0 });
+    assert.strictEqual(promptOut, '正文', 'promptOnly 正则应在发给模型前生效');
+    assert.strictEqual(regexRenderer.shouldRunScript(scripts[0], { role: 'assistant', depth: 0, mode: 'display' }), false);
+    assert.strictEqual(regexRenderer.shouldRunScript(scripts[1], { role: 'assistant', depth: 0, mode: 'display' }), true, 'markdownOnly && promptOnly 应在展示层生效');
+
+    const built = pipeline.buildTheaterRequest({
+      card: { data: { name: '百合', description: '设定' } },
+      session: {
+        messages: [
+          { role: 'assistant', content: '<think_nya>旧思考</think_nya>真实剧情<options>旧选项</options>' },
+          { role: 'user', content: '继续' },
+        ],
+      },
+      regexScripts: scripts,
+      settings: {},
+    });
+    const histAssistant = built.messages.find((m) => m.role === 'assistant');
+    assert.strictEqual(histAssistant.content, '真实剧情', '发给模型的历史应已过滤 promptOnly 块');
+  }
+
+  // 49. SPreset ChatSquash + ToolBindings + FinalRequestProcessing + toolCallFormatter 流式拼装
+  {
+    const pe = require(path.join(theaterDir, 'preset-engine.js'));
+    const spPreset = {
+      id: 'ps_sp_test',
+      name: 'SPreset Test',
+      prompts: [
+        { identifier: 'main', role: 'system', content: '<|merge|>主体规则' },
+        { identifier: 'chatHistory', marker: true },
+      ],
+      prompt_order: [
+        { identifier: 'main', enabled: true },
+        { identifier: 'chatHistory', enabled: true },
+      ],
+      raw: {
+        openai_max_tokens: 65535,
+        reasoning_effort: 'low',
+        extensions: {
+          SPreset: {
+            ChatSquash: {
+              enabled: true,
+              conditional_enabled: true,
+              conditional_tag: '<|merge|>',
+              role: 'system',
+              user_prefix: '|用户|\n',
+              char_prefix: '|角色|\n',
+            },
+            ToolBindings: {
+              t1: {
+                enabled: true,
+                form: {
+                  name: 'reply_tool',
+                  description: 'reply',
+                  parameters: [{ name: 'body', type: 'string', description: 'text', required: true }],
+                },
+              },
+            },
+            FinalRequestProcessing: {
+              enabled: true,
+              script: '({ request }) => ({ ...request, tool_choice: "required" });',
+            },
+            OutputPreprocessing: {
+              enabled: true,
+              toolCallFormatter: {
+                enabled: true,
+                script: '({ calls }) => calls.map(c => { try { const a = JSON.parse(c.arguments); return "<game>" + a.body + "</game>"; } catch { return c.arguments; } }).join("");',
+              },
+            },
+          },
+        },
+      },
+    };
+    const req = pipeline.buildTheaterRequest({
+      card: { data: { name: '百合' } },
+      session: { messages: [{ role: 'user', content: '你好' }] },
+      preset: spPreset,
+      settings: {},
+    });
+    assert.strictEqual(req.messages.length, 1, 'ChatSquash 应压合为单条消息');
+    assert.ok(req.messages[0].content.includes('|用户|\n你好'));
+    assert.strictEqual(req.sampling.tool_choice, 'required');
+    assert.strictEqual(req.sampling.reasoning_effort, 'low');
+    assert.strictEqual(req.sampling.tools[0].function.name, 'reply_tool');
+
+    const fmt = pe.createSPresetToolCallFormatter(spPreset);
+    assert.ok(fmt);
+    fmt.pushDelta([{ index: 0, id: 'call_1', function: { name: 'reply_tool', arguments: '{"body":"' } }]);
+    fmt.pushDelta([{ index: 0, function: { arguments: '你好世界"}' } }]);
+    assert.strictEqual(fmt.hasCalls(), true);
+    assert.strictEqual(fmt.format(''), '<game>你好世界</game>');
+  }
+
+  // 50. 多条正则串联时，整条消息锚点正则 ^...$ 在已有 HTML 沙盒块存在时也只匹配一次，不重复渲染多份状态栏
+  {
+    const scripts = [
+      { scriptName: '思考块', findRegex: '/<think_nya>([\\s\\S]*?)<\\/think_nya>/gi', replaceString: '<div>思考：$1</div>', placement: [2], markdownOnly: true, promptOnly: false },
+      { scriptName: '选项块', findRegex: '/<options>([\\s\\S]*?)<\\/options>/gi', replaceString: '<div>选项：$1</div>', placement: [2], markdownOnly: true, promptOnly: false },
+      { scriptName: '缺占位符时补状态栏', findRegex: '/^(?![\\s\\S]*<StatusPlaceHolderImpl\\/>)([\\s\\S]*)$/i', replaceString: '$1\n<StatusPlaceHolderImpl/>', placement: [2], markdownOnly: true, promptOnly: false },
+      { scriptName: '状态栏', findRegex: '/<StatusPlaceHolderImpl\\/>/gi', replaceString: '<div>白百合状态栏</div>', placement: [2], markdownOnly: true, promptOnly: false },
+    ];
+    const html = regexRenderer.renderMessageWithRegex('<think_nya>想</think_nya>正文<options>选</options>', {
+      scripts,
+      role: 'assistant',
+      depth: 0,
+      isStreaming: false,
+      renderMarkdown: (t) => t,
+    });
+    const statusMatches = html.match(/白百合状态栏/g) || [];
+    assert.strictEqual(statusMatches.length, 1, '状态栏必须只渲染 1 份，不能因前序 HTML 分段渲染 3 份');
+  }
+
+  // 51. replaceVariables / insertOrAssignVariables 写回楼层变量时同步更新 swipes_data[swipe_id]
+  {
+    const rt = regexRenderer.createTavernHelperRuntime({
+      messages: [
+        { message_id: 0, role: 'assistant', message: 'hi', swipe_id: 0, swipes: ['hi'], data: { rev: 0 }, swipes_data: [{ rev: 0 }] },
+      ],
+      currentMessageId: 0,
+      lastMessageId: 0,
+    });
+    rt.replaceVariables({ rev: 1, done: true }, { type: 'message', message_id: 0 });
+    const m1 = rt.getChatMessages(0, { include_swipes: true })[0];
+    assert.strictEqual(m1.data.rev, 1);
+    assert.strictEqual(m1.swipes_data[0].rev, 1, 'replaceVariables 必须同步更新 swipes_data[swipe_id]');
+    assert.strictEqual(m1.swipes_data[0].done, true);
+
+    rt.insertOrAssignVariables({ extraFlag: 42 }, { type: 'message', message_id: 0 });
+    const m2 = rt.getChatMessages(0, { include_swipes: true })[0];
+    assert.strictEqual(m2.swipes_data[0].extraFlag, 42, 'insertOrAssignVariables 也必须同步更新 swipes_data[swipe_id]');
+  }
+
+  // 52. regex-renderer 支持命名捕获组 $<name> 替换
+  {
+    const out = regexRenderer.applyRegexScripts(
+      '<think_nya>里面有个<foo>标签</think_nya>',
+      [{ scriptName: '命名组转义', findRegex: '/<(?<tag>foo)>/g', replaceString: '&lt;$<tag>&gt;', placement: [2], markdownOnly: true, promptOnly: false }],
+      { role: 'assistant', depth: 0, markHtml: false }
+    );
+    assert.strictEqual(out, '<think_nya>里面有个&lt;foo&gt;标签</think_nya>');
+  }
+
+  // 53. JS-Slash-Runner P0 核心接口（消息增删旋转 / 宏注册 / Schema / Lorebook 别名 / 跨 iframe RPC）
+  {
+    const posted = [];
+    const rt = regexRenderer.createTavernHelperRuntime({
+      messages: [
+        { message_id: 0, role: 'assistant', message: 'm0', swipe_id: 0, swipes: ['m0'], data: {}, swipes_data: [{}] },
+        { message_id: 1, role: 'user', message: 'm1', swipe_id: 0, swipes: ['m1'], data: {}, swipes_data: [{}] },
+      ],
+      currentMessageId: 1,
+      lastMessageId: 1,
+      charName: '百合',
+      userName: '神人',
+      worldbooks: { booksByName: { 主书: [{ uid: 1, comment: '条目1', content: '内容' }] } },
+    }, (msg) => {
+      posted.push(msg);
+      if (msg.type === 'veyra-th-rpc') {
+        if (msg.action === 'generateRaw') {
+          setTimeout(() => rt._resolveRpc({ reqId: msg.reqId, ok: true, result: '补全结果' }), 5);
+        } else {
+          setTimeout(() => rt._resolveRpc({ reqId: msg.reqId, ok: true, result: true }), 5);
+        }
+      }
+    });
+
+    // 消息增删旋转
+    await rt.createChatMessages([{ role: 'assistant', message: 'm2' }]);
+    assert.strictEqual(rt.getLastMessageId(), 2);
+    await rt.rotateChatMessages(0, 1, 3);
+    assert.strictEqual(rt.getChatMessages(0)[0].message, 'm1');
+    await rt.deleteChatMessages([2]);
+    assert.strictEqual(rt.getLastMessageId(), 1);
+
+    // 自定义宏注册与注销
+    rt.registerMacroLike(/\{\{hp\}\}/g, '100');
+    assert.strictEqual(rt.substitudeMacros('{{user}} 血量={{hp}}'), '神人 血量=100');
+    rt.unregisterMacroLike(/\{\{hp\}\}/g);
+    assert.strictEqual(rt.substitudeMacros('{{hp}}'), '{{hp}}');
+
+    // Schema 注册自动补默认值
+    const schema = rt.z.object({ gold: rt.z.number().default(50) });
+    rt.registerVariableSchema(schema, { type: 'chat' });
+    assert.strictEqual(rt.getVariables({ type: 'chat' }).gold, 50);
+
+    // 世界书新建与旧版 Lorebook 别名
+    await rt.createWorldbook('新书', [{ uid: 1, content: 'x' }]);
+    assert.ok(rt.getWorldbookNames().includes('新书'));
+    assert.strictEqual(typeof rt.replaceLorebookEntries, 'function');
+    assert.strictEqual(typeof rt.updateLorebookEntriesWith, 'function');
+    assert.strictEqual(typeof rt.createLorebookEntries, 'function');
+    assert.strictEqual(typeof rt.deleteLorebookEntries, 'function');
+
+    // 跨 iframe RPC 调用 generateRaw
+    const genOut = await rt.generateRaw({ prompt: 'hi' });
+    assert.strictEqual(genOut, '补全结果');
+    assert.strictEqual(rt.isCharacterTavernRegexesEnabled(), true);
+  }
+
+  // 54. 酒馆助手多作用域脚本管理（全局 / 预设 / 角色卡 / 世界书）、JSON 导入与正则搜索
+  {
+    // 单脚本、文件夹、元组数组导入解析
+    const singleImp = scriptRunnerMod.parseImportedScripts(JSON.stringify({
+      type: 'script',
+      id: 'sc_one',
+      name: '单条脚本',
+      content: 'console.log(1);',
+      enabled: true,
+      info: '测试说明',
+    }));
+    assert.strictEqual(singleImp.length, 1);
+    assert.strictEqual(singleImp[0].id, 'sc_one');
+
+    const folderImp = scriptRunnerMod.parseImportedScripts([
+      {
+        type: 'folder',
+        name: '合集目录',
+        enabled: false,
+        scripts: [
+          { type: 'script', id: 'f_1', name: '子脚本A', content: 'var a=1;', enabled: true },
+        ],
+      },
+      { type: 'script', id: 's_2', name: '独立脚本B', content: 'var b=2;', enabled: true },
+    ]);
+    assert.strictEqual(folderImp.length, 2);
+    assert.strictEqual(folderImp[0].enabled, false, '文件夹停用时子脚本应继承停用');
+    assert.strictEqual(folderImp[0].folderName, '合集目录');
+    assert.strictEqual(folderImp[1].enabled, true);
+
+    const tupleImp = scriptRunnerMod.parseImportedScripts([
+      ['scripts', [{ id: 't_1', name: '元组脚本', content: 'console.log(2);', enabled: true }]],
+      ['variables', { hp: 10 }],
+    ]);
+    assert.strictEqual(tupleImp.length, 1);
+    assert.strictEqual(tupleImp[0].name, '元组脚本');
+
+    // 预设 / 世界书 / 角色卡读写回（保留元组格式与 variables）
+    const fakePreset = { id: 'ps_1', name: 'Meow', raw: { extensions: {} } };
+    scriptRunnerMod.writeScriptsToContainer(fakePreset, [{ id: 'p1', name: 'SPreset', content: 'void 0;', enabled: true }], 'preset');
+    assert.strictEqual(scriptRunnerMod.extractScriptsFromContainer(fakePreset).scripts.length, 1);
+
+    const fakeBook = { id: 'lb_1', name: '世界书A', raw: {} };
+    scriptRunnerMod.writeScriptsToContainer(fakeBook, [{ id: 'w1', name: '书脚本', content: 'void 0;', enabled: true }], 'worldbook');
+    assert.strictEqual(scriptRunnerMod.extractScriptsFromContainer(fakeBook).scripts[0].name, '书脚本');
+
+    const tupleCard = {
+      id: 'c_1',
+      data: {
+        extensions: {
+          tavern_helper: [
+            ['scripts', [{ id: 'c1', name: '旧脚本', content: '1', enabled: true }]],
+            ['variables', { keep: 42 }],
+          ],
+        },
+      },
+    };
+    scriptRunnerMod.writeScriptsToContainer(tupleCard, [{ id: 'c1', name: '新脚本', content: '2', enabled: false }], 'card');
+    assert.ok(Array.isArray(tupleCard.data.extensions.tavern_helper), '写回后应保留原元组数组格式');
+    assert.strictEqual(tupleCard.data.extensions.tavern_helper[1][1].keep, 42, 'variables 不得丢失');
+    assert.strictEqual(scriptRunnerMod.extractScriptsFromContainer(tupleCard).scripts[0].name, '新脚本');
+
+    // 普通与 /正则/ 搜索
+    assert.strictEqual(scriptRunnerMod.matchesScriptSearch({ name: 'SPreset', info: '' }, 'spres'), true);
+    assert.strictEqual(scriptRunnerMod.matchesScriptSearch({ name: '邦多利主题合集', info: '' }, '/^邦多利/'), true);
+    assert.strictEqual(scriptRunnerMod.matchesScriptSearch({ name: 'SPreset', info: '' }, '/^邦多利/'), false);
+    assert.strictEqual(scriptRunnerMod.matchesScriptSearch({ name: '[bad', info: '' }, '/[/'), false);
+
+    // 多作用域沙盒隔离挂载
+    const mounted = [];
+    const fakeHost = {
+      innerHTML: '',
+      appendChild(el) { mounted.push(el); },
+    };
+    const origDoc = globalThis.document;
+    globalThis.document = {
+      createElement(tag) {
+        return {
+          tagName: tag,
+          dataset: {},
+          style: {},
+          attrs: {},
+          setAttribute(k, v) { this.attrs[k] = v; },
+          remove() {},
+        };
+      },
+    };
+    try {
+      const mgr = scriptRunnerMod.createRunnerManager({ getContainer: () => fakeHost });
+      const nFrames = mgr.mountForSession(
+        { id: 'card_1', data: { extensions: { tavern_helper: { scripts: [{ id: 'c1', name: '卡', content: '1', enabled: true }] } } } },
+        { id: 'sess_1' },
+        {},
+        true,
+        {
+          globalEnabled: true,
+          presetEnabled: true,
+          globalScripts: [{ id: 'g1', name: '全局', content: '1', enabled: true }],
+          presetScripts: [{ id: 'p1', name: '预设', content: '1', enabled: true }],
+          worldbookScripts: [{ id: 'w1', name: '世界书', content: '1', enabled: true }],
+        }
+      );
+      assert.strictEqual(nFrames, 4, '全局/预设/世界书/角色卡应分别挂载在 4 个独立沙盒 iframe');
+      assert.strictEqual(mgr.getActiveScriptCount(), 4);
+      assert.ok(mounted.every((f) => f.attrs.sandbox === 'allow-scripts'), '默认全部严格隔离，不给 allow-same-origin');
+
+      mounted.length = 0;
+      const nSp = mgr.mountForSession(
+        { id: 'card_1', data: {} },
+        { id: 'sess_1' },
+        {},
+        true,
+        {
+          globalEnabled: true,
+          presetEnabled: true,
+          globalScripts: [],
+          presetScripts: [
+            { id: 'sp_1', name: 'SPreset', content: 'function injectScript(iframe){let p=iframe.parentElement;}', enabled: true },
+          ],
+          worldbookScripts: [],
+        }
+      );
+      assert.strictEqual(nSp, 0, '已被 Veyra 原生接管的 SPreset 注入壳脚本应自动跳过，避免沙盒报错');
+
+      mounted.length = 0;
+      const nOff = mgr.mountForSession(
+        { id: 'card_1', data: {} },
+        { id: 'sess_1' },
+        {},
+        true,
+        {
+          globalEnabled: false,
+          presetEnabled: false,
+          globalScripts: [{ id: 'g1', name: '全局', content: '1', enabled: true }],
+          presetScripts: [{ id: 'p1', name: '预设', content: '1', enabled: true }],
+          worldbookScripts: [],
+        }
+      );
+      assert.strictEqual(nOff, 0, '总开关关闭后不应挂载全局与预设脚本');
+    } finally {
+      globalThis.document = origDoc;
+    }
+  }
+
+  console.log('ok theater_core: 54/54 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

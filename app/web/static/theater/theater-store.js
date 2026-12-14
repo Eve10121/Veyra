@@ -86,6 +86,14 @@
         return res.config || {};
       },
 
+      async listModels(payload) {
+        return requestJson('/api/theater/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+        });
+      },
+
       // ── 世界书（Lorebook / World Info）──
       async listLorebooks(opts) {
         const includeDeleted = Boolean(opts && opts.includeDeleted);
@@ -140,7 +148,7 @@
 
     return {
       kind: 'http',
-      async stream({ messages, sampling, requestId, onDelta, onReasoning, onDone, onError }) {
+      async stream({ messages, sampling, requestId, onDelta, onReasoning, onToolCalls, onDone, onError }) {
         const rid = requestId || `th_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const ctrl = new AbortController();
         controllers.set(rid, ctrl);
@@ -193,6 +201,8 @@
                   // 思考模型（R1 / Claude / Gemini）的思考过程单独走一条，不拼进正文
                   accReasoning += ev.text;
                   if (onReasoning) onReasoning(ev.text, accReasoning);
+                } else if (ev.type === 'tool_calls' && Array.isArray(ev.tool_calls)) {
+                  if (onToolCalls) onToolCalls(ev.tool_calls);
                 } else if (ev.type === 'done') {
                   finished = true;
                   if (typeof ev.reasoning === 'string' && ev.reasoning) accReasoning = ev.reasoning;

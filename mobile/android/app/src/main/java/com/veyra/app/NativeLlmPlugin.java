@@ -117,8 +117,8 @@ public class NativeLlmPlugin extends Plugin {
                 URL url = new URL(urlStr);
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod(method);
-                conn.setConnectTimeout(10_000);
-                conn.setReadTimeout(45_000);
+                conn.setConnectTimeout(15_000);
+                conn.setReadTimeout(120_000);
                 conn.setDoInput(true);
                 if (headersObj != null) {
                     Iterator<String> keys = headersObj.keys();
@@ -182,7 +182,7 @@ public class NativeLlmPlugin extends Plugin {
             slot.conn = conn;
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(20_000);
-            conn.setReadTimeout(120_000);
+            conn.setReadTimeout(300_000);
             conn.setDoInput(true);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -265,6 +265,10 @@ public class NativeLlmPlugin extends Plugin {
                             reasoning.append(reasoningPiece);
                             emitReasoning(requestId, reasoningPiece);
                         }
+                        JSONArray toolCalls = delta.optJSONArray("tool_calls");
+                        if (toolCalls != null && toolCalls.length() > 0) {
+                            emitToolCalls(requestId, toolCalls.toString());
+                        }
                     } catch (Exception ignored) {
                         // 跳过非标准心跳或残缺帧
                     }
@@ -320,6 +324,14 @@ public class NativeLlmPlugin extends Plugin {
         ev.put("requestId", requestId);
         ev.put("type", "reasoning");
         ev.put("text", text);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
+    private void emitToolCalls(String requestId, String toolCallsJson) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "tool_calls");
+        ev.put("tool_calls", toolCallsJson);
         notifyListeners(EVENT_CHUNK, ev);
     }
 

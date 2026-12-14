@@ -407,6 +407,7 @@ body.mode-theater .app > header {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 20px 24px;
   display: flex;
   flex-direction: column;
@@ -607,8 +608,9 @@ body.mode-theater .app > header {
 }
 
 /* 编辑框底部按钮：主按钮白底深蓝字（放在蓝色用户气泡里也一眼能看清），
-   次要按钮用带柔和边框的半透明浅色，主次分明 */
-.th-edit-btn {
+   次要按钮用带柔和边框的半透明浅色，主次分明；带 .th-edit-actions 压住 .panel button */
+.th-edit-actions .th-edit-btn {
+  min-height: 0;
   border-radius: 9px;
   padding: 7px 14px;
   font-size: 13px;
@@ -616,20 +618,21 @@ body.mode-theater .app > header {
   line-height: 1.3;
   cursor: pointer;
   border: 1px solid transparent;
+  box-shadow: none;
   transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
 
-.th-edit-btn:active {
+.th-edit-actions .th-edit-btn:active {
   transform: translateY(1px);
 }
 
-.th-edit-btn:focus-visible {
+.th-edit-actions .th-edit-btn:focus-visible {
   outline: 2px solid color-mix(in srgb, #ffffff 70%, transparent);
   outline-offset: 2px;
 }
 
 /* 主按钮：高对比度白底 + 深蓝加粗字 */
-.th-edit-btn.is-primary {
+.th-edit-actions .th-edit-btn.is-primary {
   background: #ffffff;
   color: #0369a1;
   font-weight: 700;
@@ -637,42 +640,42 @@ body.mode-theater .app > header {
   box-shadow: 0 1px 2px rgba(2, 6, 23, 0.18);
 }
 
-.th-edit-btn.is-primary:hover {
+.th-edit-actions .th-edit-btn.is-primary:hover {
   background: #f0f9ff;
   border-color: #f0f9ff;
 }
 
 /* 次要按钮：用户蓝色气泡里用半透明白 + 柔和白边框 */
-.th-edit-btn.is-ghost {
+.th-edit-actions .th-edit-btn.is-ghost {
   background: color-mix(in srgb, #ffffff 18%, transparent);
   color: #ffffff;
   border-color: color-mix(in srgb, #ffffff 46%, transparent);
 }
 
-.th-edit-btn.is-ghost:hover {
+.th-edit-actions .th-edit-btn.is-ghost:hover {
   background: color-mix(in srgb, #ffffff 28%, transparent);
   border-color: color-mix(in srgb, #ffffff 62%, transparent);
 }
 
 /* 角色（浅色）气泡里换成深色系，避免白字白底 */
-.th-row.is-char .th-edit-btn.is-ghost {
+.th-row.is-char .th-edit-actions .th-edit-btn.is-ghost {
   background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text);
   border-color: var(--line-strong);
 }
 
-.th-row.is-char .th-edit-btn.is-ghost:hover {
+.th-row.is-char .th-edit-actions .th-edit-btn.is-ghost:hover {
   background: color-mix(in srgb, var(--text) 12%, transparent);
   border-color: var(--muted);
 }
 
-.th-row.is-char .th-edit-btn.is-primary {
+.th-row.is-char .th-edit-actions .th-edit-btn.is-primary {
   background: var(--accent-fill);
   color: #ffffff;
   border-color: var(--accent-fill);
 }
 
-.th-row.is-char .th-edit-btn.is-primary:hover {
+.th-row.is-char .th-edit-actions .th-edit-btn.is-primary:hover {
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -783,16 +786,27 @@ body.mode-theater .app > header {
   color: var(--muted);
 }
 
+.th-composer-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .th-link-btn {
   border: 0;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
+  padding: 0;
 }
 
 .th-link-btn:hover {
   color: var(--bad);
+}
+
+.th-link-btn.th-link-soft:hover {
+  color: var(--text);
 }
 
 /* 4. 角色卡库 */
@@ -1721,10 +1735,14 @@ body:not(.mode-theater) #extensionsMenu {
 /* 桌面端：分组只是排版外壳，子元素直接参与顶栏那一行 flex */
 .th-sheet-group,
 .th-sheet-grid,
-.th-sheet-grid2,
 .th-sheet-danger,
 .th-sheet-row {
   display: contents;
+}
+
+/* 桌面端：导入/导出 .jsonl 收纳到输入框底部提示栏，避免把顶栏撑成两行（手机端在抽屉里显示） */
+.th-sheet-grid2 {
+  display: none;
 }
 
 .th-sheet-label {
@@ -2132,4 +2150,546 @@ body:not(.mode-theater) #extensionsMenu {
 .rail-item[data-panel="theater-settings"]::before {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='7.5'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1'/%3E%3C/svg%3E");
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='7.5'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1'/%3E%3C/svg%3E");
+}
+
+/* 剧场设置：模型自动拉取与可搜索下拉框（与伙伴模式一致） */
+#thCfgApiBox {
+  margin-bottom: 14px;
+}
+
+.th-model-field {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.th-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  line-height: 20px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.th-model-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.th-model-badge {
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--muted);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.th-model-badge.is-good {
+  color: var(--good);
+}
+
+.th-model-badge.is-bad {
+  color: var(--bad);
+}
+
+.form-card button.th-model-refresh,
+.th-model-refresh {
+  height: 20px;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 18px;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.form-card button.th-model-refresh:hover,
+.th-model-refresh:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--card-bg);
+}
+
+.th-model-refresh:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.th-model-combo {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.th-model-combo input {
+  width: 100%;
+  padding-right: 34px;
+}
+
+.form-card button.th-model-toggle,
+.th-model-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.form-card button.th-model-toggle:hover,
+.th-model-toggle:hover {
+  color: var(--text);
+  background: var(--panel-hover);
+  box-shadow: none;
+}
+
+.th-model-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--card-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+  padding: 4px;
+}
+
+.th-model-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.th-model-opt:hover {
+  background: var(--panel-hover);
+}
+
+.th-model-opt.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.th-model-empty {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* 剧场设置：与 Veyra 原生设置页一致的顶部胶囊分段栏 */
+.th-set-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.th-set-header h2 {
+  margin: 0;
+}
+
+.th-set-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-soft, #edf0f5);
+  border-radius: 14px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.th-set-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.th-set-tabs button.th-set-tab {
+  min-height: 0;
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-soft, #5a6577);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.th-set-tabs button.th-set-tab:hover {
+  color: var(--text, #141821);
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.th-set-tabs button.th-set-tab.active {
+  background: var(--card-bg, #ffffff);
+  color: var(--text, #141821);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.th-set-pane[hidden] {
+  display: none;
+}
+
+/* 扩展页签内嵌：酒馆助手面板（渲染 / 脚本 / 工具） */
+.th-helper-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.th-helper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.th-helper-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.th-helper-ver {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.th-helper-subtabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-soft, #edf0f5);
+  border-radius: 10px;
+}
+
+.th-helper-subtabs button.th-helper-subtab {
+  min-height: 0;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.th-helper-subtabs button.th-helper-subtab.active {
+  background: var(--card-bg, #ffffff);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.th-helper-row,
+.th-helper-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.th-helper-row:last-of-type,
+.th-helper-tool-row:last-of-type {
+  border-bottom: 0;
+}
+
+.th-helper-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.th-helper-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+.th-helper-viewer {
+  margin: 6px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft, #f6f8fb);
+}
+
+.th-helper-meta {
+  font-size: 12px;
+  color: var(--text-soft);
+  margin-bottom: 8px;
+}
+
+.th-helper-pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text);
+}
+
+.th-helper-textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.th-helper-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.th-helper-log-item {
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--card-bg, #fff);
+  border: 1px solid var(--line);
+  word-break: break-all;
+}
+
+.th-helper-log-item.is-error {
+  border-color: color-mix(in srgb, var(--bad, #dc2626) 40%, transparent);
+  color: var(--bad, #dc2626);
+}
+
+.th-helper-log-time {
+  color: var(--muted);
+  margin-right: 6px;
+}
+
+.th-helper-log-src {
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+/* 酒馆助手 · 统一脚本管理（全局 / 预设 / 角色卡 / 世界书） */
+.th-sc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.th-sc-search-wrap {
+  margin-bottom: 10px;
+}
+
+.th-sc-search {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft, #f6f8fa);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.th-sc-section {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.th-sc-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.th-sc-wb-select {
+  width: 100%;
+  margin-bottom: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft, #f6f8fa);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.th-sc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.th-sc-empty {
+  margin: 2px 0 4px;
+  font-size: 12px;
+}
+
+.th-sc-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft, #f8fafc);
+  flex-wrap: wrap;
+}
+
+.th-sc-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 180px;
+  flex-wrap: wrap;
+}
+
+.th-sc-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.th-sc-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.th-sc-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #5eb8e5) 14%, transparent);
+  color: var(--text-soft);
+}
+
+.th-sc-badge.is-err {
+  background: color-mix(in srgb, var(--bad, #dc2626) 14%, transparent);
+  color: var(--bad, #dc2626);
+}
+
+.th-sc-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.th-sc-icon-btn {
+  min-height: 0;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.th-sc-editor {
+  margin: 8px 0 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-bg, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.th-sc-editor[hidden],
+#thHelpScriptStatus:empty {
+  display: none;
+}
+
+.th-sc-ed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.th-sc-ed-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.th-sc-ed-row label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.th-sc-ed-row input,
+.th-sc-ed-row select {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft, #f6f8fa);
+  color: var(--text);
+  font-size: 13px;
 }

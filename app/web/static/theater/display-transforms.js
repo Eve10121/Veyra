@@ -16,10 +16,14 @@
       id: 'veyra_hide_bbs_timestamps',
       stage: 'pre',
       order: 15,
-      // 仅隐藏前端气泡中的柏宝书时间戳与 MVU 更新块标签，原始消息与模型上下文保持原样
+      // 仅隐藏前端气泡中的柏宝书时间戳、MVU 更新块与常见预设剧情外壳标签（原始消息与模型上下文保持原样）
       fn: (text) => String(text || '')
         .replace(/<bbs_(?:start|end)\b[^>]*>[\s\S]*?<\/bbs_(?:start|end)>[ \t]*\r?\n?/gi, '')
-        .replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>[ \t]*\r?\n?/gi, ''),
+        .replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>[ \t]*\r?\n?/gi, '')
+        .replace(/<!--[\s\S]*?-->[ \t]*\r?\n?/g, '')
+        .replace(/<\/?(?:game|game_content|extra|story_body|content|story|narrative|narration|plot|scene|response|output|reply|maintext|disclaimer|summary|comment)\b[^>]*>[ \t]*\r?\n?/gi, '')
+        .replace(/<\/?options\b[^>]*>[ \t]*\r?\n?/gi, '')
+        .replace(/<option\b[^>]*>([\s\S]*?)<\/option>/gi, (_, inner) => `• ${String(inner || '').trim()}`),
     },
   ];
 

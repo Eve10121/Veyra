@@ -164,7 +164,12 @@
   function shouldRunScript(script, ctx) {
     if (!script || typeof script !== 'object') return false;
     if (script.disabled === true) return false;
-    if (script.promptOnly === true) return false;
+    const mode = (ctx && ctx.mode) || 'display';
+    if (mode === 'prompt') {
+      if (script.promptOnly !== true) return false;
+    } else if (script.promptOnly === true && script.markdownOnly !== true) {
+      return false;
+    }
 
     const role = (ctx && ctx.role) || 'assistant';
     const placement = Array.isArray(script.placement) ? script.placement.map(Number) : null;
@@ -201,11 +206,17 @@
     return out;
   }
 
-  function expandReplacement(template, trimmedMatch, captures, vars) {
+  function expandReplacement(template, trimmedMatch, captures, vars, groups) {
     const withMatch = String(template || '').replace(/\{\{\s*match\s*\}\}/gi, () => trimmedMatch);
-    const expanded = withMatch.replace(/\$(\$|&|[0-9]{1,2})/g, (token, key) => {
+    const expanded = withMatch.replace(/\$(\$|&|<([^>]+)>|[0-9]{1,2})/g, (token, key, groupName) => {
       if (key === '$') return '$';
       if (key === '&') return trimmedMatch;
+      if (groupName !== undefined) {
+        if (groups && Object.prototype.hasOwnProperty.call(groups, groupName)) {
+          return groups[groupName] !== undefined ? String(groups[groupName]) : '';
+        }
+        return '';
+      }
       const idx = parseInt(key, 10) - 1;
       if (idx >= 0 && idx < captures.length) {
         return captures[idx] !== undefined ? String(captures[idx]) : '';
@@ -234,6 +245,7 @@
         const fullMatch = String(args[0] || '');
         // 判断末尾是否携带 named groups 对象
         const hasGroupsObj = args.length >= 4 && typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null;
+        const groups = hasGroupsObj ? args[args.length - 1] : null;
         const captureEnd = hasGroupsObj ? args.length - 3 : args.length - 2;
         const captures = args.slice(1, captureEnd);
 
@@ -242,7 +254,7 @@
           trimmed = trimmed.split(t).join('');
         }
 
-        let replaced = expandReplacement(replaceTpl, trimmed, captures, vars);
+        let replaced = expandReplacement(replaceTpl, trimmed, captures, vars, groups);
         if (markHtml && looksLikeHtmlFragment(replaced)) {
           // 剥离酒馆正则 replaceString 常见的外层 ```html ... ``` 围栏，避免正文多出孤立反引号
           const fenced = replaced.match(/^\s*```(?:html)?[ \t]*\r?\n([\s\S]*?)\r?\n?```\s*$/i);
@@ -270,15 +282,24 @@
     }
     const markHtml = context.markHtml !== false;
 
+    const sentinelSplitRe = new RegExp(`${HTML_START}[\\s\\S]*?${HTML_END}`, 'g');
     for (const script of scripts) {
       if (!shouldRunScript(script, context)) continue;
-      // 跳过已标记为 HTML 沙盒块的片段，避免后续正则破坏已生成的 HTML/JS
+      // 用唯一占位符保护已标记的 HTML 沙盒块，让整条消息仍保持单一字符串执行正则，
+      // 既防止后续正则破坏已生成的 HTML/JS，又避免 ^...$ 锚点正则在分段上重复触发多次。
       if (current.indexOf(HTML_START) !== -1) {
-        const parts = current.split(new RegExp(`(${HTML_START}[\\s\\S]*?${HTML_END})`, 'g'));
-        current = parts.map((part) => {
-          if (part.startsWith(HTML_START) && part.endsWith(HTML_END)) return part;
-          return applySingleScript(part, script, { markHtml, vars });
-        }).join('');
+        const slots = [];
+        const masked = current.replace(sentinelSplitRe, (block) => {
+          const token = `\u0001VEYRA_HTML_SLOT_${slots.length}\u0001`;
+          slots.push(block);
+          return token;
+        });
+        let next = applySingleScript(masked, script, { markHtml, vars });
+        for (let i = 0; i < slots.length; i += 1) {
+          const token = `\u0001VEYRA_HTML_SLOT_${i}\u0001`;
+          next = next.split(token).join(slots[i]);
+        }
+        current = next;
       } else {
         current = applySingleScript(current, script, { markHtml, vars });
       }
@@ -395,15 +416,23 @@
       globalVariables: (snap.globalVariables && typeof snap.globalVariables === 'object') ? snap.globalVariables : {},
       charName: String(snap.charName || '角色'),
       userName: String(snap.userName || '你'),
+      cardId: String(snap.cardId || ''),
+      cardAvatar: String(snap.cardAvatar || (snap.cardId ? `${snap.cardId}.png` : `${snap.charName || 'character'}.png`)),
+      chatId: String(snap.chatId || ''),
       scriptId: String(snap.scriptId || ''),
       scriptName: String(snap.scriptName || ''),
       worldbooks: normalizeWorldbooks(snap.worldbooks),
     };
 
-    const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+      && !(v instanceof Set) && !(v instanceof Map) && !(v instanceof Date) && !(v instanceof RegExp);
     const cloneDeep = (v) => {
       if (v === null || typeof v !== 'object') return v;
       if (Array.isArray(v)) return v.map(cloneDeep);
+      if (v instanceof Date) return new Date(v.getTime());
+      if (v instanceof RegExp) return new RegExp(v.source, v.flags);
+      if (v instanceof Set) return new Set(Array.from(v, cloneDeep));
+      if (v instanceof Map) return new Map(Array.from(v.entries(), ([mk, mv]) => [cloneDeep(mk), cloneDeep(mv)]));
       const o = {};
       for (const k of Object.keys(v)) o[k] = cloneDeep(v[k]);
       return o;
@@ -436,7 +465,7 @@
         if (c[k] === null || typeof c[k] !== 'object') c[k] = /^\d+$/.test(ks[i + 1]) ? [] : {};
         c = c[k];
       }
-      c[ks[ks.length - 1]] = cloneDeep(v);
+      c[ks[ks.length - 1]] = v;
       return o;
     };
     const _unset = (o, p) => {
@@ -484,7 +513,50 @@
       return ka.every((key) => Object.prototype.hasOwnProperty.call(b, key) && _isEqual(a[key], b[key]));
     }
 
-    const lodash = {
+    function createLodashChain(initialVal) {
+      let cur = initialVal;
+      const toArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : []));
+      const wrap = (next) => createLodashChain(next);
+      const chainObj = {
+        value: () => cur,
+        chain: () => chainObj,
+        filter: (fn) => wrap(toArr(cur).filter(typeof fn === 'function' ? fn : Boolean)),
+        map: (fn) => wrap(toArr(cur).map(typeof fn === 'function' ? fn : (x) => (x && fn ? x[fn] : x))),
+        find: (fn) => toArr(cur).find(typeof fn === 'function' ? fn : Boolean),
+        findLast: (fn) => {
+          const arr = toArr(cur);
+          const pred = typeof fn === 'function' ? fn : Boolean;
+          for (let i = arr.length - 1; i >= 0; i -= 1) if (pred(arr[i], i, arr)) return arr[i];
+          return undefined;
+        },
+        first: () => toArr(cur)[0],
+        head: () => toArr(cur)[0],
+        last: () => { const arr = toArr(cur); return arr.length ? arr[arr.length - 1] : undefined; },
+        uniq: () => wrap(Array.from(new Set(toArr(cur)))),
+        compact: () => wrap(toArr(cur).filter(Boolean)),
+        flatten: () => wrap([].concat(...toArr(cur))),
+        reverse: () => wrap(toArr(cur).slice().reverse()),
+        slice: (s, e) => wrap(toArr(cur).slice(s, e)),
+        take: (n) => wrap(toArr(cur).slice(0, n === undefined ? 1 : n)),
+        drop: (n) => wrap(toArr(cur).slice(n === undefined ? 1 : n)),
+        sortBy: (iter) => {
+          const fn = typeof iter === 'function' ? iter : (x) => (x && iter ? x[iter] : x);
+          return wrap(toArr(cur).slice().sort((a, b) => {
+            const va = fn(a); const vb = fn(b);
+            return va < vb ? -1 : (va > vb ? 1 : 0);
+          }));
+        },
+        size: () => (Array.isArray(cur) || typeof cur === 'string' ? cur.length : (cur && typeof cur === 'object' ? Object.keys(cur).length : 0)),
+        join: (sep) => toArr(cur).join(sep),
+      };
+      return chainObj;
+    }
+
+    function lodash(value) {
+      return createLodashChain(value);
+    }
+    Object.assign(lodash, {
+      chain: createLodashChain,
       get: _get,
       set: _set,
       unset: _unset,
@@ -653,7 +725,203 @@
         for (const src of sources) fill(base, src);
         return base;
       },
-    };
+      defaults(target, ...sources) {
+        const base = (target && typeof target === 'object') ? target : {};
+        for (const src of sources) {
+          if (!src || typeof src !== 'object') continue;
+          for (const key of Object.keys(src)) {
+            if (base[key] === undefined) base[key] = src[key];
+          }
+        }
+        return base;
+      },
+      update(obj, path, updater) {
+        if (!obj || typeof obj !== 'object') return obj;
+        const cur = _get(obj, path);
+        const next = typeof updater === 'function' ? updater(cur) : cur;
+        return _set(obj, path, next);
+      },
+      updateWith(obj, path, updater) {
+        if (!obj || typeof obj !== 'object') return obj;
+        const cur = _get(obj, path);
+        const next = typeof updater === 'function' ? updater(cur) : cur;
+        return _set(obj, path, next);
+      },
+      pickBy(obj, predicate) {
+        const src = (obj && typeof obj === 'object') ? obj : {};
+        const fn = typeof predicate === 'function' ? predicate : Boolean;
+        const out = {};
+        for (const key of Object.keys(src)) {
+          if (fn(src[key], key)) out[key] = src[key];
+        }
+        return out;
+      },
+      omitBy(obj, predicate) {
+        const src = (obj && typeof obj === 'object') ? obj : {};
+        const fn = typeof predicate === 'function' ? predicate : Boolean;
+        const out = {};
+        for (const key of Object.keys(src)) {
+          if (!fn(src[key], key)) out[key] = src[key];
+        }
+        return out;
+      },
+      mapValues(obj, iteratee) {
+        const src = (obj && typeof obj === 'object') ? obj : {};
+        const out = {};
+        for (const key of Object.keys(src)) {
+          out[key] = typeof iteratee === 'function' ? iteratee(src[key], key, src) : src[key];
+        }
+        return out;
+      },
+      random(lower, upper, floating) {
+        let lo = lower;
+        let hi = upper;
+        let isFloat = Boolean(floating);
+        if (typeof hi === 'boolean') { isFloat = hi; hi = undefined; }
+        if (lo === undefined && hi === undefined) { lo = 0; hi = 1; }
+        else if (hi === undefined) { hi = Number(lo); lo = 0; }
+        else { lo = Number(lo); hi = Number(hi); }
+        if (lo > hi) { const t = lo; lo = hi; hi = t; }
+        if (isFloat || !Number.isInteger(lo) || !Number.isInteger(hi)) {
+          return lo + Math.random() * (hi - lo);
+        }
+        return lo + Math.floor(Math.random() * (hi - lo + 1));
+      },
+      isNil(v) { return v === null || v === undefined; },
+      isObject(v) { return v !== null && (typeof v === 'object' || typeof v === 'function'); },
+      isArray(v) { return Array.isArray(v); },
+      isString(v) { return typeof v === 'string'; },
+      isNumber(v) { return typeof v === 'number'; },
+      isBoolean(v) { return typeof v === 'boolean'; },
+      isFunction(v) { return typeof v === 'function'; },
+      isDate(v) { return v instanceof Date; },
+      toPath: splitPath,
+      escape(str) {
+        return String(str === null || str === undefined ? '' : str)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      },
+      remove(arr, predicate) {
+        if (!Array.isArray(arr)) return [];
+        const fn = typeof predicate === 'function' ? predicate : Boolean;
+        const removed = [];
+        for (let i = arr.length - 1; i >= 0; i -= 1) {
+          if (fn(arr[i], i, arr)) {
+            removed.unshift(arr[i]);
+            arr.splice(i, 1);
+          }
+        }
+        return removed;
+      },
+      concat(arr, ...vals) {
+        const base = Array.isArray(arr) ? arr.slice() : (arr === undefined ? [] : [arr]);
+        for (const v of vals) {
+          if (Array.isArray(v)) base.push(...v);
+          else base.push(v);
+        }
+        return base;
+      },
+      range(start, end, step) {
+        let s = start; let e = end; let st = step;
+        if (e === undefined) { e = s; s = 0; }
+        s = Number(s) || 0; e = Number(e) || 0;
+        if (st === undefined) st = s < e ? 1 : -1;
+        st = Number(st);
+        const out = [];
+        if (st === 0) return out;
+        if (st > 0) { for (let x = s; x < e; x += st) out.push(x); }
+        else { for (let x = s; x > e; x += st) out.push(x); }
+        return out;
+      },
+      sortBy(col, iter) {
+        const arr = Array.isArray(col) ? col.slice() : (col && typeof col === 'object' ? Object.values(col) : []);
+        const fn = typeof iter === 'function' ? iter : (x) => (x && iter ? _get(x, iter) : x);
+        return arr.sort((a, b) => {
+          const va = fn(a); const vb = fn(b);
+          return va < vb ? -1 : (va > vb ? 1 : 0);
+        });
+      },
+      add(a, b) { return (Number(a) || 0) + (Number(b) || 0); },
+      times(n, iter) {
+        const count = Math.max(0, Math.floor(Number(n) || 0));
+        const out = [];
+        for (let i = 0; i < count; i += 1) out.push(typeof iter === 'function' ? iter(i) : i);
+        return out;
+      },
+      intersectionBy(...args) {
+        if (args.length < 2) return Array.isArray(args[0]) ? args[0].slice() : [];
+        const iter = args[args.length - 1];
+        const arrays = args.slice(0, -1).map((a) => (Array.isArray(a) ? a : []));
+        const fn = typeof iter === 'function' ? iter : (x) => (x && iter ? _get(x, iter) : x);
+        const first = arrays[0] || [];
+        const restSets = arrays.slice(1).map((a) => new Set(a.map(fn)));
+        const seen = new Set();
+        const out = [];
+        for (const item of first) {
+          const k = fn(item);
+          if (!seen.has(k) && restSets.every((st) => st.has(k))) {
+            seen.add(k);
+            out.push(item);
+          }
+        }
+        return out;
+      },
+      mergeWith(target, ...rest) {
+        const customizer = typeof rest[rest.length - 1] === 'function' ? rest.pop() : null;
+        const base = (target && typeof target === 'object') ? target : {};
+        const doMerge = (dst, src) => {
+          if (!src || typeof src !== 'object') return dst;
+          for (const key of Object.keys(src)) {
+            const sv = src[key];
+            const dv = dst[key];
+            if (customizer) {
+              const custom = customizer(dv, sv, key, dst, src);
+              if (custom !== undefined) { dst[key] = custom; continue; }
+            }
+            if (isPlain(dv) && isPlain(sv)) doMerge(dv, sv);
+            else if (sv !== undefined) dst[key] = cloneDeep(sv);
+          }
+          return dst;
+        };
+        for (const src of rest) doMerge(base, src);
+        return base;
+      },
+      size(v) {
+        if (v === null || v === undefined) return 0;
+        if (Array.isArray(v) || typeof v === 'string') return v.length;
+        if (v instanceof Map || v instanceof Set) return v.size;
+        if (typeof v === 'object') return Object.keys(v).length;
+        return 0;
+      },
+      filter(col, pred) {
+        const arr = Array.isArray(col) ? col : (col && typeof col === 'object' ? Object.values(col) : []);
+        const fn = typeof pred === 'function' ? pred : Boolean;
+        return arr.filter(fn);
+      },
+      forEach(col, iter) {
+        if (typeof iter !== 'function' || !col) return col;
+        if (Array.isArray(col)) { for (let i = 0; i < col.length; i += 1) { if (iter(col[i], i, col) === false) break; } }
+        else if (typeof col === 'object') { for (const k of Object.keys(col)) { if (iter(col[k], k, col) === false) break; } }
+        return col;
+      },
+      union(...arrays) {
+        const out = [];
+        const seen = new Set();
+        for (const arr of arrays) {
+          if (!Array.isArray(arr)) continue;
+          for (const item of arr) {
+            if (!seen.has(item)) { seen.add(item); out.push(item); }
+          }
+        }
+        return out;
+      },
+      max(arr) {
+        if (!Array.isArray(arr) || !arr.length) return undefined;
+        let best = arr[0];
+        for (let i = 1; i < arr.length; i += 1) { if (arr[i] > best) best = arr[i]; }
+        return best;
+      },
+    });
 
     const tavern_events = {
       APP_READY: 'app_ready',
@@ -694,6 +962,15 @@
       const idx = arr.indexOf(fn);
       if (idx >= 0) arr.splice(idx, 1);
     };
+    const eventClearAll = () => { bus.clear(); };
+    const eventClearEvent = (ev) => { if (ev) bus.delete(ev); };
+    const eventClearListener = (fn) => {
+      if (typeof fn !== 'function') return;
+      for (const arr of bus.values()) {
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      }
+    };
     const eventOnce = (ev, fn) => {
       if (!ev || typeof fn !== 'function') return () => {};
       const w = (...a) => { eventOff(ev, w); fn(...a); };
@@ -720,11 +997,32 @@
     const getScriptId = () => state.scriptId;
     const getScriptName = () => state.scriptName;
 
-    const substitudeMacros = (text) => String(text || '')
-      .replace(/\{\{\s*user\s*\}\}/gi, () => state.userName)
-      .replace(/\{\{\s*char\s*\}\}/gi, () => state.charName)
-      .replace(/\{\{\s*lastMessageId\s*\}\}/gi, () => String(state.lastMessageId))
-      .replace(/\{\{\s*currentMessageId\s*\}\}/gi, () => String(state.currentMessageId));
+    const macroLikes = [];
+    const registerMacroLike = (regex, replace) => {
+      if (!(regex instanceof RegExp) && typeof regex !== 'string') return;
+      const re = regex instanceof RegExp ? regex : new RegExp(regex, 'g');
+      macroLikes.push({ regex: re, replace });
+    };
+    const unregisterMacroLike = (regex) => {
+      const targetSrc = regex instanceof RegExp ? regex.source : String(regex || '');
+      for (let i = macroLikes.length - 1; i >= 0; i -= 1) {
+        if (macroLikes[i].regex.source === targetSrc) macroLikes.splice(i, 1);
+      }
+    };
+
+    const substitudeMacros = (text) => {
+      let out = String(text || '')
+        .replace(/\{\{\s*user\s*\}\}/gi, () => state.userName)
+        .replace(/\{\{\s*char\s*\}\}/gi, () => state.charName)
+        .replace(/\{\{\s*lastMessageId\s*\}\}/gi, () => String(state.lastMessageId))
+        .replace(/\{\{\s*currentMessageId\s*\}\}/gi, () => String(state.currentMessageId));
+      for (const item of macroLikes) {
+        try {
+          out = out.replace(item.regex, item.replace);
+        } catch (_) { /* 单个宏异常不影响其余宏 */ }
+      }
+      return out;
+    };
 
     const resolveMsgIndex = (rawId) => {
       if (rawId === undefined || rawId === null || rawId === '') return state.currentMessageId;
@@ -750,6 +1048,16 @@
       return cloneDeep(state.chatVariables || {});
     };
 
+    const getAllVariables = () => {
+      const merged = _merge({}, cloneDeep(state.globalVariables || {}), cloneDeep(state.chatVariables || {}));
+      const idx = resolveMsgIndex(state.currentMessageId);
+      const msg = state.messages[idx];
+      if (msg && msg.data && typeof msg.data === 'object' && Object.keys(msg.data).length) {
+        _merge(merged, cloneDeep(msg.data));
+      }
+      return merged;
+    };
+
     const emitVarsToParent = (mode, vars, option) => {
       if (typeof postFn === 'function') {
         postFn({ type: VARS_MSG_TYPE, mode, vars: cloneDeep(vars), option: option || { type: 'chat' } });
@@ -763,7 +1071,13 @@
       if (type === 'global') state.globalVariables = next;
       else if (type === 'message') {
         const idx = resolveMsgIndex(opt.message_id);
-        if (state.messages[idx]) state.messages[idx].data = next;
+        const target = state.messages[idx];
+        if (target) {
+          target.data = next;
+          const si = Number(target.swipe_id) || 0;
+          if (!Array.isArray(target.swipes_data)) target.swipes_data = [];
+          target.swipes_data[si] = cloneDeep(next);
+        }
       } else {
         state.chatVariables = next;
       }
@@ -780,7 +1094,13 @@
       if (type === 'global') state.globalVariables = merged;
       else if (type === 'message') {
         const idx = resolveMsgIndex(opt.message_id);
-        if (state.messages[idx]) state.messages[idx].data = merged;
+        const target = state.messages[idx];
+        if (target) {
+          target.data = merged;
+          const si = Number(target.swipe_id) || 0;
+          if (!Array.isArray(target.swipes_data)) target.swipes_data = [];
+          target.swipes_data[si] = cloneDeep(merged);
+        }
       } else {
         state.chatVariables = merged;
       }
@@ -795,6 +1115,42 @@
       const next = isPlain(res) ? res : cur;
       return replaceVariables(next, option);
     };
+    const insertVariables = (vars, option) => {
+      const cur = getVariables(option);
+      const fill = (dst, src) => {
+        if (!isPlain(src)) return dst;
+        for (const k of Object.keys(src)) {
+          if (dst[k] === undefined) dst[k] = cloneDeep(src[k]);
+          else if (isPlain(dst[k]) && isPlain(src[k])) fill(dst[k], src[k]);
+        }
+        return dst;
+      };
+      return replaceVariables(fill(cur, isPlain(vars) ? vars : {}), option);
+    };
+    const deleteVariable = (varPath, option) => {
+      const cur = getVariables(option);
+      const existed = _unset(cur, varPath);
+      if (existed) replaceVariables(cur, option);
+      return { variables: cur, delete_occurred: existed };
+    };
+    const initializeGlobal = (name, value) => {
+      const key = String(name || '').trim();
+      if (!key) return;
+      try { if (typeof globalThis !== 'undefined') globalThis[key] = value; } catch (_) { /* 忽略 */ }
+      try { if (typeof window !== 'undefined' && window.parent && window.parent !== window) window.parent[key] = value; } catch (_) { /* 跨源忽略 */ }
+      eventEmit(`global_initialized:${key}`, value);
+    };
+    const getCurrentCharacterName = () => state.charName;
+    const getCurrentCharacterId = () => 0;
+    const getCharacterNames = () => (state.charName ? [state.charName] : []);
+    const getCharData = () => ({ name: state.charName, avatar: state.cardAvatar, data: { name: state.charName } });
+    const getCurrentPersonaName = () => state.userName;
+    const getMessageId = () => state.currentMessageId;
+    const getTavernVersion = () => '1.13.0';
+    const getLoadedPresetName = () => '';
+    const getPresetNames = () => [];
+    const getTavernRegexes = () => [];
+    const formatAsTavernRegexedString = (text) => substitudeMacros(String(text || ''));
 
     const getChatMessages = (range, option) => {
       if (!state.messages.length) return [];
@@ -993,30 +1349,66 @@
     };
 
     // 轻量 Zod 兼容构造器（Proxy 链式兜底 + Symbol.hasInstance，兼容 superRefine / instanceof）
-    const makeSchema = () => {
+    const makeSchema = (shapeObj) => {
+      let hasDefault = false;
+      let defaultVal;
+      const shape = (shapeObj && typeof shapeObj === 'object' && !Array.isArray(shapeObj)) ? shapeObj : null;
+      const evalDefault = () => (typeof defaultVal === 'function' ? defaultVal() : cloneDeep(defaultVal));
+      const parseVal = (v) => {
+        let out = v === undefined ? (hasDefault ? evalDefault() : (shape ? {} : v)) : v;
+        if (shape && out && typeof out === 'object' && !Array.isArray(out)) {
+          const filled = Object.assign({}, out);
+          for (const k of Object.keys(shape)) {
+            const sub = shape[k];
+            if (sub && typeof sub.parse === 'function') {
+              const parsed = sub.parse(filled[k]);
+              if (parsed !== undefined || k in filled) filled[k] = parsed;
+            }
+          }
+          return filled;
+        }
+        return out;
+      };
       const base = {
-        _def: { typeName: 'ZodObject', shape: () => ({}) },
-        shape: {},
-        parse: (v) => v,
-        safeParse: (v) => ({ success: true, data: v }),
-        parseAsync: (v) => Promise.resolve(v),
-        safeParseAsync: (v) => Promise.resolve({ success: true, data: v }),
+        _def: { typeName: 'ZodObject', shape: () => (shape || {}) },
+        shape: shape || {},
+        parse: parseVal,
+        safeParse: (v) => ({ success: true, data: parseVal(v) }),
+        parseAsync: (v) => Promise.resolve(parseVal(v)),
+        safeParseAsync: (v) => Promise.resolve({ success: true, data: parseVal(v) }),
       };
       const proxy = new Proxy(base, {
         get(target, prop) {
           if (prop in target) return target[prop];
           if (prop === 'then' || typeof prop === 'symbol') return undefined;
+          if (prop === 'default' || prop === 'prefault' || prop === 'catch') {
+            return (val) => { hasDefault = true; defaultVal = val; return proxy; };
+          }
           return () => proxy;
         },
       });
       return proxy;
     };
-    function MiniZodCtor() { return makeSchema(); }
+    function MiniZodCtor(arg) { return makeSchema(arg); }
     Object.defineProperty(MiniZodCtor, Symbol.hasInstance, { value: () => true });
     const miniZodTarget = {
       ZodIssueCode: { custom: 'custom' },
       ZodFirstPartyTypeKind: new Proxy({}, { get: (_, k) => String(k) }),
       coerce: new Proxy({}, { get: () => MiniZodCtor }),
+      union(schemas) {
+        const list = Array.isArray(schemas) ? schemas : [];
+        const fallbackSchema = list.length ? list[list.length - 1] : null;
+        const s = makeSchema();
+        const origParse = s.parse;
+        s.parse = (v) => {
+          if (fallbackSchema && typeof fallbackSchema.parse === 'function') {
+            try { return fallbackSchema.parse(v); } catch (_) { /* 继续兜底 */ }
+          }
+          return origParse(v);
+        };
+        s.safeParse = (v) => ({ success: true, data: s.parse(v) });
+        return s;
+      },
     };
     const miniZod = new Proxy(miniZodTarget, {
       get(target, prop) {
@@ -1027,13 +1419,282 @@
       },
     });
 
+    // ── P0 跨 iframe RPC（请求-响应桥接：generate / generateRaw / getModelList 等）──
+    const pendingRpc = new Map();
+    let rpcSeq = 0;
+    const _resolveRpc = (msg) => {
+      if (!msg || !msg.reqId) return;
+      const slot = pendingRpc.get(msg.reqId);
+      if (!slot) return;
+      pendingRpc.delete(msg.reqId);
+      if (slot.timer) clearTimeout(slot.timer);
+      if (msg.ok) slot.resolve(msg.result);
+      else slot.reject(new Error(String(msg.error || 'RPC failed')));
+    };
+    const rpcCall = (action, payload, timeoutMs) => {
+      if (typeof postFn !== 'function') return Promise.resolve(undefined);
+      const reqId = `rpc_${Date.now()}_${++rpcSeq}`;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRpc.delete(reqId);
+          reject(new Error(`RPC timeout: ${action}`));
+        }, Math.max(3000, Number(timeoutMs) || 60000));
+        pendingRpc.set(reqId, { resolve, reject, timer });
+        try {
+          postFn({ type: 'veyra-th-rpc', reqId, action, payload: cloneDeep(payload || {}) });
+        } catch (err) {
+          clearTimeout(timer);
+          pendingRpc.delete(reqId);
+          reject(err);
+        }
+      });
+    };
+
+    // ── P0 消息增删、旋转与刷新（chat_message / displayed_message）──
+    const createChatMessages = async (messages, option) => {
+      const list = Array.isArray(messages) ? messages : [];
+      const opt = (option && typeof option === 'object') ? option : {};
+      const insertAt = opt.insert_at === 'end' || opt.insert_at === undefined
+        ? state.messages.length
+        : Math.max(0, Math.min(state.messages.length, Number(opt.insert_at) || 0));
+      const created = list.map((item, idx) => {
+        const m = (item && typeof item === 'object') ? item : {};
+        const role = m.role === 'user' || m.role === 'system' ? m.role : 'assistant';
+        const text = String(m.message !== undefined ? m.message : (m.content || ''));
+        const vars = (m.data && typeof m.data === 'object') ? cloneDeep(m.data) : {};
+        return {
+          message_id: insertAt + idx,
+          name: String(m.name || (role === 'user' ? state.userName : state.charName)),
+          role,
+          is_hidden: Boolean(m.is_hidden),
+          message: text,
+          swipe_id: 0,
+          swipes: [text],
+          data: vars,
+          swipes_data: [cloneDeep(vars)],
+          swipes_info: [{}],
+        };
+      });
+      state.messages.splice(insertAt, 0, ...created);
+      for (let i = 0; i < state.messages.length; i += 1) state.messages[i].message_id = i;
+      state.lastMessageId = Math.max(0, state.messages.length - 1);
+      await rpcCall('createChatMessages', { messages: list, option: opt }).catch(() => {});
+    };
+
+    const deleteChatMessages = async (messageIds, option) => {
+      const ids = Array.isArray(messageIds) ? messageIds.map((x) => resolveMsgIndex(x)) : [];
+      const uniqueDesc = Array.from(new Set(ids)).sort((a, b) => b - a);
+      for (const idx of uniqueDesc) {
+        if (idx >= 0 && idx < state.messages.length) state.messages.splice(idx, 1);
+      }
+      for (let i = 0; i < state.messages.length; i += 1) state.messages[i].message_id = i;
+      state.lastMessageId = Math.max(0, state.messages.length - 1);
+      await rpcCall('deleteChatMessages', { messageIds: uniqueDesc, option: option || {} }).catch(() => {});
+    };
+
+    const rotateChatMessages = async (begin, middle, end, option) => {
+      const b = Math.max(0, Math.min(state.messages.length, Number(begin) || 0));
+      const e = Math.max(b, Math.min(state.messages.length, Number(end) || state.messages.length));
+      const m = Math.max(b, Math.min(e, Number(middle) || b));
+      const slice = state.messages.slice(b, e);
+      const pivot = m - b;
+      const rotated = slice.slice(pivot).concat(slice.slice(0, pivot));
+      state.messages.splice(b, e - b, ...rotated);
+      for (let i = 0; i < state.messages.length; i += 1) state.messages[i].message_id = i;
+      await rpcCall('rotateChatMessages', { begin: b, middle: m, end: e, option: option || {} }).catch(() => {});
+    };
+
+    const refreshOneMessage = async (messageId) => {
+      await rpcCall('refreshOneMessage', { messageId: resolveMsgIndex(messageId) }).catch(() => {});
+    };
+
+    const formatAsDisplayedMessage = (text) => substitudeMacros(String(text || ''));
+    const retrieveDisplayedMessage = () => (typeof window !== 'undefined' && typeof window.$ === 'function' ? window.$() : { length: 0 });
+
+    // ── P0 模型生成（generate / generateRaw / getModelList / stop）──
+    const generateRaw = async (config) => {
+      const res = await rpcCall('generateRaw', config || {}, 120000);
+      return res === undefined ? '' : res;
+    };
+    const generate = async (config) => {
+      const res = await rpcCall('generate', config || {}, 120000);
+      return res === undefined ? '' : res;
+    };
+    const getModelList = async (customApi) => {
+      const res = await rpcCall('getModelList', customApi || {}, 30000).catch(() => []);
+      return Array.isArray(res) ? res : [];
+    };
+    const stopGenerationById = (generationId) => {
+      rpcCall('stopGenerationById', { generationId: String(generationId || '') }).catch(() => {});
+      return true;
+    };
+    const stopAllGeneration = () => {
+      rpcCall('stopAllGeneration', {}).catch(() => {});
+      return true;
+    };
+
+    // ── P0 变量 Schema 注册（registerVariableSchema）──
+    const registeredSchemas = new Map();
+    const registerVariableSchema = (schema, option) => {
+      const opt = (option && typeof option === 'object') ? option : { type: 'chat' };
+      const key = `${opt.type || 'chat'}:${opt.message_id ?? ''}`;
+      registeredSchemas.set(key, schema);
+      if (schema && typeof schema.safeParse === 'function') {
+        try {
+          const cur = getVariables(opt);
+          const parsed = schema.safeParse(cur);
+          if (parsed && parsed.success && parsed.data && typeof parsed.data === 'object') {
+            replaceVariables(parsed.data, opt);
+          }
+        } catch (_) { /* 容错不阻断 */ }
+      }
+    };
+
+    // ── P0 世界书扩展 CRUD 与旧版 Lorebook 别名 ──
+    const createWorldbook = async (name, entries) => {
+      const key = String(name || '').trim();
+      if (!key) return false;
+      const list = Array.isArray(entries) ? cloneDeep(entries) : [];
+      state.worldbooks.booksByName[key] = list;
+      await rpcCall('createWorldbook', { name: key, entries: list }).catch(() => {});
+      return true;
+    };
+    const createOrReplaceWorldbook = createWorldbook;
+    const deleteWorldbook = async (name) => {
+      const key = String(name || '').trim();
+      if (!key) return false;
+      delete state.worldbooks.booksByName[key];
+      await rpcCall('deleteWorldbook', { name: key }).catch(() => {});
+      return true;
+    };
+    const rebindGlobalWorldbooks = async (names) => {
+      state.worldbooks.global = Array.isArray(names) ? names.map(String) : [];
+      await rpcCall('rebindGlobalWorldbooks', { names: state.worldbooks.global }).catch(() => {});
+    };
+    const rebindCharWorldbooks = async (books) => {
+      if (books && typeof books === 'object') {
+        state.worldbooks.char = {
+          primary: books.primary ? String(books.primary) : null,
+          additional: Array.isArray(books.additional) ? books.additional.map(String) : [],
+        };
+      }
+      await rpcCall('rebindCharWorldbooks', { books: state.worldbooks.char }).catch(() => {});
+    };
+    const rebindChatWorldbook = async (name) => {
+      state.worldbooks.chat = name ? String(name) : null;
+      await rpcCall('rebindChatWorldbook', { name: state.worldbooks.chat }).catch(() => {});
+    };
+    const getOrCreateChatWorldbook = async (name) => {
+      const existing = getChatWorldbookName();
+      if (existing) return existing;
+      const target = String(name || `${state.charName || 'chat'}_worldbook`).trim();
+      await createWorldbook(target, []);
+      await rebindChatWorldbook(target);
+      return target;
+    };
+
+    // ── P0 角色 / 马甲 / 预设 / 正则读写 ──
+    const getCharacterIds = () => [state.cardId || '0'];
+    const getCharacter = () => ({
+      name: state.charName,
+      avatar: state.cardAvatar || `${state.cardId || state.charName || 'character'}.png`,
+      description: '',
+      personality: '',
+      scenario: '',
+      first_mes: (state.messages[0] && state.messages[0].message) || '',
+      data: { name: state.charName },
+    });
+    const getPersonaNames = () => (Array.isArray(snap.personaNames) && snap.personaNames.length ? snap.personaNames.slice() : [state.userName]);
+    const getPersonaIds = () => (Array.isArray(snap.personaIds) && snap.personaIds.length ? snap.personaIds.slice() : ['default']);
+    const getCurrentPersonaId = () => String(snap.currentPersonaId || 'default');
+    const getPersona = () => ({
+      id: getCurrentPersonaId(),
+      name: state.userName,
+      description: String(snap.personaDescription || ''),
+    });
+    const getPreset = (name) => {
+      if (snap.activePreset && (!name || name === 'in_use' || name === state.presetName)) {
+        return cloneDeep(snap.activePreset);
+      }
+      return { name: String(name || state.presetName || ''), prompts: [], prompt_order: [] };
+    };
+    const loadPreset = (name) => {
+      const target = String(name || '').trim();
+      if (!target) return false;
+      state.presetName = target;
+      rpcCall('loadPreset', { name: target }).catch(() => {});
+      return true;
+    };
+    const replacePreset = async (name, preset) => {
+      await rpcCall('replacePreset', { name: String(name || 'in_use'), preset: cloneDeep(preset || {}) }).catch(() => {});
+    };
+    const updatePresetWith = async (name, updater) => {
+      const cur = getPreset(name);
+      const next = typeof updater === 'function' ? updater(cur) : cur;
+      await replacePreset(name, next);
+      return next;
+    };
+    const isCharacterTavernRegexesEnabled = () => true;
+    const replaceTavernRegexes = async (regexes, option) => {
+      state.tavernRegexes = Array.isArray(regexes) ? cloneDeep(regexes) : [];
+      await rpcCall('replaceTavernRegexes', { regexes: state.tavernRegexes, option: option || {} }).catch(() => {});
+    };
+    const updateTavernRegexesWith = async (updater, option) => {
+      const cur = getTavernRegexes(option);
+      const next = typeof updater === 'function' ? updater(cur) : cur;
+      if (Array.isArray(next)) await replaceTavernRegexes(next, option);
+      return next;
+    };
+
     const api = {
       getVariables,
+      getAllVariables,
       replaceVariables,
       insertOrAssignVariables,
+      insertVariables,
+      deleteVariable,
       updateVariablesWith,
+      registerVariableSchema,
+      initializeGlobal,
+      getCurrentCharacterName,
+      getCurrentCharacterId,
+      getCharacterNames,
+      getCharacterIds,
+      getCharacter,
+      getCharData,
+      getCurrentPersonaName,
+      getCurrentPersonaId,
+      getPersonaNames,
+      getPersonaIds,
+      getPersona,
+      getMessageId,
+      getTavernVersion,
+      getLoadedPresetName,
+      getPresetNames,
+      getPreset,
+      loadPreset,
+      replacePreset,
+      updatePresetWith,
+      getTavernRegexes,
+      isCharacterTavernRegexesEnabled,
+      replaceTavernRegexes,
+      updateTavernRegexesWith,
+      formatAsTavernRegexedString,
       getChatMessages,
       setChatMessages,
+      createChatMessages,
+      deleteChatMessages,
+      rotateChatMessages,
+      refreshOneMessage,
+      formatAsDisplayedMessage,
+      retrieveDisplayedMessage,
+      generate,
+      generateRaw,
+      getModelList,
+      stopGenerationById,
+      stopAllGeneration,
+      registerMacroLike,
+      unregisterMacroLike,
       getLastMessageId,
       getCurrentMessageId,
       getScriptId,
@@ -1053,6 +1714,19 @@
       getWorldbook,
       getLorebookEntries: getWorldbook,
       getChatWorldbookName,
+      getChatLorebook: getChatWorldbookName,
+      setChatLorebook: rebindChatWorldbook,
+      getOrCreateChatWorldbook,
+      getOrCreateChatLorebook: getOrCreateChatWorldbook,
+      createWorldbook,
+      createOrReplaceWorldbook,
+      createLorebook: createWorldbook,
+      deleteWorldbook,
+      deleteLorebook: deleteWorldbook,
+      rebindGlobalWorldbooks,
+      rebindCharWorldbooks,
+      setCurrentCharLorebooks: rebindCharWorldbooks,
+      rebindChatWorldbook,
       getTavernHelperVersion,
       getSillyTavernVersion,
       getTavernHelperExtensionId,
@@ -1060,15 +1734,23 @@
       errorCatched,
       replaceWorldbook,
       setLorebookEntries,
+      replaceLorebookEntries: replaceWorldbook,
       updateWorldbookWith,
+      updateLorebookEntriesWith: updateWorldbookWith,
       createWorldbookEntries,
+      createLorebookEntries: createWorldbookEntries,
       deleteWorldbookEntries,
+      deleteLorebookEntries: deleteWorldbookEntries,
       eventOn,
       eventMakeFirst,
       eventOnce,
       eventOff,
+      eventClearAll,
+      eventClearEvent,
+      eventClearListener,
       eventEmit,
       _emitLocal,
+      _resolveRpc,
       tavern_events,
       _: lodash,
       z: miniZod,
@@ -1086,7 +1768,11 @@
   }
 
   function safeJsonForScript(obj) {
-    return JSON.stringify(obj || {}).replace(/<\/script/gi, '<\\/script');
+    return JSON.stringify(obj || {})
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
   }
 
   function buildTavernHelperInlineScript(frameId, snapshot) {
@@ -1120,26 +1806,44 @@
       '}' +
       'window.TavernHelper=rt;' +
       'window.tavern_events=rt.tavern_events;' +
-      // 脚本按钮 API：卡片脚本常直接调用，缺了就 ReferenceError（appendExtensionsScriptButtons 等）
+      'try{if(typeof window.Mvu==="undefined"&&window.parent&&window.parent.Mvu)window.Mvu=window.parent.Mvu;}catch(_){}' +
+      'if(typeof window.Mvu==="undefined"){' +
+        'window.Mvu={' +
+          'events:{VARIABLE_UPDATE_ENDED:"variable_updated",VARIABLE_INITIALIZED:"variable_initialized",SINGLE_VARIABLE_UPDATED:"variable_updated"},' +
+          'getMvuData:function(opt){return rt.getVariables(opt||{type:"message"});},' +
+          'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});}' +
+        '};' +
+      '}' +
+      // 脚本按钮 API：卡片脚本常直接调用，缺了就 ReferenceError（appendInexistentScriptButtons / getButtonEvent 等）
       'function noopButtons(){return [];}' +
+      'function defaultButtonEvent(name){return "veyra_script_btn_" + String(name || "");}' +
       'window.appendInexistentScriptButtons=window.appendInexistentScriptButtons||noopButtons;' +
       'window.replaceScriptButtons=window.replaceScriptButtons||noopButtons;' +
       'window.getScriptButtons=window.getScriptButtons||noopButtons;' +
+      'window.getButtonEvent=window.getButtonEvent||defaultButtonEvent;' +
       'rt.appendInexistentScriptButtons=window.appendInexistentScriptButtons;' +
       'rt.replaceScriptButtons=window.replaceScriptButtons;' +
       'rt.getScriptButtons=window.getScriptButtons;' +
+      'rt.getButtonEvent=window.getButtonEvent;' +
       // window.SillyTavern.getContext()：部分 MVU / 状态栏脚本只认这个入口，不认 TavernHelper
       'function stChatMessage(m,i){return {name:String(m&&m.name||""),is_user:(m&&m.role)==="user",' +
         'is_system:(m&&m.role)==="system",mes:String(m&&m.content||""),' +
         'swipes:Array.isArray(m&&m.swipes)?m.swipes.slice():undefined,' +
         'swipe_id:(m&&m.swipe_id)||0,extra:{variables:(m&&m.variables)||{}},id:(m&&m.id)||("m_"+i)};}' +
+      'var _stExtSettings={};' +
       'function stContext(){' +
         'var wb=rt.getCharWorldbookNames?rt.getCharWorldbookNames():{primary:"",additional:[]};' +
+        'var cName=rt._state?rt._state.charName:"";' +
+        'var cAvatar=(rt._state&&rt._state.cardAvatar)||((rt._state&&rt._state.cardId)?(rt._state.cardId+".png"):((cName||"character")+".png"));' +
         'return {' +
           'chat:(rt._state&&rt._state.messages?rt._state.messages:[]).map(stChatMessage),' +
+          'chatId:(rt._state&&rt._state.chatId)||"",' +
+          'getCurrentChatId:function(){return (rt._state&&rt._state.chatId)||"";},' +
           'chatMetadata:{variables:(rt._state&&rt._state.chatVariables)||{}},' +
-          'name1:rt._state?rt._state.userName:"",name2:rt._state?rt._state.charName:"",' +
-          'characters:[{name:rt._state?rt._state.charName:"",data:{extensions:{world:(wb&&wb.primary)||""}}}],' +
+          'extensionSettings:_stExtSettings,' +
+          'saveSettingsDebounced:function(){},' +
+          'name1:rt._state?rt._state.userName:"",name2:cName,' +
+          'characters:[{name:cName,avatar:cAvatar,data:{extensions:{world:(wb&&wb.primary)||""}}}],' +
           'characterId:0,' +
           'eventSource:{on:rt.eventOn,once:rt.eventOnce,off:rt.eventOff,emit:rt.eventEmit,makeFirst:rt.eventMakeFirst},' +
           'eventTypes:rt.tavern_events,event_types:rt.tavern_events,' +
@@ -1149,21 +1853,41 @@
           'saveMetadataDebounced:function(){return Promise.resolve();},' +
           'getRequestHeaders:function(){return {"Content-Type":"application/json"};}' +
         '};}' +
-      'window.SillyTavern={getContext:stContext};' +
-      'rt.getContext=stContext;' +
-      '["getVariables","replaceVariables","insertOrAssignVariables","updateVariablesWith",' +
-      '"getChatMessages","setChatMessages","getLastMessageId","getCurrentMessageId","getScriptId","getScriptName",' +
-      '"substitudeMacros","substituteMacros","triggerSlash","injectPrompts","uninjectPrompts","waitGlobalInitialized",' +
+      // Pinia 4.0+ 必需的 Vue 全局标志（对齐 JS-Slash-Runner predefine.js）
+      'if(typeof window.__VUE_PROD_DEVTOOLS__==="undefined")window.__VUE_PROD_DEVTOOLS__=true;' +
+      'if(typeof window.__VUE_OPTIONS_API__==="undefined")window.__VUE_OPTIONS_API__=true;' +
+      'if(typeof window.__VUE_PROD_HYDRATION_MISMATCH_DETAILS__==="undefined")window.__VUE_PROD_HYDRATION_MISMATCH_DETAILS__=false;' +
+      // 只有未从父页面透传真实 SillyTavern 时才挂兜底实现，并用 Proxy 展开 getContext()（对齐 predefine.js）
+      'if(typeof window.SillyTavern==="undefined"){' +
+        'window.SillyTavern=new Proxy({getContext:stContext},{' +
+          'get:function(t,p){if(p==="getContext")return stContext;var c=stContext();var v=c[p];return typeof v==="function"?v.bind(c):v;},' +
+          'has:function(t,p){return p==="getContext"||(p in stContext());}' +
+        '});' +
+      '}' +
+      'rt.getContext=function(){try{if(window.SillyTavern&&typeof window.SillyTavern.getContext==="function")return window.SillyTavern.getContext();}catch(_){}return stContext();};' +
+      '["getVariables","getAllVariables","replaceVariables","insertOrAssignVariables","insertVariables","deleteVariable","updateVariablesWith","registerVariableSchema",' +
+      '"getChatMessages","setChatMessages","createChatMessages","deleteChatMessages","rotateChatMessages","refreshOneMessage","formatAsDisplayedMessage","retrieveDisplayedMessage",' +
+      '"generate","generateRaw","getModelList","stopGenerationById","stopAllGeneration","registerMacroLike","unregisterMacroLike",' +
+      '"getLastMessageId","getCurrentMessageId","getMessageId","getScriptId","getScriptName",' +
+      '"getCurrentCharacterName","getCurrentCharacterId","getCharacterNames","getCharacterIds","getCharacter","getCharData",' +
+      '"getCurrentPersonaName","getCurrentPersonaId","getPersonaNames","getPersonaIds","getPersona",' +
+      '"getLoadedPresetName","getPresetNames","getPreset","loadPreset","replacePreset","updatePresetWith",' +
+      '"getTavernRegexes","isCharacterTavernRegexesEnabled","replaceTavernRegexes","updateTavernRegexesWith","formatAsTavernRegexedString",' +
+      '"substitudeMacros","substituteMacros","triggerSlash","injectPrompts","uninjectPrompts","initializeGlobal","waitGlobalInitialized",' +
       '"getCharWorldbookNames","getCharLorebooks","getCurrentCharPrimaryLorebook","getGlobalWorldbookNames","getWorldbookNames",' +
-      '"getLorebooks","getWorldbook","getLorebookEntries","getChatWorldbookName",' +
-      '"getTavernHelperVersion","getSillyTavernVersion","getTavernHelperExtensionId","getCharAvatarPath",' +
-      '"errorCatched","replaceWorldbook","setLorebookEntries","updateWorldbookWith",' +
-      '"createWorldbookEntries","deleteWorldbookEntries",' +
-      '"eventOn","eventMakeFirst","eventOnce","eventOff","eventEmit"].forEach(function(k){' +
+      '"getLorebooks","getWorldbook","getLorebookEntries","getChatWorldbookName","getChatLorebook","setChatLorebook",' +
+      '"getOrCreateChatWorldbook","getOrCreateChatLorebook","createWorldbook","createOrReplaceWorldbook","createLorebook","deleteWorldbook","deleteLorebook",' +
+      '"rebindGlobalWorldbooks","rebindCharWorldbooks","setCurrentCharLorebooks","rebindChatWorldbook",' +
+      '"getTavernHelperVersion","getSillyTavernVersion","getTavernVersion","getTavernHelperExtensionId","getCharAvatarPath",' +
+      '"errorCatched","replaceWorldbook","setLorebookEntries","replaceLorebookEntries","updateWorldbookWith","updateLorebookEntriesWith",' +
+      '"createWorldbookEntries","createLorebookEntries","deleteWorldbookEntries","deleteLorebookEntries",' +
+      '"eventOn","eventMakeFirst","eventOnce","eventOff","eventClearAll","eventClearEvent","eventClearListener","eventEmit"].forEach(function(k){' +
         'if(typeof window[k]==="undefined")window[k]=rt[k];' +
       '});' +
       'window.addEventListener("message",function(ev){' +
-        'var d=ev&&ev.data;if(!d||d.type!==EVENT_MSG_TYPE)return;' +
+        'var d=ev&&ev.data;if(!d)return;' +
+        'if(d.type==="veyra-th-rpc-res"){rt._resolveRpc(d);return;}' +
+        'if(d.type!==EVENT_MSG_TYPE)return;' +
         'if(d.snapshot)rt._syncSnapshot(d.snapshot);' +
         'if(d.event){' +
           'if(Array.isArray(d.args))rt._emitLocal.apply(null,[d.event].concat(d.args));' +
@@ -1208,9 +1932,10 @@
     const jqueryTag = (opts.jquery === false || !referencesJQuery(htmlFragment))
       ? ''
       : buildJQueryScriptTag({ source: opts.jquerySource });
+    const lodashTag = (opts.lodash === false || !lodashVendorCache.text) ? '' : buildLodashScriptTag(lodashVendorCache.text);
     const vueTag = (opts.vue === false || !vueVendorCache.text) ? '' : buildVueScriptTag(vueVendorCache.text);
     const yamlTag = (opts.yaml === false || !yamlVendorCache.text) ? '' : buildYamlScriptTag(yamlVendorCache.text);
-    const headInject = storageShim + errorTrap + jqueryTag + vueTag + yamlTag + baseStyle + helperScript;
+    const headInject = storageShim + errorTrap + jqueryTag + lodashTag + vueTag + yamlTag + baseStyle + helperScript;
 
     const resizeScript =
       '<script data-veyra-resize>' +
@@ -1219,15 +1944,36 @@
       `var type=${JSON.stringify(RESIZE_MSG_TYPE)};` +
       'var last=0;' +
       'function measure(){' +
-        'var b=document.body,d=document.documentElement;' +
-        'var h=Math.max(b?b.scrollHeight:0,b?b.offsetHeight:0,d?d.scrollHeight:0);' +
+        'var b=document.body;' +
+        'if(!b)return;' +
+        'var h=0;' +
+        'var cs=window.getComputedStyle?getComputedStyle(b):null;' +
+        'var pb=cs?(parseFloat(cs.paddingBottom)||0):0;' +
+        'var kids=b.children||[];' +
+        'for(var i=0;i<kids.length;i++){' +
+          'var el=kids[i],tag=el.tagName;' +
+          'if(tag==="SCRIPT"||tag==="STYLE"||tag==="LINK"||tag==="META")continue;' +
+          'var ecs=window.getComputedStyle?getComputedStyle(el):null;' +
+          'if(ecs&&(ecs.display==="none"||ecs.position==="fixed"))continue;' +
+          'var r=el.getBoundingClientRect();' +
+          'var mb=ecs?(parseFloat(ecs.marginBottom)||0):0;' +
+          'var bottom=Math.ceil(r.bottom+mb);' +
+          'if(bottom>h)h=bottom;' +
+        '}' +
+        'if(h>0)h=Math.ceil(h+pb);' +
+        'else h=Math.max(b.offsetHeight||0,b.scrollHeight||0);' +
         'if(h>0&&Math.abs(h-last)>=2){last=h;try{window.parent.postMessage({type:type,id:id,height:h},"*");}catch(_){}}' +
       '}' +
-      'if(typeof ResizeObserver!=="undefined"){try{var ro=new ResizeObserver(measure);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}catch(_){}}' +
-      'if(typeof MutationObserver!=="undefined"){try{var mo=new MutationObserver(measure);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,characterData:true});}catch(_){}}' +
-      'window.addEventListener("load",measure);' +
-      'document.addEventListener("DOMContentLoaded",measure);' +
-      'setTimeout(measure,0);setTimeout(measure,120);setTimeout(measure,450);' +
+      'function bump(){measure();setTimeout(measure,80);setTimeout(measure,260);setTimeout(measure,480);}' +
+      'if(typeof ResizeObserver!=="undefined"){try{var ro=new ResizeObserver(measure);if(document.body)ro.observe(document.body);}catch(_){}}' +
+      'if(typeof MutationObserver!=="undefined"){try{var mo=new MutationObserver(bump);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,characterData:true});}catch(_){}}' +
+      'document.addEventListener("transitionend",measure,true);' +
+      'document.addEventListener("animationend",measure,true);' +
+      'document.addEventListener("toggle",bump,true);' +
+      'document.addEventListener("click",bump,true);' +
+      'window.addEventListener("load",bump);' +
+      'document.addEventListener("DOMContentLoaded",bump);' +
+      'bump();' +
       '})();' +
       '</script>';
 
@@ -1235,16 +1981,17 @@
     if (/<html[\s>]/i.test(frag) || /<!doctype\s+html/i.test(frag)) {
       let doc = frag;
       if (/<head[\s>]/i.test(doc)) {
-        doc = doc.replace(/<head([^>]*)>/i, `<head$1>${REFERRER_META}${headInject}`);
+        // 必须用函数替换：headInject 含内联 jQuery/Vue 源码，字符串模板会把源码里的 $1 / $& 当正则替换符破坏掉
+        doc = doc.replace(/<head([^>]*)>/i, (_, attrs) => `<head${attrs}>${REFERRER_META}${headInject}`);
       } else if (/<html[^>]*>/i.test(doc)) {
-        doc = doc.replace(/<html([^>]*)>/i, `<html$1><head>${REFERRER_META}${headInject}</head>`);
+        doc = doc.replace(/<html([^>]*)>/i, (_, attrs) => `<html${attrs}><head>${REFERRER_META}${headInject}</head>`);
       } else {
         doc = REFERRER_META + headInject + doc;
       }
       if (/<\/body>/i.test(doc)) {
-        doc = doc.replace(/<\/body>/i, `${resizeScript}</body>`);
+        doc = doc.replace(/<\/body>/i, () => `${resizeScript}</body>`);
       } else if (/<\/html>/i.test(doc)) {
-        doc = doc.replace(/<\/html>/i, `${resizeScript}</html>`);
+        doc = doc.replace(/<\/html>/i, () => `${resizeScript}</html>`);
       } else {
         doc = doc + resizeScript;
       }
@@ -1380,10 +2127,20 @@
     return VUE_TAG_RE.test(String(html || ''));
   }
 
+  function resolveVendorUrl(filename) {
+    const scope = globalScope();
+    const jqSrc = scope && scope.VeyraTheater && scope.VeyraTheater.jquery && scope.VeyraTheater.jquery.src;
+    if (typeof jqSrc === 'string' && jqSrc) {
+      const cut = jqSrc.lastIndexOf('/');
+      if (cut >= 0) return jqSrc.slice(0, cut + 1) + filename;
+    }
+    return `/static/theater/vendor/${filename}`;
+  }
+
   /** 带 HTTP 缓存地取一次 vendored Vue 3 全局构建。 */
   async function loadVueSource() {
     if (vueVendorCache.text) return vueVendorCache.text;
-    const resp = await fetch('/static/theater/vendor/vue.global.prod.js', { credentials: 'same-origin' });
+    const resp = await fetch(resolveVendorUrl('vue.global.prod.js'), { credentials: 'same-origin' });
     if (!resp.ok) throw new Error(`Vue 资源加载失败（HTTP ${resp.status}）`);
     vueVendorCache.text = await resp.text();
     return vueVendorCache.text;
@@ -1399,7 +2156,7 @@
 
   async function loadYamlSource() {
     if (yamlVendorCache.text) return yamlVendorCache.text;
-    const resp = await fetch('/static/theater/vendor/js-yaml.min.js', { credentials: 'same-origin' });
+    const resp = await fetch(resolveVendorUrl('js-yaml.min.js'), { credentials: 'same-origin' });
     if (!resp.ok) throw new Error(`YAML 资源加载失败（HTTP ${resp.status}）`);
     yamlVendorCache.text = await resp.text();
     return yamlVendorCache.text;
@@ -1414,6 +2171,24 @@
         'window.YAML=window.jsyaml||window.yaml||window.Yaml||null;' +
       '}}catch(_){}})();</script>';
     return `<script data-veyra-yaml>${String(source || yamlVendorCache.text || '').replace(/<\/script/gi, '<\\/script')}</script>` + alias;
+  }
+
+  // 酒馆全局的完整版官方 lodash（window._）：消除手写垫片反复缺 _.xxx 方法的问题
+  const lodashVendorCache = { text: '' };
+
+  async function loadLodashSource() {
+    if (lodashVendorCache.text) return lodashVendorCache.text;
+    const resp = await fetch(resolveVendorUrl('lodash.min.js'), { credentials: 'same-origin' });
+    if (!resp.ok) throw new Error(`Lodash 资源加载失败（HTTP ${resp.status}）`);
+    lodashVendorCache.text = await resp.text();
+    return lodashVendorCache.text;
+  }
+
+  function buildLodashScriptTag(source) {
+    if (source) lodashVendorCache.text = String(source);
+    const body = String(source || lodashVendorCache.text || '');
+    if (!body) return '';
+    return `<script data-veyra-lodash>${body.replace(/<\/script/gi, '<\\/script')}</script>`;
   }
 
   /**
@@ -1600,6 +2375,7 @@
         && data.type !== SET_MSGS_MSG_TYPE
         && data.type !== INJECT_PROMPTS_MSG_TYPE
         && data.type !== SCRIPT_ERR_MSG_TYPE
+        && data.type !== 'veyra-th-rpc'
       ) return;
 
       const safeId = (typeof CSS !== 'undefined' && CSS.escape)
@@ -1626,8 +2402,28 @@
         broadcastToIframes(data.event, Array.isArray(data.args) ? data.args : [], null, data.id);
       } else if (data.type === SCRIPT_ERR_MSG_TYPE && typeof bridgeHandlers.onScriptError === 'function') {
         bridgeHandlers.onScriptError(data);
+      } else if (data.type === 'veyra-th-rpc') {
+        const reqId = data.reqId;
+        const reply = (ok, result, error) => {
+          try {
+            frame.contentWindow.postMessage({ type: 'veyra-th-rpc-res', reqId, ok, result, error }, '*');
+          } catch (_) { /* 忽略已卸载 iframe */ }
+        };
+        if (typeof bridgeHandlers.onRpc === 'function') {
+          Promise.resolve(bridgeHandlers.onRpc(String(data.action || ''), data.payload || {}))
+            .then((res) => reply(true, res))
+            .catch((err) => reply(false, undefined, (err && err.message) || String(err)));
+        } else {
+          reply(true, undefined);
+        }
       }
     });
+  }
+
+  function applyPromptRegexScripts(text, scripts, ctx) {
+    const list = normalizeRegexScripts(scripts);
+    const promptCtx = Object.assign({}, ctx, { mode: 'prompt', markHtml: false });
+    return applyRegexScripts(text, list, promptCtx);
   }
 
   return {
@@ -1644,6 +2440,7 @@
     looksLikeHtmlFragment,
     shouldRunScript,
     applyRegexScripts,
+    applyPromptRegexScripts,
     segmentMixedContent,
     createTavernHelperRuntime,
     buildTavernHelperInlineScript,
@@ -1655,6 +2452,8 @@
     buildVueScriptTag,
     loadYamlSource,
     buildYamlScriptTag,
+    loadLodashSource,
+    buildLodashScriptTag,
     cardStorageKey,
     loadCardVirtualStorage,
     saveCardVirtualStorage,
