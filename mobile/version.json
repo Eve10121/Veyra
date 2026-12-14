@@ -1,5 +1,5 @@
 {
-    "versionCode":  122,
+    "versionCode":  123,
     "versionName":  "0.3.10",
     "notes":  "发送消息与回复完成改为增量追加/更新单条气泡，不再重绘历史消息与iframe"
 }

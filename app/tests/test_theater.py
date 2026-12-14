@@ -1135,8 +1135,15 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     # 离线页 <body> 必须带 mode-theater：否则 theater.css 的 body:not(.mode-theater)
     # 规则会把 ST 扩展挂点（#top-settings-holder / #extensionsMenu）整块 display:none
     assert '<body class="mode-theater">' in index
-    assert (mobile_www / "jquery-loader.js").is_file()
-    assert (mobile_www / "vendor" / "jquery-3.7.1.min.js").is_file()
+    # mobile/www/theater/* 为 build-apk.ps1 打包产物（.gitignore 忽略），CI 干净检出时校验源文件与打包脚本
+    static_theater = root / "app" / "web" / "static" / "theater"
+    assert (static_theater / "jquery-loader.js").is_file()
+    assert (static_theater / "vendor" / "jquery-3.7.1.min.js").is_file()
+    build_ps1 = (root / "mobile" / "build-apk.ps1").read_text(encoding="utf-8")
+    assert "jquery-loader.js" in build_ps1 or "static\\theater" in build_ps1 or "static/theater" in build_ps1
+    if (mobile_www / "theater-ui.js").is_file():
+        assert (mobile_www / "jquery-loader.js").is_file()
+        assert (mobile_www / "vendor" / "jquery-3.7.1.min.js").is_file()
 
     # 680px 手机端：扩展入口在「更多」下拉里占满整行、与其它按钮同高
     css = (root / "app" / "web" / "static" / "theater" / "theater.css").read_text(encoding="utf-8")
