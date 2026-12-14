@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml/badge.svg)](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml)
 
-跑在本机的桌面 AI 伙伴：有人格和记忆，能聊天、看图、联网搜索、读写 Word 文档、提醒日程；在 Windows 上还支持《明日方舟》与《崩坏：星穹铁道》日常脚本、桌宠小窗及桌面控制。
+跑在本机的桌面 AI 伙伴：有人格和记忆，能聊天、看图、联网搜索、读写 Word 文档、提醒日程；内置与伙伴模式完全隔离的**剧场模式（SillyTavern 角色卡 / 世界书 / 预设 / 酒馆助手 / 第三方扩展兼容，支持手机离线独立游玩与双向同步）**；在 Windows 上还支持《明日方舟》与《崩坏：星穹铁道》日常脚本、桌宠小窗及桌面控制。
 
 > **只是想用起来** → 看 [使用说明.md](docs/使用说明.md)（启动、配模型、人格与记忆、扩展、手机访问、排错）。
 > 这份 README 是给**改代码**的人看的。
@@ -29,7 +29,8 @@
 | 文档 | **收** Word（.doc/.docx）/ Excel（.xlsx）/ PDF / 纯文本 → 抽正文进对话；**产** `.docx`（`write_doc`：可按模板套排版、填占位符、指定目录） |
 | 搜索 | 三层：DeepSeek 原生服务端搜索（带引用摘要）→ 模型网关 `/tools/search` → Bing RSS / DuckDuckGo 抓取；启动日志会写走的是哪层 |
 | 语音 | TTS（本地 GPT-SoVITS / 千问云端 / 浏览器 speechSynthesis，纯标准库实现，兼容 Python 3.13+）、ASR（sherpa-onnx + SenseVoice） |
-| 手机 | 局域网 / Tailscale 浏览器直连，或从 Releases 下载 APK（`Veyra-*-android.apk`）安装 |
+| 手机 | 局域网 / Tailscale 浏览器直连，或从 Releases 下载 APK（`Veyra-*-android.apk`）安装；内置**手机离线剧场**，无电脑时也能直连模型 API 游玩，连回电脑后一键双向同步 |
+| 剧场模式 | 与伙伴模式、主记忆和现实工具**完全隔离**的角色扮演工作台：支持 SillyTavern V2/V3 角色卡（PNG/JSON）、世界书（Lorebook）、酒馆预设（含 SPreset 工具流与消息压合）、正则与沙盒状态栏渲染（支持 Vue / YAML / jQuery / Lodash）、内置酒馆助手（渲染设置、全局/预设/角色卡/世界书多作用域脚本管理、提示词/变量/日志查看器）与 Git 链接安装第三方扩展（如柏宝书） |
 
 ## 快速开始
 
@@ -105,11 +106,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 |---|---|
 | `app\` | 可运行副本，**所有改动都在这里** |
 | `app\agent_core\` | 渠道无关内核：配置、会话、模型、工具表、记忆、检索、对话引擎 `engine\` |
-| `app\services\` | 服务层：`chat_bridge.py`（对话桥接）、`idle_watchdog.py`（宿主保活与单实例）、`tts/` 目录包（缓存/合成/进程管理）、记忆/档案/检索、扩展、ASR、远程访问、版本快照、游戏锁 |
-| `app\server\routes_*.py` | HTTP 接口（chat / config / memory / extensions / games / persona / versions / ui / app / pet / tts / media / proactive） |
+| `app\services\` | 服务层：`chat_bridge.py`（对话桥接）、`idle_watchdog.py`（宿主保活与单实例）、`theater*.py`（剧场会话/世界书/预设/Git 扩展与同步）、`tts/` 目录包（缓存/合成/进程管理）、记忆/档案/检索、扩展、ASR、远程访问、版本快照、游戏锁 |
+| `app\server\routes_*.py` | HTTP 接口（chat / config / memory / extensions / games / persona / theater / versions / ui / app / pet / tts / media / proactive） |
 | `app\chat_web.py` | 精简 HTTP 服务入口（Handler、日志与启动装配；核心桥接已拆至 `services/chat_bridge.py`） |
 | `app\agent_setup.py` | 把 `Settings` 装配成 Agent（人格、记忆、工具表、扩展装载） |
-| `app\web\` | 前端：`chat.html` + `static\app.js` + `styles/*.css` + `panels/*.js` + `features/*.js`（SSE / 渲染 / 输入 / 人格 / 语音 / 朗读 / 多语言 / 外观等），**零构建、无 npm** |
+| `app\web\` | 前端：`chat.html` + `static\app.js` + `styles/*.css` + `panels/*.js` + `features/*.js` + `static\theater\*`（PC 与手机离线端共用的剧场引擎、兼容壳与 UI），**零构建、无 npm** |
 | `data\` | 运行后生成（不随仓库）：会话、记忆、归档、扩展、配置、日志、图片、版本快照 |
 | `mobile\` | Capacitor 工程（Android APK） |
 | `docs\` | 文档：`使用说明.md`（用户手册）、`ARCHITECTURE.md`、`handoff\`（开发日志）、`archive\`（历史归档） |

@@ -111,6 +111,11 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
+      - name: Sync shared theater assets into mobile/www/theater
+        run: |
+          mkdir -p mobile/www/theater
+          cp -r app/web/static/theater/* mobile/www/theater/
+
       - name: Install mobile dependencies and sync Capacitor
         working-directory: mobile
         run: |
