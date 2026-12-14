@@ -71,14 +71,42 @@
     const body = d.body;
     const isComposer = (el) => Boolean(el && (el.id === 'send_textarea' || el.classList && el.classList.contains('th-input')));
 
+    const isEditor = (el) => Boolean(el && el.classList && el.classList.contains('th-edit-area'));
+    let editHeight = 0;
+    let timer;
     const check = () => {
-      const base = Number(w.innerHeight) || 0;
-      const shrunk = Boolean(vv && vv.height > 0 && base > 0 && vv.height < base * 0.78);
-      body.classList.toggle('keyboard-open', shrunk);
+      // adjustResize 下 innerHeight 和 visualViewport 会一起缩小，需保留聚焦前的高度。
+      const height = Number(w.innerHeight) || 0;
+      const visible = (vv && vv.height) || height;
+      const base = Math.max(height, editHeight);
+      body.classList.toggle('keyboard-open', visible > 0 && visible < base * 0.78);
+      const area = d.activeElement;
+      if (!isEditor(area)) return;
+      const log = area.closest('.th-log');
+      const box = area.closest('.th-edit-box');
+      if (!log || !box) return;
+      // 只滚动消息区；空间不足时优先保证文本框而不是底部按钮可见。
+      const bounds = log.getBoundingClientRect();
+      const top = Math.max(bounds.top, (vv && vv.offsetTop) || 0);
+      const bottom = Math.min(bounds.bottom, ((vv && vv.offsetTop) || 0) + visible);
+      const rect = box.getBoundingClientRect();
+      const target = rect.height <= bottom - top ? rect : area.getBoundingClientRect();
+      if (target.top < top) log.scrollTop += target.top - top;
+      else if (target.bottom > bottom) log.scrollTop += Math.min(target.bottom - bottom, target.top - top);
     };
 
-    const onFocusIn = (ev) => { if (isComposer(ev.target)) setTimeout(check, 220); };
-    const onFocusOut = (ev) => { if (isComposer(ev.target)) setTimeout(check, 140); };
+    const onFocusIn = (ev) => {
+      if (isEditor(ev.target)) editHeight = w.innerHeight;
+      else if (!isComposer(ev.target)) return;
+      clearTimeout(timer);
+      timer = setTimeout(check, 220);
+    };
+    const onFocusOut = (ev) => {
+      if (isEditor(ev.target)) editHeight = 0;
+      else if (!isComposer(ev.target)) return;
+      clearTimeout(timer);
+      timer = setTimeout(check, 140);
+    };
     const onResize = () => check();
 
     d.addEventListener('focusin', onFocusIn);
@@ -87,16 +115,20 @@
       vv.addEventListener('resize', onResize);
       vv.addEventListener('scroll', onResize);
     }
-    w.addEventListener('orientationchange', onResize);
+    const onRotate = () => { editHeight = 0; check(); };
+    w.addEventListener('orientationchange', onRotate);
+    w.addEventListener('resize', onResize);
 
     return () => {
+      clearTimeout(timer);
       d.removeEventListener('focusin', onFocusIn);
       d.removeEventListener('focusout', onFocusOut);
       if (vv && typeof vv.removeEventListener === 'function') {
         vv.removeEventListener('resize', onResize);
         vv.removeEventListener('scroll', onResize);
       }
-      w.removeEventListener('orientationchange', onResize);
+      w.removeEventListener('orientationchange', onRotate);
+      w.removeEventListener('resize', onResize);
       body.classList.remove('keyboard-open');
     };
   }

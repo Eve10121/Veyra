@@ -1810,6 +1810,25 @@ function buildFakePngWithTextChunk(keyword, text) {
     await new Promise((resolve) => setTimeout(resolve, 320));
     assert.ok(bodyClasses.has('keyboard-open'), '聚焦输入框后也要能判定键盘弹起');
 
+    // Android adjustResize：窗口与可视视口同步变矮，编辑框仍须留在消息区内。
+    fakeWin.visualViewport.height = 800;
+    const log = { scrollTop: 100, getBoundingClientRect: () => ({ top: 110, bottom: 400 }) };
+    const box = { getBoundingClientRect: () => ({ top: 360, bottom: 550, height: 190 }) };
+    fakeDoc.activeElement = {
+      classList: { contains: (name) => name === 'th-edit-area' },
+      closest: (sel) => sel === '.th-log' ? log : box,
+      getBoundingClientRect: () => ({ top: 360, bottom: 450 }),
+    };
+    docHandlers.focusin({ target: fakeDoc.activeElement });
+    fakeWin.innerHeight = fakeWin.visualViewport.height = 480;
+    vvHandlers.resize();
+    assert.ok(bodyClasses.has('keyboard-open'));
+    assert.strictEqual(log.scrollTop, 250, '编辑框和按钮完整露出');
+    fakeWin.innerHeight = fakeWin.visualViewport.height = 800;
+    fakeDoc.activeElement = null;
+    vvHandlers.resize();
+    assert.strictEqual(bodyClasses.has('keyboard-open'), false);
+    assert.strictEqual(log.scrollTop, 250, '失焦后不再滚动历史消息');
     dispose();
     assert.strictEqual(bodyClasses.has('keyboard-open'), false, 'dispose 要清掉该类');
   }

@@ -2040,7 +2040,12 @@
                 `<div class="th-edit-hint">Ctrl/⌘+Enter ${isUser ? '保存并重新生成' : '保存'} · Esc 取消</div>` +
               '</div>';
             const ta = bubbleEl.querySelector('.th-edit-area');
-            if (ta) ta.focus({ preventScroll: true });
+            if (ta && offlineMode) {
+              // 离线 WebView 先展示编辑器，用户点进文本后才唤起输入法。
+              ta.closest('.th-edit-box').scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            } else if (ta) {
+              ta.focus({ preventScroll: true });
+            }
           } else {
             renderMessages(card, session, { charName, userName, preserveScroll: true });
           }

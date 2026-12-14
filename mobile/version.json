@@ -1,5 +1,5 @@
 {
-    "versionCode":  129,
-    "versionName":  "0.4.0",
-    "notes":  "离线剧场同步伙伴模式动效，设置页新增 400ms 弹簧滑动胶囊。"
+    "versionCode":  131,
+    "versionName":  "0.4.11",
+    "notes":  "离线剧场点编辑先展示消息，点文字再弹键盘，自动避让输入法。"
 }
