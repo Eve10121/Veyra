@@ -12,13 +12,7 @@
       panelEl.innerHTML =
         '<h2>记忆</h2>' +
         '<div class="mm-stats" id="mMeta">读取中…</div>' +
-        '<div class="hb-tabs" id="mTabs" role="tablist">' +
-          '<button type="button" class="hb-tab active" data-tab="session" role="tab" aria-selected="true">对话记忆</button>' +
-          '<button type="button" class="hb-tab" data-tab="kb" role="tab" aria-selected="false">知识库</button>' +
-          '<button type="button" class="hb-tab" data-tab="files" role="tab" aria-selected="false">文件与版本</button>' +
-          '<button type="button" class="hb-tab" data-tab="policy" role="tab" aria-selected="false">策略与调试</button>' +
-        '</div>' +
-        '<div id="mPaneSession">' +
+        '<div id="mPaneSession" role="tabpanel" aria-labelledby="mTab-session">' +
           '<div class="form-card mm-card">' +
             '<div class="mm-sess-bar">' +
               '<label class="ps-sess-wrap"><span>当前查看对话</span><select id="mPick" title="选一个对话，看它的记忆"></select></label>' +
@@ -61,7 +55,7 @@
             '</details>' +
           '</div>' +
         '</div>' +
-        '<div id="mPaneKb" hidden>' +
+        '<div id="mPaneKb" role="tabpanel" aria-labelledby="mTab-kb" hidden>' +
           '<div class="form-card mm-card">' +
             '<div class="mm-card-head">' +
               '<div class="mm-card-title"><h3>挂载本地文件夹</h3><span class="mm-pill" id="kbScopePill">只读索引</span></div>' +
@@ -99,7 +93,7 @@
             '<div class="mem-body mm-results" id="kbTestOut"></div>' +
           '</div>' +
         '</div>' +
-        '<div id="mPaneFiles" hidden>' +
+        '<div id="mPaneFiles" role="tabpanel" aria-labelledby="mTab-files" hidden>' +
           '<div class="form-card mm-card">' +
             '<div class="mm-card-head">' +
               '<div class="mm-card-title"><h3>记忆文件</h3><span class="mm-pill" id="mNoteHint"></span></div>' +
@@ -129,7 +123,7 @@
             '<div class="mem-list" id="mVersions"><p class="muted">读取中…</p></div>' +
           '</div>' +
         '</div>' +
-        '<div id="mPanePolicy" hidden>' +
+        '<div id="mPanePolicy" role="tabpanel" aria-labelledby="mTab-policy" hidden>' +
           '<div class="form-card mm-card">' +
             '<div class="mm-card-head">' +
               '<div class="mm-card-title"><h3>记忆注入预览</h3><span class="mm-pill" id="mPrevKey">跟随当前聊天</span></div>' +
@@ -189,7 +183,28 @@
           '</div>' +
         '</div>';
 
-      const mTabBtns = Array.from(document.querySelectorAll('#mTabs .hb-tab'));
+      // 二级页签统一挂到顶栏居中的 #panelSubtabs，与「外观」「设置」同一套样式与滑动胶囊。
+      // app.js 的 renderSubtabs 在离开记忆面板时会清空或按 data-group 重建这条栏。
+      const M_TABS = [
+        { id: 'session', label: '对话记忆', pane: 'mPaneSession' },
+        { id: 'kb', label: '知识库', pane: 'mPaneKb' },
+        { id: 'files', label: '文件与版本', pane: 'mPaneFiles' },
+        { id: 'policy', label: '策略与调试', pane: 'mPanePolicy' },
+      ];
+      const subtabsBar = document.getElementById('panelSubtabs');
+      let mTabBtns = [];
+      if (subtabsBar) {
+        subtabsBar.hidden = false;
+        subtabsBar.innerHTML =
+          '<div class="vp-subtabs" data-group="memory" role="tablist" aria-label="记忆分类">' +
+          M_TABS.map((t, i) =>
+            '<button type="button" id="mTab-' + t.id + '" data-tab="' + t.id + '" role="tab"' +
+            ' aria-controls="' + t.pane + '" aria-selected="' + (i === 0 ? 'true' : 'false') + '"' +
+            (i === 0 ? ' class="active"' : '') + '>' + t.label + '</button>'
+          ).join('') +
+          '</div>';
+        mTabBtns = Array.from(subtabsBar.querySelectorAll('button[data-tab]'));
+      }
       const mPanes = {
         session: document.getElementById('mPaneSession'),
         kb: document.getElementById('mPaneKb'),

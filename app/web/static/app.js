@@ -70,6 +70,8 @@ if ('serviceWorker' in navigator) {
       btn.setAttribute('aria-label', label);
       const text = btn.querySelector('.rail-label');
       if (text) text.textContent = mini ? '展开' : '收起';
+      // 通知分段胶囊立即重算（收起后 .mode-switch 改竖排，宽度变化大）
+      document.dispatchEvent(new CustomEvent('veyra:rail-change'));
     };
     let mini = false;
     try { mini = localStorage.getItem('ma_rail_mini') === '1'; } catch (_) { /* 隐私模式 */ }
@@ -169,6 +171,7 @@ if ('serviceWorker' in navigator) {
           const lbl = tbtn.querySelector('.rail-label');
           if (lbl) lbl.textContent = '收起';
         }
+        document.dispatchEvent(new CustomEvent('veyra:rail-change'));
       }
       document.body.classList.add('rail-resizing');
       const startX = event.clientX;
@@ -212,8 +215,20 @@ if ('serviceWorker' in navigator) {
     if (!root) return;
     const SELECTOR = '.hb-tabs, .ext-tabs, .appearance-mode, .bubble-styles, .mode-switch, .vp-subtabs';
     let rafId = 0;
+    let pendingImmediate = false;
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => scheduleSync(true))
+      : null;
+    // 每个分段容器只 observe 一次；容器自身尺寸变了（侧栏收起 / 悬停展开 / 字号切换）就重算
+    const observed = new WeakSet();
+    const watch = (el) => {
+      if (!ro || !el || observed.has(el)) return;
+      observed.add(el);
+      ro.observe(el);
+    };
 
     const place = (container, immediate) => {
+      watch(container);
       let glider = container.querySelector(':scope > .tab-glider');
       if (!glider) {
         glider = document.createElement('span');
@@ -255,11 +270,15 @@ if ('serviceWorker' in navigator) {
       root.querySelectorAll(SELECTOR).forEach((el) => place(el, immediate));
     };
 
+    // immediate 有粘性：同一帧里只要有一次要求瞬时贴位，就不走动画，避免拖尾错位
     const scheduleSync = (immediate) => {
+      pendingImmediate = pendingImmediate || Boolean(immediate);
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        syncAll(immediate);
+        const now = pendingImmediate;
+        pendingImmediate = false;
+        syncAll(now);
       });
     };
 
@@ -281,10 +300,17 @@ if ('serviceWorker' in navigator) {
       obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
     }
 
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => scheduleSync(true));
-      ro.observe(root);
+    const rail = document.querySelector('.rail');
+    watch(root);
+    watch(rail);
+    if (rail) {
+      rail.addEventListener('transitionend', (ev) => {
+        if (ev.target === rail && (ev.propertyName === 'width' || ev.propertyName === 'padding-left')) {
+          scheduleSync(true);
+        }
+      });
     }
+    document.addEventListener('veyra:rail-change', () => scheduleSync(true));
     window.addEventListener('resize', () => scheduleSync(true));
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => scheduleSync(true));

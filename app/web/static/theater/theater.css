@@ -119,15 +119,25 @@
 }
 
 .rail.mini .mode-switch {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  max-width: 100%;
   padding: 3px;
   border-radius: 12px;
+  overflow: hidden;
+}
+
+/* 竖排时滑块圆角 = 容器 12px - 内边距 3px，和按钮四边同心 */
+.rail.mini .mode-switch .tab-glider {
+  border-radius: 9px;
 }
 
 .rail.mini .mode-switch button {
+  min-width: 0;
   font-size: 11px;
   padding: 0 2px;
   height: 24px;
+  border-radius: 9px;
 }
 
 /* 隐藏非当前模式的侧栏入口（覆盖 base.css 中 .rail-item { display: flex }） */

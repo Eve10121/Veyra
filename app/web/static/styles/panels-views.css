@@ -7,6 +7,9 @@
   background: var(--panel-solid);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
+  /* .panel 是纵向 flex 滚动容器；带 overflow:hidden 的卡片 min-height 会退化为 0，
+     不加这一行内容超屏时会被压扁裁切，而不是让 .panel 滚动 */
+  flex-shrink: 0;
 }
 .cache-head {
   display: flex;
@@ -45,7 +48,7 @@
 }
 .cache-body {
   border-top: 1px solid var(--line-subtle);
-  padding: 4px 24px 20px;
+  padding: 14px 24px 20px;
 }
 
 /* 表单卡片化与 2 列网格（仅限表单类面板，不影响宽版图表/列表面板） */
@@ -57,6 +60,7 @@
   border-radius: 18px;
   background: var(--panel-solid);
   box-shadow: var(--shadow-sm);
+  flex-shrink: 0;
 }
 .form-card > h3.sub:first-child {
   margin-top: 0;
@@ -139,7 +143,7 @@
     padding: 16px;
   }
   .cache-body {
-    padding: 4px 16px 16px;
+    padding: 12px 16px 16px;
   }
   .form-grid {
     grid-template-columns: 1fr;
@@ -1508,7 +1512,18 @@
   line-height: 1.65;
   color: var(--muted);
 }
-.cache-status-row { min-height: 18px; }
+.cache-status-row {
+  min-height: 18px;
+  margin-top: 6px;
+  line-height: 1.5;
+}
+.cache-status-row > .status {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 1.5;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
 .cache-paths-card { padding: 0; }
 .cache-paths { max-width: 100%; margin-top: 0; }
 .cache-paths-body { padding: 14px 24px 18px; }
