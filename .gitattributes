@@ -1,3 +1,6 @@
 # Windows 批处理必须是 CRLF，否则 cmd.exe 偶尔会把行首吞掉
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# 剧场第三方前端依赖保持逐字节原样，避免 Windows 检出把 LF 改写为 CRLF 破坏 SRI 校验
+app/web/static/theater/vendor/** -text
