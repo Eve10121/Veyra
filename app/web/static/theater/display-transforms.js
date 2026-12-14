@@ -83,11 +83,26 @@
     return registry.slice();
   }
 
+  function highlightDialogueQuotes(html) {
+    // 跳过 <code> 块与 HTML 标签属性；若整段加粗本身就是一句“对话”，把 span 包在 <strong> 外侧
+    const withBold = html.replace(
+      /(<strong>(?:“[^“”\n]+”|「[^「」\n]+」)<\/strong>)/g,
+      '<span class="th-dialogue">$1</span>'
+    );
+    const parts = withBold.split(/(<code\b[^>]*>[\s\S]*?<\/code>|<span class="th-dialogue">[\s\S]*?<\/span>|<[^>]+>)/g);
+    for (let i = 0; i < parts.length; i += 2) {
+      if (!parts[i]) continue;
+      parts[i] = parts[i].replace(/(“[^“”\n]+”|「[^「」\n]+」)/g, '<span class="th-dialogue">$1</span>');
+    }
+    return parts.join('');
+  }
+
   function renderInline(escaped) {
-    return escaped
+    const md = escaped
       .replace(/`([^`\n]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/\*([^*\n]+)\*/g, '<em class="th-action">$1</em>');
+    return highlightDialogueQuotes(md);
   }
 
   /**

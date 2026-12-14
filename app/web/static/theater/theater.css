@@ -523,6 +523,25 @@ body.mode-theater .app > header {
   font-style: italic;
 }
 
+/* 人物对话（“…” / 「…」）与场景旁白配色区分：随当前主题色微调深浅，深浅模式均保持高可读性 */
+.th-row.is-char .th-dialogue {
+  color: color-mix(in srgb, var(--accent, #61bee7) 64%, #0f172a);
+}
+
+:root[data-mode="dark"] .th-row.is-char .th-dialogue {
+  color: color-mix(in srgb, var(--accent, #61bee7) 82%, #f8fafc);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode="light"]) .th-row.is-char .th-dialogue {
+    color: color-mix(in srgb, var(--accent, #61bee7) 82%, #f8fafc);
+  }
+}
+
+.th-row.is-user .th-dialogue {
+  color: inherit;
+}
+
 .th-quote {
   margin: 6px 0;
   padding: 4px 10px;

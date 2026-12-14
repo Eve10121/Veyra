@@ -2552,6 +2552,12 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.ok(out.includes('行内正文'), '标签内正文应保留');
     assert.ok(out.includes('&lt;keep_tag&gt;'), '行内代码里的标签应保留');
     assert.ok(out.includes('&lt;keep_block&gt;'), '围栏代码块里的标签应保留');
+
+    // 人物对话“…” / 「…」独立高亮，场景描述保持原色，代码块内不误伤
+    const dlg = transforms.applyDisplayTransforms('“就是这样。”她轻声说，「真的。」代码 `“不变”`');
+    assert.ok(dlg.includes('<span class="th-dialogue">“就是这样。”</span>她轻声说，'), '中文双引号对话应包裹 th-dialogue');
+    assert.ok(dlg.includes('<span class="th-dialogue">「真的。」</span>'), '直角引号对话应包裹 th-dialogue');
+    assert.ok(dlg.includes('<code>“不变”</code>'), '行内代码内的引号不应被包裹');
   }
 
   console.log('ok theater_core: 55/55 passed');
