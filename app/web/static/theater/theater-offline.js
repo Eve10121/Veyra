@@ -553,7 +553,11 @@
           model: 'model' in payload ? String(payload.model || '').trim() : cur.model,
           temperature: 'temperature' in payload ? Number(payload.temperature) : cur.temperature,
           top_p: 'top_p' in payload ? Number(payload.top_p) : cur.top_p,
-          max_tokens: 'max_tokens' in payload ? Number(payload.max_tokens) : cur.max_tokens,
+          max_tokens: 'max_tokens' in payload
+            ? ((payload.max_tokens === '' || payload.max_tokens === null || payload.max_tokens === undefined)
+              ? 0
+              : Math.max(0, Math.trunc(Number(payload.max_tokens) || 0)))
+            : cur.max_tokens,
           user_name: 'user_name' in payload ? (String(payload.user_name || '').trim() || '你') : cur.user_name,
           user_persona: 'user_persona' in payload ? String(payload.user_persona || '') : cur.user_persona,
           system_override: 'system_override' in payload ? String(payload.system_override || '') : cur.system_override,
@@ -687,9 +691,13 @@
       messages,
       temperature: Number.isFinite(Number(sampling && sampling.temperature)) ? Number(sampling.temperature) : 0.9,
       top_p: Number.isFinite(Number(sampling && sampling.top_p)) ? Number(sampling.top_p) : 0.95,
-      max_tokens: Number.isFinite(Number(sampling && sampling.max_tokens)) ? Number(sampling.max_tokens) : 2048,
       stream: true,
     };
+    const rawMaxTok = sampling && sampling.max_tokens !== undefined ? sampling.max_tokens : cfg.max_tokens;
+    const maxTokNum = (rawMaxTok === '' || rawMaxTok === null || rawMaxTok === undefined) ? 0 : Math.trunc(Number(rawMaxTok));
+    if (Number.isFinite(maxTokNum) && maxTokNum > 0) {
+      body.max_tokens = Math.max(64, Math.min(1000000, maxTokNum));
+    }
     // 酒馆预设带来的可选采样参数：只覆盖非空值
     for (const key of ['top_k', 'frequency_penalty', 'presence_penalty']) {
       const val = sampling ? sampling[key] : undefined;

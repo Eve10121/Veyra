@@ -426,10 +426,15 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         except (TypeError, ValueError) as exc:
             raise ValueError("top_p 必须是 0.01 到 1 之间的数字") from exc
     if "max_tokens" in payload:
-        try:
-            cfg["max_tokens"] = max(64, min(32768, int(payload["max_tokens"])))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("max_tokens 必须是 64 到 32768 之间的整数") from exc
+        raw_mt = payload.get("max_tokens")
+        if raw_mt is None or raw_mt == "":
+            cfg["max_tokens"] = 0
+        else:
+            try:
+                mt_val = int(raw_mt)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("max_tokens 必须是 0（不限）或正整数") from exc
+            cfg["max_tokens"] = 0 if mt_val <= 0 else min(1_000_000, mt_val)
     if "user_name" in payload:
         cfg["user_name"] = str(payload["user_name"] or "").strip()[:60] or "你"
     if "user_persona" in payload:
@@ -673,7 +678,11 @@ def stream_completion(
 
     temperature = float(samp.get("temperature", ep["temperature"]))
     top_p = float(samp.get("top_p", ep["top_p"]))
-    max_tokens = int(samp.get("max_tokens", ep["max_tokens"]))
+    raw_mt = samp.get("max_tokens", ep["max_tokens"])
+    try:
+        max_tokens = int(raw_mt) if raw_mt not in (None, "") else 0
+    except (TypeError, ValueError):
+        max_tokens = 0
     model = str(samp.get("model") or ep["model"]).strip()
 
     url = completions_url(ep["base_url"])
@@ -684,14 +693,16 @@ def stream_completion(
         headers["x-opencode-session"] = "veyra"
 
     # 绝不注入伙伴现实工具；仅透传酒馆预设（SPreset）声明的虚拟格式化 tools
+    # max_tokens <= 0 表示不设限制，不传该字段，避免思考模型在推理阶段被截断
     body: dict[str, Any] = {
         "model": model,
         "messages": clean_msgs,
         "temperature": max(0.0, min(2.0, temperature)),
         "top_p": max(0.01, min(1.0, top_p)),
-        "max_tokens": max(64, min(65535, max_tokens)),
         "stream": True,
     }
+    if max_tokens > 0:
+        body["max_tokens"] = max(64, min(1_000_000, max_tokens))
     _apply_sampling_extras(body, samp)
     if isinstance(samp.get("reasoning_effort"), str) and samp["reasoning_effort"].strip():
         body["reasoning_effort"] = samp["reasoning_effort"].strip()
@@ -1044,7 +1055,11 @@ def complete_once(
     samp = sampling if isinstance(sampling, dict) else {}
     temperature = float(samp.get("temperature", ep["temperature"]))
     top_p = float(samp.get("top_p", ep["top_p"]))
-    max_tokens = int(samp.get("max_tokens", ep["max_tokens"]))
+    raw_mt = samp.get("max_tokens", ep["max_tokens"])
+    try:
+        max_tokens = int(raw_mt) if raw_mt not in (None, "") else 0
+    except (TypeError, ValueError):
+        max_tokens = 0
     model = str(samp.get("model") or ep["model"]).strip()
 
     url = completions_url(ep["base_url"])
@@ -1059,9 +1074,10 @@ def complete_once(
         "messages": clean_msgs,
         "temperature": max(0.0, min(2.0, temperature)),
         "top_p": max(0.01, min(1.0, top_p)),
-        "max_tokens": max(64, min(32768, max_tokens)),
         "stream": False,
     }
+    if max_tokens > 0:
+        body["max_tokens"] = max(64, min(1_000_000, max_tokens))
     _apply_sampling_extras(body, samp)
     proxy_kw = net_proxy.httpx_kwargs(url, mode=ep["proxy_mode"], proxy_url=ep["proxy_url"])
     timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)

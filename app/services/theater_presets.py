@@ -172,10 +172,10 @@ def normalize_preset(payload: dict[str, Any], existing: dict[str, Any] | None = 
     max_tokens = None
     for key in ("max_tokens", "openai_max_tokens"):
         if key in source:
-            max_tokens = _opt_int(source.get(key), 64, 32768)
+            max_tokens = _opt_int(source.get(key), 0, 1_000_000)
             break
     if max_tokens is None and "max_tokens" not in source:
-        max_tokens = _opt_int(base.get("max_tokens"), 64, 32768)
+        max_tokens = _opt_int(base.get("max_tokens"), 0, 1_000_000)
 
     max_context = None
     for key in ("max_context", "openai_max_context"):

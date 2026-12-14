@@ -3212,7 +3212,7 @@
               '</div>' +
               `<label>Temperature<input type="number" id="thCfgTemp" step="0.05" min="0" max="2" value="${esc(cfg.temperature ?? 0.9)}" /></label>` +
               `<label>Top P<input type="number" id="thCfgTopP" step="0.05" min="0.05" max="1" value="${esc(cfg.top_p ?? 0.95)}" /></label>` +
-              `<label>Max Tokens<input type="number" id="thCfgMaxTok" step="128" min="64" max="65535" value="${esc(cfg.max_tokens ?? 2048)}" /></label>` +
+              `<label>Max Tokens（0 或留空为不限）<input type="number" id="thCfgMaxTok" step="128" min="0" placeholder="不限" value="${esc(Number(cfg.max_tokens) > 0 ? cfg.max_tokens : '')}" /></label>` +
             '</div>' +
             '<div class="form-actions">' +
               '<button type="button" class="primary" id="thCfgApiSave">保存 API 配置</button>' +
@@ -4184,7 +4184,7 @@
           '<div class="form-grid">' +
             `<label>Temperature<input type="number" id="thPsTemp" step="0.05" min="0" max="2" placeholder="${esc(String(cfg.temperature ?? 0.9))}" value="${esc(val('temperature'))}" /></label>` +
             `<label>Top P<input type="number" id="thPsTopP" step="0.05" min="0.05" max="1" placeholder="${esc(String(cfg.top_p ?? 0.95))}" value="${esc(val('top_p'))}" /></label>` +
-            `<label>最大回复 Token<input type="number" id="thPsMaxTok" step="128" min="64" max="32768" placeholder="${esc(String(cfg.max_tokens ?? 2048))}" value="${esc(val('max_tokens'))}" /></label>` +
+            `<label>最大回复 Token（0 为不限）<input type="number" id="thPsMaxTok" step="128" min="0" placeholder="${esc(Number(cfg.max_tokens) > 0 ? String(cfg.max_tokens) : '不限')}" value="${esc(val('max_tokens'))}" /></label>` +
             `<label>上下文上限<input type="number" id="thPsMaxCtx" step="1024" min="512" max="1000000" placeholder="32768" value="${esc(val('max_context'))}" /></label>` +
           '</div>' +
           `<div class="th-ps-list">${rows || '<p class="muted">这个预设没有提示词块。</p>'}</div>` +
@@ -4860,7 +4860,12 @@
           model: (document.getElementById('thCfgModel').value || '').trim(),
           temperature: Number(document.getElementById('thCfgTemp').value || 0.9),
           top_p: Number(document.getElementById('thCfgTopP').value || 0.95),
-          max_tokens: Number(document.getElementById('thCfgMaxTok').value || 2048),
+          max_tokens: (() => {
+            const raw = String(document.getElementById('thCfgMaxTok').value || '').trim();
+            if (!raw) return 0;
+            const n = Math.trunc(Number(raw));
+            return Number.isFinite(n) && n > 0 ? Math.min(1000000, n) : 0;
+          })(),
           user_name: (document.getElementById('thCfgUserName').value || '').trim() || '你',
           user_persona: document.getElementById('thCfgUserBio').value || '',
           system_override: document.getElementById('thCfgSys').value || '',
