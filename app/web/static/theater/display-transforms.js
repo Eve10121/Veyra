@@ -222,18 +222,51 @@
     return parts.join('');
   }
 
-  function renderInline(escaped) {
-    const md = escaped
+  function getCharxParser() {
+    if (typeof module === 'object' && module.exports) {
+      try { return require('./charx-parser.js'); } catch (_) { return null; }
+    }
+    return (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.charxParser) || null;
+  }
+
+  function renderInline(escaped, context) {
+    const imgTokens = [];
+    const withImages = escaped.replace(/!\[([^\]\n]*)\]\(([^)\n]+)\)/g, (full, altEsc, rawUriEsc) => {
+      const rawUri = rawUriEsc.replace(/&amp;/g, '&').trim();
+      const charx = getCharxParser();
+      const card = context && context.card;
+      let resolved = '';
+      if (charx && typeof charx.resolveCardAssetUri === 'function') {
+        resolved = charx.resolveCardAssetUri(card, rawUri);
+      }
+      if (!resolved && charx && typeof charx.isSafeBitmapDataUrl === 'function' && charx.isSafeBitmapDataUrl(rawUri)) {
+        resolved = rawUri;
+      }
+      if (resolved) {
+        const idx = imgTokens.length;
+        imgTokens.push(`<img class="th-card-asset-img" src="${resolved}" alt="${altEsc}" loading="lazy" />`);
+        return `\u0000IMG${idx}\u0000`;
+      }
+      if (/^(?:embeded|embedded):\/\/|^__asset:/i.test(rawUri)) {
+        const idx = imgTokens.length;
+        imgTokens.push(`<span class="th-asset-missing">[缺失资源：${altEsc || rawUriEsc}]</span>`);
+        return `\u0000IMG${idx}\u0000`;
+      }
+      return full;
+    });
+    const md = withImages
       .replace(/`([^`\n]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/\*([^*\n]+)\*/g, '<em class="th-action">$1</em>');
-    return highlightDialogueQuotes(md);
+    const highlighted = highlightDialogueQuotes(md);
+    if (!imgTokens.length) return highlighted;
+    return highlighted.replace(/\u0000IMG(\d+)\u0000/g, (_m, n) => imgTokens[Number(n)] || '');
   }
 
   /**
    * 安全的轻量级角色扮演 Markdown 渲染器（已做 HTML 转义，防止脚本注入）。
    */
-  function renderSafeMarkdown(rawText) {
+  function renderSafeMarkdown(rawText, context) {
     const text = String(rawText || '').replace(/\r\n?/g, '\n');
     if (!text) return '';
 
@@ -256,12 +289,12 @@
         const lines = trimmed.split('\n');
         if (lines.every((l) => /^>\s?/.test(l))) {
           const quoteBody = lines
-            .map((l) => renderInline(escapeHtml(l.replace(/^>\s?/, ''))))
+            .map((l) => renderInline(escapeHtml(l.replace(/^>\s?/, '')), context))
             .join('<br>');
           htmlParts.push(`<blockquote class="th-quote">${quoteBody}</blockquote>`);
         } else {
           const body = lines
-            .map((l) => renderInline(escapeHtml(l)))
+            .map((l) => renderInline(escapeHtml(l), context))
             .join('<br>');
           htmlParts.push(`<p>${body}</p>`);
         }
@@ -288,7 +321,7 @@
       }
     }
 
-    let html = renderSafeMarkdown(current);
+    let html = renderSafeMarkdown(current, context);
 
     for (const item of registry) {
       if (item.stage !== 'post') continue;

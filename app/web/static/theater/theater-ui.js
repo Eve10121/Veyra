@@ -466,6 +466,9 @@
     }
 
     async function ensureLoaded() {
+      if (T.tokenCounter && typeof T.tokenCounter.preload === 'function') {
+        T.tokenCounter.preload().catch(() => {});
+      }
       const [cards, config, lorebooks, presets] = await Promise.all([
         storage().listCards(),
         storage().getConfig(),
@@ -723,32 +726,75 @@
     }
 
     async function importCardFiles(files, onStatus) {
+      const charxParser = T.charxParser;
       const imported = [];
+      const notices = [];
+      const existingCards = Array.isArray(state.cards) ? state.cards : [];
+
       for (const file of Array.from(files || [])) {
         const name = String(file.name || '').toLowerCase();
+        let savedCard = null;
         try {
           let cardObj = null;
-          if (name.endsWith('.png') || file.type === 'image/png') {
+          if (name.endsWith('.charx') || name.endsWith('.zip')) {
+            if (!charxParser || typeof charxParser.parseCharxCard !== 'function') {
+              throw new Error('缺少 CharX 解析模块');
+            }
+            const buf = await file.arrayBuffer();
+            cardObj = await charxParser.parseCharxCard(buf);
+          } else if (name.endsWith('.png') || file.type === 'image/png') {
             const buf = await file.arrayBuffer();
             const avatarDataUrl = await parser.fileToResizedDataUrl(file, 512, 0.86);
             cardObj = parser.parsePngCard(buf, { avatarDataUrl });
+            if (charxParser && typeof charxParser.extractV3CardAssets === 'function') {
+              cardObj = charxParser.extractV3CardAssets(cardObj);
+              if (cardObj.import_meta) cardObj.import_meta.source_format = 'png';
+            }
           } else if (name.endsWith('.json') || file.type === 'application/json') {
             const text = await file.text();
             cardObj = parser.parseJsonCard(text);
+            if (charxParser && typeof charxParser.extractV3CardAssets === 'function') {
+              cardObj = charxParser.extractV3CardAssets(cardObj);
+            }
           } else {
-            throw new Error(`不支持的文件类型：${file.name}（请导入 PNG 或 JSON 角色卡）`);
+            throw new Error(`不支持的文件类型：${file.name}（请导入 PNG、JSON 或 CharX 角色卡）`);
           }
-          const saved = await storage().saveCard(cardObj);
-          imported.push(saved);
-          // 导入即把内嵌 character_book 提取成世界书（幂等，已提取过会跳过）
-          if (saved && saved.id) await syncEmbeddedLorebooks([saved]);
+
+          // 重复导入检测：相同内容指纹或同名卡自动保留原卡、以新独立副本写入并提示
+          const hash = cardObj && cardObj.import_meta && cardObj.import_meta.source_hash;
+          const cardName = String(cardObj && cardObj.data && cardObj.data.name || '').trim();
+          const duplicate = existingCards.concat(imported).find((c) => {
+            if (!c || c.deleted) return false;
+            const cHash = c.import_meta && c.import_meta.source_hash;
+            if (hash && cHash && hash === cHash) return true;
+            return cardName && String(c.data && c.data.name || '').trim() === cardName;
+          });
+          if (duplicate) {
+            delete cardObj.id;
+            notices.push(`检测到重复角色卡「${cardName}」，已保留原卡并另存为新副本`);
+          }
+
+          savedCard = await storage().saveCard(cardObj);
+          // 导入即把内嵌 character_book 提取成世界书（幂等）；若失败则回滚刚创建的新卡
+          if (savedCard && savedCard.id) {
+            await syncEmbeddedLorebooks([savedCard]);
+          }
+          imported.push(savedCard);
+          if (charxParser && savedCard && savedCard.asset_report) {
+            const summary = charxParser.formatAssetReportSummary(savedCard.asset_report);
+            if (summary) notices.push(`${cardName || file.name}：${summary}`);
+          }
         } catch (err) {
+          if (savedCard && savedCard.id) {
+            try { await storage().deleteCard(savedCard.id); } catch (_) { /* 尽力回滚 */ }
+          }
           if (onStatus) onStatus(err.message || String(err), true);
         }
       }
       if (imported.length) {
         state.cards = await storage().listCards();
-        if (onStatus) onStatus(`已导入 ${imported.length} 张角色卡`, false);
+        const detail = notices.length ? `（${notices.join('；')}）` : '';
+        if (onStatus) onStatus(`已导入 ${imported.length} 张角色卡${detail}`, false);
       }
       return imported;
     }
@@ -816,7 +862,7 @@
               '<button type="button" class="primary" id="thQuickImport">导入酒馆 PNG / JSON 角色卡</button>' +
               '<button type="button" id="thGoCards">前往角色卡库 / 新建角色</button>' +
             '</div>' +
-            '<input type="file" id="thQuickFile" accept=".png,.json,image/png,application/json" multiple hidden />' +
+            '<input type="file" id="thQuickFile" accept=".png,.json,.charx,image/png,application/json,application/zip" multiple hidden />' +
             '<p class="status" id="thEmptyStatus"></p>' +
           '</div>' +
         '</div>';
@@ -1432,7 +1478,11 @@
           context: req.context,
           sessionId: session.id,
         };
-        if (req.context?.overBudget) throw new Error(req.context.diagnostics.at(-1));
+        if (req.context?.overBudget) {
+          const warnMsg = req.context.diagnostics.at(-1) || '必要内容超出上下文预算上限';
+          try { if (window.toastr && typeof window.toastr.warning === 'function') window.toastr.warning(warnMsg, '上下文超限'); } catch (_) { /* ignore */ }
+          throw new Error(warnMsg);
+        }
         for (const reason of req.context?.diagnostics || []) pushHelperLog('warn', '提示词管线', reason);
         pushHelperLog('info', '提示词管线', `已组装 ${req.messages.length} 条消息${req.sampling && req.sampling.tools ? ` + ${req.sampling.tools.length} 个预设工具` : ''}`);
 
@@ -2684,7 +2734,7 @@
         '</div>' +
         '<div class="th-dropzone" id="thDropzone">' +
           '<span>拖拽 SillyTavern PNG 或 JSON 角色卡到这里导入</span>' +
-          '<input type="file" id="thCardFile" accept=".png,.json,image/png,application/json" multiple hidden />' +
+          '<input type="file" id="thCardFile" accept=".png,.json,.charx,image/png,application/json,application/zip" multiple hidden />' +
         '</div>' +
         '<div class="status" id="thCardsStatus"></div>' +
         `<div class="th-card-grid" id="thCardGrid">${cardsHtml}</div>`;
@@ -4297,8 +4347,16 @@
               promptBox.innerHTML = '<p class="muted">本次会话尚未发起过模型请求。发送一条消息后再点查看，即可看到完整发给大模型的 messages 与 tools。</p>';
             } else {
               const lr = state.lastRequest;
+              const ctxInfo = lr.context || {};
+              const countTag = ctxInfo.tokenizerLabel || (ctxInfo.counting === 'exact' ? '精确计数' : '估算');
+              const tokenPart = typeof ctxInfo.estimatedTokens === 'number'
+                ? ` · Token ${ctxInfo.estimatedTokens}${ctxInfo.budget ? '/' + ctxInfo.budget : ''} (${countTag})`
+                : '';
+              const trimPart = ctxInfo.trimmed ? ` · 已裁剪 ${ctxInfo.dropped} 条历史` : '';
+              const overPart = ctxInfo.overBudget ? ' · 必要内容超限' : '';
               const summary = `时间 ${lr.time} · 角色 ${lr.cardName} · 预设 ${lr.presetName} · 共 ${lr.messages.length} 条消息` +
-                (lr.sampling && lr.sampling.tools ? ` · ${lr.sampling.tools.length} 个工具` : '');
+                (lr.sampling && lr.sampling.tools ? ` · ${lr.sampling.tools.length} 个工具` : '') +
+                tokenPart + trimPart + overPart;
               const pretty = JSON.stringify({ context: lr.context, sampling: lr.sampling, messages: lr.messages }, null, 2);
               promptBox.innerHTML =
                 `<div class="th-helper-meta">${esc(summary)}</div>` +

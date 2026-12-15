@@ -1,6 +1,6 @@
 # Veyra 剧场第二阶段：酒馆兼容实测与收尾计划
 
-**状态：P0 与 P1 全部验收完成（含 Android 真机 iQOO Neo 11 至尊版 / Android 17 / WebView 158.0.8127.92 联网与离线复测）；P2/P3 待按需排期。**
+**状态：P0、P1 与 P2 全部验收完成（含 Android 真机 iQOO Neo 11 至尊版 / Android 17 / WebView 158.0.8127.92 联网与离线复测）；P3（群聊）待按需排期。**
 
 第一阶段已完成本地实现和自动化回归。上次项目门禁为 1072/1072，Ruff 未安装跳过。PC 与 Android 离线脚本在独立 JS 环境通过了 10 个合成场景。酒馆源码对照覆盖四种名称模式、历史顺序和多行示例。以上结果不代表完整酒馆运行时、真实扩展或 Android 真机已通过。
 
@@ -75,8 +75,10 @@
 
 ## P2 / P3 · 后续独立功能
 
-- [ ] **P2 CharX 与 V3 资源：** 先支持卡片正文、头像与本地图片引用。限制解包体积和文件数，拒绝越界路径。验证缺失资源、损坏包、重复导入和失败回滚。第一阶段仅完成评估。
-- [ ] **P2 Token 计数：** 先选一个可验证的模型接入对应计数器，对照中英文、长历史和工具声明。无匹配计数器时继续估算并明确标注，必要内容超限时提示用户。
+- [x] **P2 CharX 与 V3 资源：** 先支持卡片正文、头像与本地图片引用。限制解包体积和文件数，拒绝越界路径。验证缺失资源、损坏包、重复导入和失败回滚。第一阶段仅完成评估。
+  - 已实现并验证：新增纯 JS 零外部依赖模块 `app/web/static/theater/charx-parser.js`（PC 与 Android 离线端共用），仅解析 ZIP Central Directory，限制包体积 50 MB / 条目数 200 / 单文件 10 MB / 总解压 32 MB / 高压缩比炸弹与流式实际解压上限，严格拒绝 `..` 路径穿越、绝对路径、盘符与包内重复路径；仅解包 `card.json` 声明且通过真实文件头魔数校验的 PNG/JPEG/WebP/GIF 位图存入 `card_assets` Data URL（绝不写桌面路径或穿透沙盒）；支持主头像选取、重名自动编号、缺失/外部/不安全资源诊断、重复导入保留原卡与保存失败自动回滚；独立 V3 JSON 资源（`extractV3CardAssets`）与 CharX ZIP 分开验收；`display-transforms.js` 支持安全渲染本地图片引用与缺失占位；`app/services/theater.py` 同步校验 `card_assets`。回归见 `app/tests/theater_charx.test.js`（6/6）与 `app/tests/test_theater.py`。
+- [x] **P2 Token 计数：** 先选一个可验证的模型接入对应计数器，对照中英文、长历史和工具声明。无匹配计数器时继续估算并明确标注，必要内容超限时提示用户。
+  - 已实现并验证：新增纯 JS Byte-Level BPE 计数器 `app/web/static/theater/token-counter.js` 并内置 MIT 许可 `vendor/cl100k_base.json`（PC 与 Android 离线端共用），对 `gpt-4` / `gpt-4-turbo` / `gpt-3.5-turbo` 等 `cl100k_base` 模型提供真实精确计数（对照官方 `tiktoken 1.0.22 cl100k_base` 在英文、大写缩写、中文 RP、中英混排 Markdown、Emoji、30 轮长历史 1680 tokens、OpenAI tools schema JSON 78 tokens 等 7 类样本 100% 逐 token ID 零误差一致）；其余未匹配模型诚实回退估算并标明原因；`prompt-pipeline.js` 与 `theater-ui.js` 提示词查看器及浮窗告警在必要内容超限时输出精确/估算数值与调整建议。回归见 `app/tests/theater_tokens.test.js`（5/5）。
 - [ ] **P3 群聊：** 单列发言顺序、成员身份、群组提示词、世界书作用域及存档迁移设计，确认需求后再实施。
 
 ## 每批复测与记录
@@ -84,7 +86,7 @@
 在仓库根目录执行。跨端测试依赖已同步的 `mobile/www/theater` 静态副本，先核对其版本。单独同步静态文件即可，不必为测试触发 APK 构建。
 
 ```powershell
-foreach ($suite in 'core','macros','lore_advanced','regex_stages','formats','bridge','types','stscript','cross_end') {
+foreach ($suite in 'core','macros','lore_advanced','regex_stages','formats','bridge','types','stscript','charx','tokens','cross_end') {
     node "app/tests/theater_$suite.test.js"
     if ($LASTEXITCODE) { throw "剧场专项失败：$suite" }
 }

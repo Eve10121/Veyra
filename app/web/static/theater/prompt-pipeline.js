@@ -19,21 +19,43 @@
   const macros = typeof module === 'object' && module.exports
     ? require('./macro-engine.js') : globalThis.VeyraTheater.macros;
 
+  function getTokenCounter() {
+    if (typeof module === 'object' && module.exports) {
+      try { return require('./token-counter.js'); } catch (_) { return null; }
+    }
+    return (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.tokenCounter) || null;
+  }
+
   function requestBudget(opts) {
     const origins = new WeakMap();
     const diagnostics = [];
     const limit = Number(opts.preset?.max_context ?? opts.preset?.openai_max_context ?? opts.settings?.max_context);
     const measure = opts.countMessageTokens;
+    const tc = !measure ? getTokenCounter() : null;
+    const counter = tc && typeof tc.createCounter === 'function'
+      ? tc.createCounter(opts.settings?.model || opts.model || '')
+      : null;
+
     function cost(message) {
       if (measure) {
         const n = measure(message);
         if (!Number.isFinite(n) || n < 0) throw Error('消息 Token 计数无效');
         return Math.ceil(n);
       }
+      if (counter) {
+        return Math.ceil(counter.countMessage(message));
+      }
       const text = String(message.content || '') + (message.name || '');
       const ascii = (text.match(/[\x00-\x7f]/g) || []).length;
       return 4 + Math.ceil(ascii / 3) + text.length - ascii;
     }
+    function toolsCost(tools) {
+      if (!Array.isArray(tools) || !tools.length) return 0;
+      if (measure) return cost({ content: JSON.stringify(tools) });
+      if (counter && typeof counter.countTools === 'function') return Math.ceil(counter.countTools(tools));
+      return cost({ content: JSON.stringify(tools) });
+    }
+    const priming = (!measure && counter && counter.replyPrimingTokens) ? counter.replyPrimingTokens : 0;
     const mark = (msg, type, group) => { origins.set(msg, { type, group }); return msg; };
     const reserve = sampling => sampling.max_tokens > 0 ? Math.max(64, Math.trunc(sampling.max_tokens)) : 0;
     function fit(messages, sampling) {
@@ -49,7 +71,7 @@
         } else chosen.add(m);
       }
       if (history.length) chosen.add(history.pop());
-      let remaining = limit - reserve(sampling);
+      let remaining = limit - reserve(sampling) - toolsCost(sampling.tools) - priming;
       for (const msg of chosen) remaining -= cost(msg);
       for (const msg of history.reverse()) {
         const n = cost(msg);
@@ -69,12 +91,39 @@
       const { messages, sampling } = request;
       const reserved = reserve(sampling);
       const budget = limit > 0 ? Math.max(0, limit - reserved) : null;
-      const tools = sampling.tools?.length ? cost({ content: JSON.stringify(sampling.tools) }) : 0;
-      const estimatedTokens = messages.reduce((n,m) => n + cost(m), tools);
+      const toolTokens = toolsCost(sampling.tools);
+      const estimatedTokens = messages.reduce((n, m) => n + cost(m), toolTokens + priming);
       const overBudget = budget !== null && estimatedTokens + reserved > limit;
-      if (overBudget) diagnostics.push(`必要内容需要约 ${estimatedTokens} Token，当前可用 ${budget}。`);
-      return { ...request, context: { budget, reserved, estimatedTokens, counting: measure ? 'provided' : 'estimate',
-        trimmed: dropped > 0, dropped, overBudget, diagnostics } };
+      const counting = measure ? 'provided' : (counter ? counter.mode : 'estimate');
+      const tokenizer = measure ? 'custom' : (counter ? counter.tokenizer : 'heuristic');
+      const tokenizerLabel = measure
+        ? '自定义计数器'
+        : (counter ? counter.label : '估算（无匹配计数器）');
+      const countingReason = (!measure && counter && counter.reason) ? counter.reason : '';
+      if (overBudget) {
+        const prefix = counting === 'exact' ? '精确计数' : '估算';
+        diagnostics.push(
+          `必要内容需要${counting === 'exact' ? '' : '约'} ${estimatedTokens} Token（${prefix}），` +
+          `当前可用 ${budget}（上下文上限 ${limit}，回复预留 ${reserved}），请调大上下文上限或减小回复预留。`
+        );
+      }
+      return {
+        ...request,
+        context: {
+          budget,
+          reserved,
+          estimatedTokens,
+          toolTokens,
+          counting,
+          tokenizer,
+          tokenizerLabel,
+          countingReason,
+          trimmed: dropped > 0,
+          dropped,
+          overBudget,
+          diagnostics,
+        },
+      };
     }
     return { mark, fit, finish, diagnostics };
   }

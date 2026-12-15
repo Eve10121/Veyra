@@ -40,6 +40,8 @@ MAX_AVATAR_URL_CHARS = 10_000_000  # ~7.5 MB base64 Data URL
 MAX_BG_URL_CHARS = 10_000_000      # ~7.5 MB base64 Data URL
 MAX_CARD_JSON_BYTES = 50 * 1024 * 1024
 MAX_SESSION_JSON_BYTES = 50 * 1024 * 1024
+MAX_CARD_ASSETS = 64
+MAX_CARD_ASSET_URL_CHARS = 6_000_000  # ~4.5 MB base64 Data URL per asset
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "use_companion_api": True,
@@ -146,6 +148,34 @@ def _clean_data_url(raw: Any, max_chars: int) -> str:
     return text
 
 
+def _clean_card_assets(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    if len(raw) > MAX_CARD_ASSETS:
+        raise ValueError(f"角色卡资源数量超过上限（最多 {MAX_CARD_ASSETS} 个）")
+    cleaned: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        data_url = _clean_data_url(item.get("data_url"), MAX_CARD_ASSET_URL_CHARS)
+        if not data_url:
+            continue
+        cleaned.append(
+            {
+                "key": str(item.get("key") or "")[:120],
+                "type": str(item.get("type") or "misc")[:40],
+                "name": str(item.get("name") or "asset")[:80],
+                "original_name": str(item.get("original_name") or item.get("name") or "asset")[:80],
+                "mime": str(item.get("mime") or "")[:40],
+                "bytes": max(0, int(item.get("bytes") or 0)),
+                "uri": str(item.get("uri") or "")[:240],
+                "zip_path": str(item.get("zip_path") or "")[:240],
+                "data_url": data_url,
+            }
+        )
+    return cleaned
+
+
 # ── 角色卡（Card V2 / V3 无损存盘）───────────────────────────────────────────
 
 
@@ -204,6 +234,14 @@ def save_card(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         avatar_url = str(existing.get("avatar_data_url") or "")
 
+    if "card_assets" in payload:
+        card_assets = _clean_card_assets(payload.get("card_assets"))
+    else:
+        card_assets = existing.get("card_assets") if isinstance(existing.get("card_assets"), list) else []
+
+    asset_report = payload.get("asset_report") if isinstance(payload.get("asset_report"), dict) else existing.get("asset_report")
+    import_meta = payload.get("import_meta") if isinstance(payload.get("import_meta"), dict) else existing.get("import_meta")
+
     now = _now_ms()
     record: dict[str, Any] = {
         "id": cid,
@@ -215,6 +253,12 @@ def save_card(payload: dict[str, Any]) -> dict[str, Any]:
         "updated_at": now,
         "deleted": False,
     }
+    if card_assets:
+        record["card_assets"] = card_assets
+    if isinstance(asset_report, dict):
+        record["asset_report"] = asset_report
+    if isinstance(import_meta, dict):
+        record["import_meta"] = import_meta
     _atomic_write_json(_cards_dir() / f"{cid}.json", record)
     return record
 

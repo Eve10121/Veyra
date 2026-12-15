@@ -1256,3 +1256,62 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     build = (root / "mobile" / "build-apk.ps1").read_text(encoding="utf-8-sig")
     assert "Copy-Item (Join-Path $sharedTheater '*') $wwwTheater -Recurse -Force" in build
     assert "Copy-Item (Join-Path $wwwTheater '*') $publicTheater -Recurse -Force" in build
+
+
+def test_save_card_assets_and_security_validation():
+    """验证后端 save_card 保留安全位图 card_assets、拒绝 SVG 与超限资源。"""
+    tiny_png_b64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8X8AAAAASUVORK5CYII="
+    )
+    png_url = f"data:image/png;base64,{tiny_png_b64}"
+    with _isolated_theater("theater_card_assets"):
+        saved = theater.save_card({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {"name": "资源卡"},
+            "avatar_data_url": png_url,
+            "card_assets": [
+                {
+                    "key": "emotion:happy",
+                    "type": "emotion",
+                    "name": "happy",
+                    "mime": "image/png",
+                    "bytes": 68,
+                    "uri": "embedded://assets/happy.png",
+                    "zip_path": "assets/happy.png",
+                    "data_url": png_url,
+                }
+            ],
+            "asset_report": {"source": "charx", "importedCount": 1, "missing": []},
+            "import_meta": {"source_format": "charx", "source_hash": "0123456789abcdef"},
+        })
+        loaded = theater.get_card(saved["id"])
+        assert loaded is not None
+        assert len(loaded["card_assets"]) == 1
+        assert loaded["card_assets"][0]["key"] == "emotion:happy"
+        assert loaded["asset_report"]["source"] == "charx"
+        assert loaded["import_meta"]["source_hash"] == "0123456789abcdef"
+
+        # 拒绝 SVG 脚本 Data URL
+        try:
+            theater.save_card({
+                "spec": "chara_card_v3",
+                "data": {"name": "恶意卡"},
+                "card_assets": [
+                    {"key": "icon:x", "data_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="}
+                ],
+            })
+            assert False, "应拒绝 SVG 资源"
+        except ValueError as exc:
+            assert "仅支持" in str(exc)
+
+        # 拒绝超过 MAX_CARD_ASSETS 数量上限
+        try:
+            theater.save_card({
+                "spec": "chara_card_v3",
+                "data": {"name": "超限卡"},
+                "card_assets": [{"key": f"k{i}", "data_url": png_url} for i in range(theater.MAX_CARD_ASSETS + 1)],
+            })
+            assert False, "应拒绝超过数量上限的资源"
+        except ValueError as exc:
+            assert "超过上限" in str(exc)

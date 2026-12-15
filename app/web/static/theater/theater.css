@@ -2978,3 +2978,23 @@ body:not(.mode-theater) #extensionsMenu {
     transition: none !important;
   }
 }
+
+.th-card-asset-img {
+  display: block;
+  max-width: min(100%, 420px);
+  max-height: 420px;
+  width: auto;
+  height: auto;
+  margin: 8px 0;
+  border-radius: 10px;
+  object-fit: contain;
+}
+
+.th-asset-missing {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  background: var(--bg-soft, rgba(148, 163, 184, 0.14));
+}
