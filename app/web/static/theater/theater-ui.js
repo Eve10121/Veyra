@@ -1281,6 +1281,9 @@
 
         // 对齐酒馆 script.js：先发 GENERATION_STARTED（触发柏宝书等扩展同步启动摘要并置在飞标记），
         // 再按 loading_order 执行已启用扩展的 generate_interceptor（允许等待首轮开场白摘要/拦截积压）。
+        if (extLoader && typeof extLoader.bootOnce === 'function') {
+          await extLoader.bootOnce({ offlineMode: Boolean(offlineMode) });
+        }
         if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED, genType, {}, false);
         if (stCompat && extLoader) {
           const interceptors = extLoader.getEnabledInterceptors();
@@ -4888,6 +4891,9 @@
             if (!cb) return;
             try {
               await extStorage.setExtensionEnabled(cb.dataset.extId, cb.checked);
+              if (extLoader && typeof extLoader.setCachedExtensionEnabled === 'function') {
+                extLoader.setCachedExtensionEnabled(cb.dataset.extId, cb.checked);
+              }
               setExtStatus(cb.checked
                 ? '已启用（重新进入剧场后生效）'
                 : '已禁用（重新进入剧场后生效）', false);

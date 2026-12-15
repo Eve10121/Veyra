@@ -653,6 +653,14 @@
       return loadedIds.has(key);
     }
 
+    /** 同步离线扩展的启停状态到内存列表，避免禁用后拦截器仍执行。 */
+    function setCachedExtensionEnabled(id, enabled) {
+      const key = String(id === undefined || id === null ? '' : id);
+      if (!key) return;
+      const flag = Boolean(enabled);
+      installed = installed.map((item) => (String(item.id) === key ? Object.assign({}, item, { enabled: flag }) : item));
+    }
+
     /** 卸载时把已挂载的样式与文件表一起摘掉。 */
     function unloadCachedExtension(id) {
       const key = String(id === undefined || id === null ? '' : id);
@@ -678,6 +686,7 @@
       uninstall,
       listCached: listCachedExtensionRecords,
       loadCachedExtension,
+      setCachedExtensionEnabled,
       unloadCachedExtension,
       reloadExtension,
       isOfflineMode: () => offlineModeActive,

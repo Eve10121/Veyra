@@ -1,6 +1,6 @@
 # Veyra 剧场第二阶段：酒馆兼容实测与收尾计划
 
-**状态：进行中。P0.1–P0.3、P1 四项扩展能力及 P0.4 真机离线项已通过（iQOO Neo 11 至尊版 / Android 17 / WebView 158.0.8127.92）；真机连 PC 在线模式暴露的柏宝书入口被脚本按钮清空及首轮摘要/竞态丢失两处缺陷已定位并修复，待真机复测第四步后收口 P0.4。**
+**状态：进行中。P0.1–P0.3、P1 四项扩展能力与 P0.4 真机连 PC 在线模式及基础离线项均已通过（iQOO Neo 11 至尊版 / Android 17 / WebView 158.0.8127.92）；已构建 v0.4.12 (136) 同步离线端柏宝书首轮自动摘要修复，待真机装包确认离线首轮自动摘要后收口 P0.4。**
 
 第一阶段已完成本地实现和自动化回归。上次项目门禁为 1072/1072，Ruff 未安装跳过。PC 与 Android 离线脚本在独立 JS 环境通过了 10 个合成场景。酒馆源码对照覆盖四种名称模式、历史顺序和多行示例。以上结果不代表完整酒馆运行时、真实扩展或 Android 真机已通过。
 
@@ -53,12 +53,12 @@
 ### 4. Android 打包与真机复测
 
 - [x] 打包前确认版本变更。`mobile/build-apk.ps1` 会更新版本号，获得确认后再执行。记录构建版本、设备型号、Android 与 WebView 版本。
-  - 已记录：构建版本 `v0.4.12`（`versionCode=135`，`mobile/dist/veyra-debug.apk`，`5,330,395` 字节，SHA-256 `c72de88029d5ddabaddf2e4325423ceb1709908d44cc2b1354acf5ffae587a2b`）；实测真机型号 `iQOO Neo 11 至尊版`、系统 `Android 17`、WebView `158.0.8127.92`。
+  - 已记录：最新构建版本 `v0.4.12`（`versionCode=136`，`mobile/dist/veyra-debug.apk`，`5,330,240` 字节，SHA-256 `162e7764ccb51661cafe089c26c48b886e820c611f001f79d620799fddad5847`；初轮真机实测于 `versionCode=135`）；实测真机型号 `iQOO Neo 11 至尊版`、系统 `Android 17`、WebView `158.0.8127.92`。
 - [x] 核对 APK 内脚本、样式和本地依赖，检查离线冷启动、导入、历史读取、前端卡渲染和触控。断网时仅验收本地功能，模型请求另接可达的测试接口。
   - 已验证：APK `assets/public/theater/` 共 25 项资产与 `app/web/static/theater/` 零差异；独立离线壳 `42/42` 资源 200 且零报错；真机（`iQOO Neo 11 至尊版` / `Android 17`）实测断网页面显示正常、状态栏正常渲染，联网发送与重新生成正常，彻底关闭 App 重启后聊天记录与副 API 均完整保留。过程中先修复了 `preset-types.js` 误拒 ST 官方 Chat Completion 预设的缺陷。
 - [ ] 分别验证手机连接 PC 服务与手机独立离线模式。使用同一份样本，对比 PC、手机联网和手机独立模式的请求、状态与重启恢复。
-  - 独立离线模式已真机与离线壳双通过（`江念` + `FemirisDS_11 (2)` 32/32 消息与参数同 PC/ST 1.19.1 零差异，真机发消息/重生成/重启保留聊天记录与副 API 通过）。
-  - 手机连 PC 在线模式真机实测暴露 2 处真实缺陷并已修复：1) `theater-ui.js` `onScriptButtonsChanged` 原直接清空 `#extensionsMenu.innerHTML`，导致江念脚本按钮抹掉了柏宝书入口；2) `st-compat-shim.js` `syncFromSession` 原每次重建 `ctx.chat` 数组对象且 `GENERATION_STARTED` 晚于 `generate_interceptor`、保存时未合并扩展写回的 `extra.bbs_leaf`，导致柏宝书首轮开场白摘要丢失进而触发积压拦截，且移动端隐藏了底部状态提示。已修复并补 `theater_bridge.test.js` 回归（8/8），待真机复测手机连 PC 在线模式后勾选。
+  - 手机连 PC 在线模式真机已复测通过：`343432a` 修复后在 `iQOO Neo 11 至尊版` 上确认江念场景下柏宝书按钮正常显示且首轮回复正常放行。
+  - 手机独立离线模式同样本 32/32 消息与参数已和 PC/ST 1.19.1 零差异，且真机发消息/重生成/重启保留记录与副 API 已通过；但用户同时反馈 v135 离线端柏宝书首轮未自动摘要（因旧版 `theater-ui.js` 在 `!offlineMode` 下跳过 `generate_interceptor`、缺少 `bootOnce` 等待与 `setCachedExtensionEnabled` 同步）。现已全量修复并构建 `v0.4.12 (136)`，待真机更新 v136 确认离线首轮自动摘要后勾选收口。
 
 **P0 收尾条件：** 以上四步有记录，阻断性缺陷清零，自动化回归通过。没有真机记录时保留“真机待验收”。
 
@@ -107,6 +107,6 @@ git diff --check
 | 合成卡 `P0-WB-Test` + `P0-Budget-Preset`（13 条长历史、1024 上限/256 预留、递增宏、禁用块）；ST 1.19.1 `82b64a45` vs Veyra `v0.4.12` | 第 7 轮发送 + 提示词查看器核验 | 保留系统块与第 7 轮最新输入，裁剪旧历史，展开 `{{incvar}}` 返回新值 `2` | 通过（最新输入保留、`trimmed=true, dropped=10, reserved=256`、原 15 条存档与变量零污染） | 待验证 | 离线 JS 同管线同步；真机待验收 | 1) 首处差异在 `MSG #0`：酒馆 `{{incvar}}/{{decvar}}` 返回递增/递减后的数值，Veyra 原返回空串；2) 酒馆真实 tokenizer 留 10 条、Veyra 估算留 9 条（1 条边界差，属 P2 精确计数范围） | 修复 `macro-engine.js` `inc/dec` 返回新值并同步更新 `theater_macros`/`theater_core`/`theater_formats` 用例 |
 | P0.3 取消/切会话/超时/500失败重试（`P03-慢脚本卡` 2400ms 延迟脚本 + `P03-干净对照卡`） | 等待回执时停止、切卡、超时+HTTP 500+重试 | 停止与切卡均不发模型请求、无迟到回调污染、预览不串旧会话；超时可见提示，500 不锁冷却，重试恢复 | 通过（停止与切卡均为 0 请求发出；对照卡 `vars=None`、预览提示未发起请求；日志见 `脚本回执超时`；500 未提前落盘冷却，重试 `has_SLOW_CD=True` 且正常回复） | 待验证 | 同源码已同步；真机待验收 | 审查发现 `theater-ui.js` 原未传 `AbortController.signal` 给 `broadcastToIframesAndWait`、等待期间未置 `streaming=true`、忽略超时返回值、重生成失败残留空候选槽位 | 修复 `theater-ui.js` 统一 `abortPendingGeneration`、`sessionEpoch` 防旧回调、传递 `signal` 与超时提示、重生成失败回滚空槽位 |
 | P0.3 双候选变量/世界书重载与伙伴隔离（`P03-双候选状态卡`） | 首轮 `1/2`、重生成 `2/2`、切回 `1/2` 改补丁为 `77/33`、切 `2/2` 刷新重载、切回 `1/2` 次轮发送、切回伙伴模式 | 两条候选变量与世界书计时独立恢复，编辑与重载后精准携带 `HP=77 GOLD=33` 且冷却生效，伙伴模式 0 剧场残留 | 通过（`swipeVariables={'0': 77/33, '1': 40/99}`、`loreTimers` 按候选分槽、次轮实发 `HP=77 GOLD=33` 且 `has_TREASURE=False`；切伙伴模式后剧场 iframe 数 `0`、0 提示词残留） | 真机待验收 | 同源码已同步；真机待验收 | 审查发现单条消息 `variables` 原未按 `swipe_id` 分槽，且分支未拷贝回滚后的 `chat_metadata` | 在 `theater-ui.js` 新增 `recordSwipeVariables`/`resolveSwipeVariables` 按候选分槽持久化与切候选/编辑回写，分支补齐 `chat_metadata` 继承 |
-| P0.4 APK 构建与真机复测（`v0.4.12` / `versionCode=135`；`iQOO Neo 11 至尊版` / `Android 17` / WebView `158.0.8127.92`；`江念` + `FemirisDS_11 (2)` + 柏宝书） | 真机断网/离线发送重生成/重启恢复 + 手机连 PC 在线模式 | 离线冷启动、状态栏、发送/重生成、重启保留聊天记录与副 API；连 PC 模式柏宝书入口常驻、首轮开场白自动摘要不丢叶子 | 同源已修复并回归通过 | 缺陷已修，待真机复测 | 通过（离线壳 32/32 一致；真机页面/状态栏/发送/重生成/重启保留记录与副 API 均通过） | 真机连 PC 模式暴露两处缺陷：1) `onScriptButtonsChanged` 清空 `#extensionsMenu.innerHTML` 抹掉柏宝书入口；2) `syncFromSession` 重建 `ctx.chat`、保存未合并 `bbs_leaf` 且 `GENERATION_STARTED` 晚于拦截器导致柏宝书首轮摘要丢失并拦截生成，移动端无可见提示 | 修复 `theater-ui.js` 按 `data-th-script-btn` 局部更新、对齐 `GENERATION_STARTED` 先于拦截器、新增移动端可见提示 `.th-toast`；修复 `st-compat-shim.js` 同会话原地同步 `ctx.chat` 与 `mergeIntoSession`；补 `theater_bridge.test.js` 回归（8/8） |
+| P0.4 APK 构建与真机复测（`v0.4.12` / `versionCode=135→136`；`iQOO Neo 11 至尊版` / `Android 17` / WebView `158.0.8127.92`；`江念` + `FemirisDS_11 (2)` + 柏宝书） | 真机断网/离线发送重生成/重启恢复 + 手机连 PC 在线模式 + 离线首轮摘要 | 离线冷启动、状态栏、发送/重生成、重启保留聊天记录与副 API；在线/离线均保留柏宝书入口且首轮开场白自动摘要 | 同源已修复并回归通过 | 通过（真机确认柏宝书按钮恢复且首轮正常回复） | 基础离线项通过（32/32 一致、发送/重生成/重启保留记录与副 API）；v136 离线首轮摘要待真机确认 | 1) `onScriptButtonsChanged` 清空 `#extensionsMenu.innerHTML` 抹掉柏宝书入口；2) `syncFromSession` 重建 `ctx.chat`、保存未合并 `bbs_leaf` 且 `GENERATION_STARTED` 晚于拦截器；3) 离线端原带 `!offlineMode` 门控跳过 `generate_interceptor` 且未等 `bootOnce` | 修复 `theater-ui.js`、`st-compat-shim.js`、`theater-extensions.js`（移除 `!offlineMode` 门控、生成前等待 `bootOnce`、同步 `setCachedExtensionEnabled`）；补 `theater_bridge.test.js` 回归（8/8）并重打 v136 APK（`162e7764…`） |
 
 **第一阶段参考：** [兼容路线图](THEATER-COMPATIBILITY.md) · [扩展兼容边界](THEATER-EXTENSIONS.md) · [格式与资源评估](THEATER-FORMATS.md)

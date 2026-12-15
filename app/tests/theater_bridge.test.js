@@ -183,4 +183,8 @@ test('theater-ui 脚本按钮仅更新自身标记节点不清空扩展菜单，
   const emitIdx = uiSrc.indexOf('stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED');
   const interceptIdx = uiSrc.indexOf('stCompat.runGenerateInterceptors(');
   assert.ok(emitIdx > 0 && interceptIdx > 0 && emitIdx < interceptIdx, 'GENERATION_STARTED 必须先于 generate_interceptor 触发');
+  assert.equal(uiSrc.includes('if (stCompat && extLoader && !offlineMode)'), false, '离线模式同样必须执行扩展 generate_interceptor');
+  assert.equal(uiSrc.includes('setCachedExtensionEnabled('), true);
+  const extSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-extensions.js'), 'utf8');
+  assert.equal(extSrc.includes('function setCachedExtensionEnabled('), true);
 });
