@@ -188,3 +188,43 @@ test('theater-ui 脚本按钮仅更新自身标记节点不清空扩展菜单，
   const extSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-extensions.js'), 'utf8');
   assert.equal(extSrc.includes('function setCachedExtensionEnabled('), true);
 });
+test('STCompat 支持 /sendas 柏宝书提示楼、/hide /unhide 与可见浮窗 toastr', async () => {
+  const shim = require('../web/static/theater/st-compat-shim.js');
+  const compat = shim.createCompatInstance();
+  const card = { id: 'card_jn', data: { name: '江念' } };
+  const sess = {
+    id: 'sess_toast',
+    chat_metadata: {},
+    messages: [
+      { id: 'm0', role: 'assistant', content: '开场白' },
+      { id: 'm1', role: 'user', content: '你好' },
+    ],
+  };
+  let renderedSendAs = null;
+  compat.configureHost({
+    onSendAsMessage: (msg, idx) => { renderedSendAs = { msg, idx }; },
+  });
+  compat.syncFromSession(sess, card, [card], { user_name: '风早神人' });
+  const ctx = compat.getContext();
+  const r1 = await ctx.executeSlashCommandsWithOptions('/sendas name="柏宝书" 【柏宝书】提示{{newline}}请先补摘未摘要楼层');
+  assert.equal(r1.ok, true);
+  assert.equal(ctx.chat.length, 3);
+  assert.equal(sess.messages.length, 3);
+  assert.equal(ctx.chat[2].name, '柏宝书');
+  assert.equal(ctx.chat[2].mes, '【柏宝书】提示\n请先补摘未摘要楼层');
+  assert.equal(renderedSendAs && renderedSendAs.idx, 2);
+  const r2 = await ctx.executeSlashCommandsWithOptions('/hide 0-1');
+  assert.equal(r2.ok, true);
+  assert.equal(ctx.chat[0].is_system, true);
+  assert.equal(ctx.chat[1].is_system, true);
+  assert.equal(ctx.chat[0].extra.bbs_hidden, true);
+  const r3 = await ctx.executeSlashCommandsWithOptions('/unhide 1');
+  assert.equal(r3.ok, true);
+  assert.equal(ctx.chat[1].is_system, false);
+  assert.equal(ctx.chat[1].extra.bbs_hidden, false);
+  // 验证全局 toastr 垫片接口完整且可安全调用
+  assert.equal(typeof globalThis.toastr.info, 'function');
+  assert.equal(typeof globalThis.toastr.warning, 'function');
+  assert.equal(typeof globalThis.toastr.error, 'function');
+  assert.equal(typeof globalThis.toastr.clear, 'function');
+});

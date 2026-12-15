@@ -27,13 +27,84 @@
         return prop === 'getContext' || (prop in stGetContext());
       },
     });
-    if (typeof root.toastr === 'undefined') {
-      root.toastr = {
-        info: (m) => console.info('[TheaterExt]', m),
-        success: (m) => console.info('[TheaterExt]', m),
-        warning: (m) => console.warn('[TheaterExt]', m),
-        error: (m) => console.error('[TheaterExt]', m),
+    function createToastrShim() {
+      const MAX_VISIBLE = 4;
+      const emitConsole = (level, title, msg) => {
+        const text = title ? `[${title}] ${msg}` : msg;
+        if (level === 'error') console.error('[TheaterExt]', text);
+        else if (level === 'warning') console.warn('[TheaterExt]', text);
+        else console.info('[TheaterExt]', text);
       };
+      const show = (level, rawMsg, rawTitle, opts) => {
+        const msg = String(rawMsg == null ? '' : rawMsg).trim();
+        const title = String(rawTitle == null ? '' : rawTitle).trim();
+        if (!msg && !title) return null;
+        emitConsole(level, title, msg);
+        if (typeof document === 'undefined' || !document.body) return null;
+        let stack = document.getElementById('veyra-toastr-stack');
+        if (!stack) {
+          stack = document.createElement('div');
+          stack.id = 'veyra-toastr-stack';
+          stack.className = 'veyra-toastr-stack';
+          stack.setAttribute('aria-live', 'polite');
+          document.body.appendChild(stack);
+        }
+        while (stack.children.length >= MAX_VISIBLE) {
+          stack.firstElementChild.remove();
+        }
+        const item = document.createElement('div');
+        item.className = `veyra-toastr-item is-${level}`;
+        item.setAttribute('role', level === 'error' || level === 'warning' ? 'alert' : 'status');
+        if (title) {
+          const tEl = document.createElement('div');
+          tEl.className = 'veyra-toastr-title';
+          tEl.textContent = title;
+          item.appendChild(tEl);
+        }
+        if (msg) {
+          const mEl = document.createElement('div');
+          mEl.className = 'veyra-toastr-msg';
+          mEl.textContent = msg;
+          item.appendChild(mEl);
+        }
+        const dismiss = () => {
+          if (!item.parentNode) return;
+          item.classList.remove('is-show');
+          setTimeout(() => { if (item.parentNode) item.remove(); }, 220);
+        };
+        item.addEventListener('click', dismiss);
+        stack.appendChild(item);
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => item.classList.add('is-show'));
+        } else {
+          item.classList.add('is-show');
+        }
+        const customMs = opts && typeof opts === 'object' ? Number(opts.timeOut) : NaN;
+        const duration = Number.isFinite(customMs) && customMs >= 0
+          ? customMs
+          : (level === 'warning' || level === 'error' ? 6500 : 4500);
+        if (duration > 0) {
+          setTimeout(dismiss, duration);
+        }
+        return item;
+      };
+      return {
+        info: (m, t, o) => show('info', m, t, o),
+        success: (m, t, o) => show('success', m, t, o),
+        warning: (m, t, o) => show('warning', m, t, o),
+        error: (m, t, o) => show('error', m, t, o),
+        clear: () => {
+          const stack = typeof document !== 'undefined' && document.getElementById('veyra-toastr-stack');
+          if (stack) stack.innerHTML = '';
+        },
+        remove: () => {
+          const stack = typeof document !== 'undefined' && document.getElementById('veyra-toastr-stack');
+          if (stack) stack.remove();
+        },
+      };
+    }
+    if (typeof root.toastr === 'undefined') {
+      root.toastr = createToastrShim();
     }
     // 轻量零依赖 jQuery($) 垫片：供柏宝书等 Shadow DOM 扩展使用 $(fn) / $(sel).append/on/hide
     if (typeof root.$ === 'undefined' && typeof document !== 'undefined') {
@@ -1252,6 +1323,76 @@
       generateRaw,
       substituteParams,
       executeSlashCommandsWithOptions: async (command, options) => {
+        const rawCmd = String(command == null ? '' : command).trim();
+        // 优先处理扩展常用宿主命令：/sendas（柏宝书拦截提示楼）与 /hide /unhide（窗口隐藏楼层）
+        const sendAsMatch = rawCmd.match(/^\/sendas(?:\s+([\s\S]*))?$/i);
+        if (sendAsMatch) {
+          let rest = String(sendAsMatch[1] || '').trim();
+          let speaker = getCharName();
+          // 解析前导命名参数（name="..." / name=... / avatar="..."）
+          let parsing = true;
+          while (parsing && rest) {
+            const quoted = rest.match(/^(name|avatar|compact|at)=("([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)')(?:\s+|$)/i);
+            if (quoted) {
+              const key = quoted[1].toLowerCase();
+              const val = (quoted[3] !== undefined ? quoted[3] : quoted[4]).replace(/\\(["'\\])/g, '$1');
+              if (key === 'name' && val.trim()) speaker = val.trim();
+              rest = rest.slice(quoted[0].length);
+              continue;
+            }
+            const bare = rest.match(/^(name|avatar|compact|at)=([^\s]+)(?:\s+|$)/i);
+            if (bare) {
+              if (bare[1].toLowerCase() === 'name' && bare[2].trim()) speaker = bare[2].trim();
+              rest = rest.slice(bare[0].length);
+              continue;
+            }
+            parsing = false;
+          }
+          const expanded = substituteParams(rest.replace(/\{\{\s*newline\s*\}\}/gi, '\n')).trim();
+          if (!expanded) return { pipe: '', value: '', ok: true };
+          const sess = host.activeSession;
+          const now = Date.now();
+          const newMsg = {
+            id: `m_sendas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            role: 'assistant',
+            name: speaker,
+            content: expanded,
+            swipes: [expanded],
+            swipe_id: 0,
+            created_at: now,
+            extra: {},
+          };
+          if (sess && Array.isArray(sess.messages)) {
+            sess.messages.push(newMsg);
+          }
+          const stMsg = toStMessage(newMsg);
+          chatArray.push(stMsg);
+          if (typeof host.onSendAsMessage === 'function') {
+            try {
+              await host.onSendAsMessage(newMsg, chatArray.length - 1);
+            } catch (_) { /* 渲染回调异常不影响返回 */ }
+          }
+          return { pipe: expanded, value: expanded, ok: true };
+        }
+        const hideMatch = rawCmd.match(/^\/(hide|unhide)\s+([0-9]+(?:\s*-\s*[0-9]+)?)$/i);
+        if (hideMatch) {
+          const isHide = hideMatch[1].toLowerCase() === 'hide';
+          const parts = hideMatch[2].split('-').map((n) => parseInt(n.trim(), 10));
+          const start = Math.max(0, parts[0]);
+          const end = Math.min(chatArray.length - 1, parts.length > 1 ? parts[1] : start);
+          for (let i = start; i <= end; i += 1) {
+            if (chatArray[i]) {
+              chatArray[i].is_system = isHide;
+              chatArray[i].extra = Object.assign({}, chatArray[i].extra || {}, { bbs_hidden: isHide });
+            }
+            if (host.activeSession && Array.isArray(host.activeSession.messages) && host.activeSession.messages[i]) {
+              const target = host.activeSession.messages[i];
+              target.extra = Object.assign({}, target.extra || {}, { bbs_hidden: isHide });
+            }
+          }
+          return { pipe: '', value: '', ok: true };
+        }
+
         const engine = (root && root.VeyraTheater && root.VeyraTheater.stscript)
           || (typeof require === 'function' ? (() => { try { return require('./stscript-engine.js'); } catch (_) { return null; } })() : null);
         if (!engine || typeof engine.execute !== 'function') return { pipe: '', ok: false, error: '未加载 STscript 引擎' };

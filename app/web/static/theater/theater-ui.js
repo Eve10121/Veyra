@@ -1125,9 +1125,10 @@
         ? `<button type="button" data-act="regen" data-idx="${idx}" title="重新生成并保留原候选">重生成</button>`
         : '';
 
+      const speakerLabel = isUser ? userName : (msg.name || charName);
       return (
         `<div class="th-row ${isUser ? 'is-user' : 'is-char'}" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
-          `<div class="th-row-speaker">${esc(isUser ? userName : charName)}</div>` +
+          `<div class="th-row-speaker">${esc(speakerLabel)}</div>` +
           `<div class="th-bubble">${bodyHtml}</div>` +
           '<div class="th-msg-bar">' +
             swipeHtml +
@@ -1230,9 +1231,15 @@
         }
       }
 
-      function showStageToast(text, tone) {
+      function showStageToast(text, tone, title) {
         const msg = String(text || '').trim();
         if (!msg) return;
+        const t = typeof window !== 'undefined' ? window.toastr : null;
+        const level = tone === 'error' ? 'error' : (tone === 'info' ? 'info' : (tone === 'success' ? 'success' : 'warning'));
+        if (t && typeof t[level] === 'function') {
+          t[level](msg, title || '剧场提示');
+          return;
+        }
         const stage = document.getElementById('thStage');
         if (!stage) return;
         let toastEl = stage.querySelector('.th-toast');
@@ -1250,6 +1257,15 @@
           toastEl.classList.remove('is-show');
         }, 5500);
         toastEl.onclick = () => toastEl.classList.remove('is-show');
+      }
+
+      if (stCompat && typeof stCompat.configureHost === 'function') {
+        stCompat.configureHost({
+          onSendAsMessage: async (msg, idx) => {
+            if (!session || !msg) return;
+            upsertMessageRow(card, session, msg, idx, { charName, userName }, true);
+          },
+        });
       }
 
       async function runGeneration(targetMsgIndex, runOpts) {
@@ -1289,6 +1305,7 @@
           const interceptors = extLoader.getEnabledInterceptors();
           if (interceptors.length) {
             if (statusEl) statusEl.textContent = '扩展处理中（如摘要与记忆同步）…';
+            const beforeLen = Array.isArray(session.messages) ? session.messages.length : 0;
             const interceptRes = await stCompat.runGenerateInterceptors(interceptors, genType);
             if (genCtrl.signal.aborted || isStale()) {
               if (!isStale()) {
@@ -1305,10 +1322,16 @@
               state.streaming = false;
               state.genAbortController = null;
               updateSendBtn();
-              const abortMsg = '已由剧场扩展中止本次生成（请打开 ⋯ 里的扩展面板检查未摘要楼层）';
+              if (Array.isArray(session.messages) && session.messages.length !== beforeLen) {
+                try {
+                  state.activeSession = await storage().saveSession(session);
+                  session = state.activeSession;
+                } catch (_) { /* 保存提示楼失败不阻断提示 */ }
+              }
+              const abortMsg = '本次回复已被剧场扩展拦截（请打开 ⋯ 里的柏宝书补摘未摘要楼层后重试）';
               pushHelperLog('warn', '扩展拦截', abortMsg);
               if (statusEl) statusEl.textContent = abortMsg;
-              showStageToast(abortMsg, 'warn');
+              showStageToast(abortMsg, 'warning', '回复已被扩展拦截');
               return;
             }
           }

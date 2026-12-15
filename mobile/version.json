@@ -1,5 +1,5 @@
 {
-    "versionCode":  136,
+    "versionCode":  137,
     "versionName":  "0.4.12",
-    "notes":  "修复柏宝书按钮被脚本按钮清空、首轮开场白自动摘要及离线模式扩展拦截器同步"
+    "notes":  "补齐扩展浮窗通知 toastr、/sendas 柏宝书拦截提示楼与 /hide 楼层隐藏"
 }
