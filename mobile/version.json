@@ -1,5 +1,5 @@
 {
-    "versionCode":  137,
+    "versionCode":  138,
     "versionName":  "0.4.12",
-    "notes":  "补齐扩展浮窗通知 toastr、/sendas 柏宝书拦截提示楼与 /hide 楼层隐藏"
+    "notes":  "修复柏宝书首轮摘要 1.5s 定时落盘抹掉流式助手消息导致空回复的竞态缺陷"
 }

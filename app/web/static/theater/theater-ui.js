@@ -490,7 +490,7 @@
             : null,
           saveSessionFn: async (sess) => {
             const saved = await storage().saveSession(sess);
-            state.activeSession = saved;
+            if (!state.streaming) state.activeSession = saved;
             return saved;
           },
           reloadChatFn: async () => {
@@ -1449,6 +1449,7 @@
           targetMsg.swipes.push('');
           targetMsg.swipe_id = targetMsg.swipes.length - 1;
           targetMsg.content = '';
+          targetMsg._streaming = true;
         } else {
           targetMsg = {
             id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1457,6 +1458,7 @@
             swipes: [''],
             swipe_id: 0,
             created_at: Date.now(),
+            _streaming: true,
           };
           session.messages.push(targetMsg);
         }
@@ -1548,6 +1550,7 @@
             }
             if (isStale()) return;
             if (state.genAbortController === genCtrl) state.genAbortController = null;
+            delete targetMsg._streaming;
             targetMsg.content = storedText;
             if (finalReasoning) targetMsg.reasoning = finalReasoning;
             if (Array.isArray(targetMsg.swipes)) {
@@ -1557,15 +1560,20 @@
             const wasEmpty = !storedText;
             if (wasEmpty) {
               rollbackEmptyTarget();
-            } else if (varUtils) {
-              const floorIdx = session.messages.indexOf(targetMsg);
-              const prevVars = getFloorVariablesBefore(session, floorIdx >= 0 ? floorIdx : session.messages.length);
-              const updated = varUtils.applyUpdateVariableBlock(prevVars, finalText);
-              recordSwipeVariables(targetMsg, updated.variables);
-              if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
-                session.chat_metadata = {};
+            } else {
+              if (typeof targetMsgIndex !== 'number' && session.messages.indexOf(targetMsg) < 0) {
+                session.messages.push(targetMsg);
               }
-              session.chat_metadata.variables = cloneVarsObj(updated.variables);
+              if (varUtils) {
+                const floorIdx = session.messages.indexOf(targetMsg);
+                const prevVars = getFloorVariablesBefore(session, floorIdx >= 0 ? floorIdx : session.messages.length);
+                const updated = varUtils.applyUpdateVariableBlock(prevVars, finalText);
+                recordSwipeVariables(targetMsg, updated.variables);
+                if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+                  session.chat_metadata = {};
+                }
+                session.chat_metadata.variables = cloneVarsObj(updated.variables);
+              }
             }
             if (!aborted && !wasEmpty && req.loreState) {
               T.lorebook.recordSwipeTimers(targetMsg, req.loreState, session.messages.indexOf(targetMsg));
@@ -1607,12 +1615,12 @@
               stCompat.emit(stCompat.EVENT_TYPES.CHARACTER_MESSAGE_RENDERED, msgIdx);
               stCompat.emit(stCompat.EVENT_TYPES.GENERATION_ENDED, session.messages.length);
             }
-            if (statusEl) {
-              if (wasEmpty && !aborted) {
-                statusEl.textContent = '模型返回了空内容（未输出正文或工具参数），请点重生成或检查模型设置';
-              } else {
-                statusEl.textContent = aborted ? '已停止生成' : 'Enter 发送 · Shift+Enter 换行';
-              }
+            if (wasEmpty && !aborted) {
+              const emptyMsg = '模型返回了空内容（未输出正文或工具参数），请点重生成或检查模型设置';
+              if (statusEl) statusEl.textContent = emptyMsg;
+              showStageToast(emptyMsg, 'warning', '空回复提示');
+            } else if (statusEl) {
+              statusEl.textContent = aborted ? '已停止生成' : 'Enter 发送 · Shift+Enter 换行';
             }
           },
           async onError(err) {
@@ -1620,12 +1628,16 @@
             state.streaming = false;
             state.activeRequestId = '';
             if (state.genAbortController === genCtrl) state.genAbortController = null;
+            if (targetMsg) delete targetMsg._streaming;
             updateSendBtn();
             rollbackEmptyTarget();
+            if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STOPPED);
             if (typeof targetMsgIndex === 'number' || (targetMsg && targetMsg.content)) {
               renderMessages(card, session, { charName, userName, preserveScroll: true });
             }
-            if (statusEl) statusEl.textContent = `生成失败：${err.message || err}`;
+            const errMsg = `生成失败：${err.message || err}`;
+            if (statusEl) statusEl.textContent = errMsg;
+            showStageToast(errMsg, 'error', '生成失败');
           },
         });
         } catch (err) {
@@ -1633,12 +1645,16 @@
           state.streaming = false;
           state.activeRequestId = '';
           if (state.genAbortController === genCtrl) state.genAbortController = null;
+          if (targetMsg) delete targetMsg._streaming;
           updateSendBtn();
           rollbackEmptyTarget();
+          if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STOPPED);
           if (typeof targetMsgIndex === 'number' || (targetMsg && targetMsg.content)) {
             renderMessages(card, session, { charName, userName, preserveScroll: true });
           }
-          if (statusEl) statusEl.textContent = `生成异常：${(err && err.message) || err}`;
+          const errMsg = `生成异常：${(err && err.message) || err}`;
+          if (statusEl) statusEl.textContent = errMsg;
+          showStageToast(errMsg, 'error', '生成异常');
         }
       }
 

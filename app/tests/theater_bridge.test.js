@@ -228,3 +228,45 @@ test('STCompat 支持 /sendas 柏宝书提示楼、/hide /unhide 与可见浮窗
   assert.equal(typeof globalThis.toastr.error, 'function');
   assert.equal(typeof globalThis.toastr.clear, 'function');
 });
+test('流式生成期间柏宝书定时 ctx.saveChat 落盘 bbs_leaf 时，绝不抹掉正在流式的助手消息', async () => {
+  const shim = require('../web/static/theater/st-compat-shim.js');
+  const compat = shim.createCompatInstance();
+  const card = { id: 'card_jn', data: { name: '江念' } };
+  const sess = {
+    id: 'sess_midstream',
+    chat_metadata: {},
+    messages: [
+      { id: 'm0', role: 'assistant', content: '开场白正文' },
+      { id: 'm1', role: 'user', content: '你好，江念。' },
+    ],
+  };
+  let savedSnapshots = [];
+  compat.configureHost({
+    saveSessionFn: async (s) => {
+      savedSnapshots.push(JSON.parse(JSON.stringify(s)));
+      return JSON.parse(JSON.stringify(s));
+    },
+  });
+  compat.syncFromSession(sess, card, [card], { user_name: '风早神人' });
+  const ctx = compat.getContext();
+  // 主回复开始流式，往 session.messages 推入 _streaming 占位消息
+  const targetMsg = { id: 'm2', role: 'assistant', content: '半截回复', swipes: ['半截回复'], swipe_id: 0, _streaming: true };
+  sess.messages.push(targetMsg);
+  // 1500ms 后柏宝书 scheduleLeafFlush 触发 ctx.saveChat()
+  ctx.chat[0].extra = { ...(ctx.chat[0].extra || {}), bbs_leaf: { id: 'leaf_0', delta: { time: '08:30' }, swipe: 0 } };
+  await ctx.saveChat();
+  // 正在流式的 targetMsg 必须仍留在 sess.messages 里，且引用不断开
+  assert.equal(sess.messages.indexOf(targetMsg), 2, '流式期间 ctx.saveChat 不能删掉正在流式的 targetMsg');
+  assert.equal(sess.messages[0].extra.bbs_leaf.id, 'leaf_0');
+  // 写入磁盘的快照包含 bbs_leaf 且不提前落盘未完成的 _streaming 占位
+  assert.equal(savedSnapshots.length, 1);
+  assert.equal(savedSnapshots[0].messages.length, 2);
+  assert.equal(savedSnapshots[0].messages[0].extra.bbs_leaf.id, 'leaf_0');
+  // 流式完成后合并扩展数据，3 条消息与 bbs_leaf 全部完整保留
+  targetMsg.content = '完整首轮回复';
+  delete targetMsg._streaming;
+  compat.mergeIntoSession(sess);
+  assert.equal(sess.messages.length, 3);
+  assert.equal(sess.messages[0].extra.bbs_leaf.id, 'leaf_0');
+  assert.equal(sess.messages[2].content, '完整首轮回复');
+});

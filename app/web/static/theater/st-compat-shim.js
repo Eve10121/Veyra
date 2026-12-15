@@ -1100,52 +1100,81 @@
 
     function applyChatArrayBackToSession() {
       const sess = host.activeSession;
-      if (!sess) return;
-      const prevById = new Map((sess.messages || []).map((m) => [m.id, m]));
-      sess.messages = chatArray.map((stMsg, idx) => {
-        const orig = (stMsg.id && prevById.get(stMsg.id)) || (sess.messages && sess.messages[idx]) || {};
-        const role = stMsg.is_user ? 'user' : (stMsg.is_system ? 'system' : 'assistant');
+      if (!sess) return null;
+      const curMsgs = Array.isArray(sess.messages) ? sess.messages : [];
+      const streamingTail = curMsgs.filter((m) => m && m._streaming);
+      const prevById = new Map(curMsgs.filter((m) => m && m.id).map((m) => [m.id, m]));
+      const synced = chatArray.map((stMsg, idx) => {
+        const orig = (stMsg.id && prevById.get(stMsg.id)) || curMsgs[idx] || null;
+        const origRole = orig && orig.role;
+        const role = stMsg.is_user
+          ? 'user'
+          : (stMsg.is_system ? (origRole === 'user' || origRole === 'assistant' ? origRole : 'system') : 'assistant');
         const mesText = String(stMsg.mes || '');
-        let swipes = Array.isArray(stMsg.swipes) && stMsg.swipes.length ? stMsg.swipes.map((s) => String(s || '')) : null;
-        let swipeId = swipes ? Math.max(0, Math.min(swipes.length - 1, Number(stMsg.swipe_id) || 0)) : 0;
+        const swipes = Array.isArray(stMsg.swipes) && stMsg.swipes.length ? stMsg.swipes.map((s) => String(s || '')) : null;
+        const swipeId = swipes ? Math.max(0, Math.min(swipes.length - 1, Number(stMsg.swipe_id) || 0)) : 0;
         if (swipes) {
           swipes[swipeId] = mesText;
         }
-        const merged = Object.assign({}, orig, {
-          id: orig.id || stMsg.id || `m_${Date.now()}_${idx}`,
+        const mergedExtra = mergeExtraPreserveExtension(orig && orig.extra, stMsg.extra);
+        if (orig && typeof orig === 'object' && !orig._streaming) {
+          orig.id = orig.id || stMsg.id || `m_${Date.now()}_${idx}`;
+          orig.role = role;
+          orig.content = mesText;
+          orig.name = stMsg.name || orig.name;
+          orig.send_date = stMsg.send_date || orig.send_date;
+          orig.extra = mergedExtra;
+          if (swipes) {
+            orig.swipes = swipes;
+            orig.swipe_id = swipeId;
+          }
+          return orig;
+        }
+        const merged = {
+          id: stMsg.id || `m_${Date.now()}_${idx}`,
           role,
           content: mesText,
-          name: stMsg.name || orig.name,
-          send_date: stMsg.send_date || orig.send_date,
-          extra: (stMsg.extra && typeof stMsg.extra === 'object') ? Object.assign({}, stMsg.extra) : {},
-        });
-        if (orig.variables && typeof orig.variables === 'object') {
-          merged.variables = cloneDeep(orig.variables);
-        }
+          name: stMsg.name,
+          send_date: stMsg.send_date,
+          extra: mergedExtra,
+        };
         if (swipes) {
           merged.swipes = swipes;
           merged.swipe_id = swipeId;
         }
         return merged;
       });
+      const syncedIds = new Set(synced.map((m) => m && m.id).filter(Boolean));
+      const keptStreaming = streamingTail.filter((m) => !m.id || !syncedIds.has(m.id));
+      sess.messages = synced.concat(keptStreaming);
       sess.chat_metadata = chatMetadata;
+      return Object.assign({}, sess, {
+        messages: synced,
+      });
     }
 
     async function saveChat() {
       if (!host.activeSession) return;
-      applyChatArrayBackToSession();
-      if (typeof host.saveSessionFn === 'function') {
-        const saved = await host.saveSessionFn(host.activeSession);
-        if (saved) host.activeSession = saved;
+      const snapshot = applyChatArrayBackToSession();
+      const hasStreaming = Array.isArray(host.activeSession.messages)
+        && host.activeSession.messages.some((m) => m && m._streaming);
+      if (snapshot && typeof host.saveSessionFn === 'function') {
+        const saved = await host.saveSessionFn(snapshot);
+        if (saved && !hasStreaming) host.activeSession = saved;
       }
     }
 
     async function saveMetadata() {
       if (!host.activeSession) return;
       host.activeSession.chat_metadata = chatMetadata;
+      const curMsgs = Array.isArray(host.activeSession.messages) ? host.activeSession.messages : [];
+      const hasStreaming = curMsgs.some((m) => m && m._streaming);
+      const snapshot = hasStreaming
+        ? Object.assign({}, host.activeSession, { messages: curMsgs.filter((m) => !(m && m._streaming)) })
+        : host.activeSession;
       if (typeof host.saveSessionFn === 'function') {
-        const saved = await host.saveSessionFn(host.activeSession);
-        if (saved) host.activeSession = saved;
+        const saved = await host.saveSessionFn(snapshot);
+        if (saved && !hasStreaming) host.activeSession = saved;
       }
     }
 
