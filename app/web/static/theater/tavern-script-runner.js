@@ -262,6 +262,8 @@
       scriptId: String((primary && primary.id) || ''),
       scriptName: String((primary && primary.name) || ''),
       scriptIds: scripts.map((sc) => String((sc && sc.id) || '')),
+      scriptButtons: scripts.flatMap(sc => sc.button?.enabled !== false && Array.isArray(sc.button?.buttons)
+        ? sc.button.buttons : []),
     });
     const bridgeTag = typeof buildInlineBridge === 'function'
       ? buildInlineBridge(frameId, snap)
@@ -377,6 +379,7 @@
     function destroyAll() {
       for (const frame of activeFrames) {
         try { frame.remove(); } catch (_) { /* 忽略 */ }
+        root.VeyraTheater?.regexRenderer?.releaseScriptFrame?.(frame);
       }
       activeFrames = [];
       activeScriptTotal = 0;
@@ -428,14 +431,10 @@
         : (card ? extractScriptsFromContainer(card, 'th_card') : { scripts: [] });
       const cardScripts = filterRunnable(parsedCard.scripts);
 
-      const sig = [
-        (card && card.id) || '',
-        (session && session.id) || '',
-        globalScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
-        presetScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
-        worldbookScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
-        cardScripts.map((s) => `${s.id}:${s.content.length}`).join(','),
-      ].join('|');
+      // 同长度的脚本改动、声明式按钮或信任开关变化也要销毁旧沙盒。
+      const sig = JSON.stringify([card?.id, session?.id, !!card?.data?.extensions?.veyra_trusted,
+        ...[globalScripts, presetScripts, worldbookScripts, cardScripts].map(group =>
+          group.map(s => [s.id, s.name, s.content, s.button]))]);
 
       if (!forceReload && sig && sig === currentKey && activeFrames.length > 0) {
         return activeFrames.length;

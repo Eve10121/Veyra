@@ -27,6 +27,8 @@
     user_name: '你',
     user_persona: '',
     system_override: '',
+    prefer_character_prompt: true,
+    prefer_character_jailbreak: true,
     regex_scripts: [],
     active_preset_id: '',
     personas: [],
@@ -593,6 +595,8 @@
           user_name: 'user_name' in payload ? (String(payload.user_name || '').trim() || '你') : cur.user_name,
           user_persona: 'user_persona' in payload ? String(payload.user_persona || '') : cur.user_persona,
           system_override: 'system_override' in payload ? String(payload.system_override || '') : cur.system_override,
+          prefer_character_prompt: (payload.prefer_character_prompt ?? cur.prefer_character_prompt) !== false,
+          prefer_character_jailbreak: (payload.prefer_character_jailbreak ?? cur.prefer_character_jailbreak) !== false,
           regex_scripts: Array.isArray(payload.regex_scripts) ? payload.regex_scripts : cur.regex_scripts,
           active_preset_id: 'active_preset_id' in payload
             ? String(payload.active_preset_id || '').trim()

@@ -2579,7 +2579,148 @@ function buildFakePngWithTextChunk(keyword, text) {
     assert.ok(dlg.includes('<code>“不变”</code>'), '行内代码内的引号不应被包裹');
   }
 
-  console.log('ok theater_core: 55/55 passed');
+  // 56. 显式深度 0、短历史及触发类型必须体现在最终请求里。
+  {
+    const session = { messages: ['a', 'b', 'c', 'd', 'e'].map(content => ({ role: 'user', content })) };
+    const depth = (id, n, order = 100) => ({ identifier: id, content: id, injection_position: 1, injection_depth: n, injection_order: order });
+    const preset = { prompts: [
+      { identifier: 'chatHistory', marker: true }, depth('default'), depth('zero', 0, 110), depth('string', '0', 90),
+      { ...depth('regen', 0, 80), injection_trigger: ['regenerate'] },
+      { identifier: 'continue', content: 'continue', injection_trigger: ['continue'] },
+      { identifier: 'common', content: 'common', injection_trigger: [] },
+    ] };
+    const build = (generationType, history = session) => pipeline.buildTheaterRequest({ preset, session: history, generationType,
+      extensionPrompts: [{ value: 'extension', depth: 0 }] }).messages.map(x => x.content);
+    const expected = ['a', 'default', 'b', 'c', 'd', 'e', 'zero', 'extension', 'string'];
+    assert.deepStrictEqual(build(), [...expected, 'common']);
+    assert.deepStrictEqual(build('regenerate'), [...expected, 'regen', 'common']);
+    assert.deepStrictEqual(build('continue'), [...expected, 'continue', 'common']);
+    for (const type of ['swipe', 'quiet', 'impersonate']) assert.deepStrictEqual(build(type, { messages: [] }), ['default', 'zero', 'extension', 'string', 'common']);
+  }
+
+  // 57. 角色提示覆盖保留 original，两个开关独立，不能绕过禁用或禁止覆盖。
+  {
+    const card = { data: { name: 'Alex', system_prompt: 'card:{{original}}', post_history_instructions: 'post:{{original}}',
+      extensions: { depth_prompt: { prompt: 'note:{{char}}', role: 'assistant', depth: 0 } } } };
+    const preset = { prompts: [{ identifier: 'main', content: 'main:{{char}}' }, { identifier: 'chatHistory' }, { identifier: 'jailbreak', content: 'tail' }] };
+    const session = { messages: [{ role: 'user', content: 'hello' }] };
+    const run = (settings, selected = preset) => pipeline.buildTheaterRequest({ card, session, preset: selected, settings }).messages;
+    const contents = settings => run(settings).map(m => m.content);
+    assert.deepStrictEqual(contents(), ['card:main:Alex', 'hello', 'note:Alex', 'post:tail']);
+    assert.deepStrictEqual(contents({ prefer_character_prompt: false }), ['main:Alex', 'hello', 'note:Alex', 'post:tail']);
+    assert.deepStrictEqual(contents({ prefer_character_jailbreak: false }), ['card:main:Alex', 'hello', 'note:Alex', 'tail']);
+    for (const selected of [preset, null]) {
+      const messages = run({}, selected);
+      assert.deepStrictEqual(messages.filter(m => m.content === 'note:Alex'), [{ role: 'assistant', content: 'note:Alex' }]);
+      assert(!JSON.stringify(messages).includes('{{original}}'));
+    }
+    preset.prompts[0].forbid_overrides = true;
+    preset.prompts[2].enabled = false;
+    assert.deepStrictEqual(contents(), ['main:Alex', 'hello', 'note:Alex']);
+    assert.strictEqual(preset.prompts[0].content, 'main:{{char}}');
+  }
+
+  // 58. 内嵌世界书的完整位置保存在 extensions，外层 after_char 只是兼容值。
+  {
+    const lore = require(path.join(theaterDir, 'lorebook-engine.js'));
+    const entries = [
+      { content: 'before', constant: true, position: 'after_char', extensions: { position: 0 } },
+      { content: 'depth', constant: true, position: 'after_char', extensions: { position: 4, depth: 0, role: 2 } },
+      { content: 'top', constant: true, extensions: { position: 2 } },
+      { content: 'bottom', constant: true, extensions: { position: 3 } },
+      { content: 'case', keys: ['ABC'], extensions: { case_sensitive: true } },
+      { content: 'all', keys: ['abc'], selective: true, secondary_keys: ['one','two'], extensions: { selectiveLogic: 3 } },
+    ];
+    const card = { id: 'test', data: { name: 'Alex', character_book: { entries } } };
+    const session = { messages: [{ role: 'user', content: 'abc one' }] };
+    const book = lore.extractCardLorebook(card);
+    const preset = { prompts: ['worldInfoBefore','worldInfoAfter','chatHistory'].map(identifier => ({ identifier, marker: true })) };
+    for (const lorebooks of [[], [book]]) {
+      for (const selected of [preset, null]) {
+        const { messages } = pipeline.buildTheaterRequest({ session, card, lorebooks, preset: selected });
+        assert.deepStrictEqual(messages.at(-1), { role: 'assistant', content: 'depth' });
+        const text = messages.map(m => m.content).join('\n');
+        for (const word of ['before','top','bottom']) assert.strictEqual(text.split(word).length, 2);
+        assert(text.indexOf('top') < text.indexOf('bottom'));
+        assert(!text.includes('case') && !text.includes('all'));
+      }
+    }
+    const match = lore.evaluateLorebooks({ card, messages: [{ role: 'user', content: 'ABC one two' }] });
+    assert.deepStrictEqual(match.beforeChar, ['before', 'case', 'all']);
+  }
+
+  // 59. 采样预设与完整预设的回退一致，数值 0 不等同于未设置。
+  {
+    const engine = require(path.join(theaterDir, 'preset-engine.js'));
+    const settings = { temperature: 1, top_p: 0.84, max_tokens: 1600 };
+    for (const prompts of [[], [{ identifier: 'chatHistory' }]]) {
+      const preset = engine.parseSillyTavernPreset({ prompts, temperature: 0, top_p: null, max_tokens: '', top_k: 34, frequency_penalty: 0, presence_penalty: -0.2 });
+      const { sampling, messages } = pipeline.buildTheaterRequest({ settings, preset });
+      const expected = { temperature: 0, top_p: 0.84, max_tokens: 1600, top_k: 34, frequency_penalty: 0, presence_penalty: -0.2 };
+      assert.deepStrictEqual(sampling, expected);
+      const cfg = { ...settings, base_url: 'https://example.invalid', model: 'test' };
+      const { body } = offlineMod.buildDirectRequest(cfg, '', messages, sampling);
+      for (const [k,v] of Object.entries(expected)) assert.strictEqual(body[k], v);
+      preset.max_tokens = 0;
+      const unlimited = pipeline.buildTheaterRequest({ settings, preset }).sampling;
+      assert.strictEqual(unlimited.max_tokens, 0);
+      assert(!('max_tokens' in offlineMod.buildDirectRequest(cfg, '', messages, unlimited).body));
+    }
+  }
+
+  // 60. 上下文上限只裁剪本次请求，保留系统定义和最新消息，不改写原会话。
+  {
+    const messages = Array.from({ length: 100 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `h${i}-` + 'x'.repeat(1000) }));
+    const session = { messages: messages.map(m => ({ ...m })) };
+    const req = pipeline.buildTheaterRequest({ session, settings: { max_context: 512, max_tokens: 64 }, card: { data: { name: 'A', description: 'D' } } });
+    assert(req.context.trimmed);
+    assert(req.messages.length < messages.length);
+    assert(req.messages[0].content.includes('[角色名]'));
+    assert(req.messages.at(-1).content.includes('h99'));
+    assert.strictEqual(session.messages.length, 100);
+  }
+
+  // 61. 变量、随机和递增宏只作用于本轮临时上下文，支持连续展开。
+  {
+    const out = pipeline.replaceMacros('{{setvar::m::42}}{{incvar::m}}{{getvar::m}}/{{setglobalvar::g::ok}}{{getglobalvar::g}}/{{pick::a::b}}/{{roll::1d1}}', { random: () => 0, macroVars: {}, globalMacroVars: {} });
+    assert.strictEqual(out, '43/ok/a/1');
+    assert.strictEqual(pipeline.replaceMacros('{{getvar::m}}', { macroVars: {}, globalMacroVars: {} }), '');
+  }
+
+  // 62. 后置指令不能挤掉最新输入。超限应在发送前报错，预览仍保留必要块。
+  {
+    const preset = { max_context: 512, max_tokens: 64, prompts: [
+      { identifier: 'main', content: 'rules' }, { identifier: 'charDescription' }, { identifier: 'dialogueExamples' },
+      { identifier: 'chatHistory' }, { identifier: 'jailbreak', content: 'tail' }] };
+    const card = { data: { description: 'keep', mes_example: 'x'.repeat(3000) } };
+    const session = { messages: [{ role: 'user', content: 'old' }, { role: 'assistant', content: 'x'.repeat(3000) }, { role: 'user', content: 'latest' }] };
+    const build = () => pipeline.buildTheaterRequest({ preset, card, session });
+    assert.deepStrictEqual(build().messages.map(m => m.content), ['rules', 'keep', 'latest', 'tail']);
+    assert.strictEqual(build().context.dropped, 3);
+    session.messages.at(-1).content = '最新'.repeat(500);
+    assert(build().context.overBudget);
+    assert.equal(build().messages.at(-2).content, session.messages.at(-1).content);
+    session.messages = [];
+    assert.equal(build().context.overBudget, false);
+    preset.prompts[3].enabled = false;
+    assert(build().context.diagnostics.some(d => d.includes('chatHistory')));
+  }
+  // 63. 同一请求内共享宏状态，下一次生成从相同冻结输入重新求值。
+  {
+    const session = { chat_metadata: { global_variables: Object.freeze({ g: 1 }) } };
+    const card = { data: { name: 'Alex', description: 'town', character_book: { entries: [
+      { constant: true, content: 'secret', extensions: { position: 7, outlet_name: 'info' } },
+      { constant: true, content: 'top', extensions: { position: 5 } },
+      { constant: true, content: 'bottom', extensions: { position: 6 } }] }, mes_example: 'sample' } };
+    const preset = { prompts: [{ identifier: 'main', content: '{{incglobalvar::g}}{{if description}}{{charDescription}} {{outlet::info}}{{/if}}' },
+      { identifier: 'custom', content: '{{getglobalvar::g}}' }, { identifier: 'dialogueExamples' }, { identifier: 'chatHistory' }] };
+    for (let i = 0; i < 2; i++) {
+      const req = pipeline.buildTheaterRequest({ session, card, preset });
+      assert.deepStrictEqual(req.messages.map(m => m.content), ['town secret','2','top','sample','bottom']);
+      assert.equal(session.chat_metadata.global_variables.g, 1);
+    }
+  }
+  console.log('ok theater_core: 63/63 passed');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

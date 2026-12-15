@@ -1834,10 +1834,6 @@ body:not(.mode-theater) #extensionsMenu {
   display: none;
 }
 
-.th-sheet-connect {
-  display: none;
-}
-
 /* 6. 移动端紧凑阅读布局（收起顶栏次级按钮、单行输入框、隐藏桌面快捷键提示） */
 @media (max-width: 680px) {
   .th-topbar {
@@ -1890,13 +1886,15 @@ body:not(.mode-theater) #extensionsMenu {
     background: var(--card-bg);
     border: 0;
     box-shadow: 0 -8px 32px rgba(15, 23, 42, 0.14);
-    flex-direction: column;
+    flex-flow: column nowrap;
     align-items: stretch;
-    gap: 12px;
+    gap: 10px;
+    overscroll-behavior-y: contain;
     transform: translateY(100%);
     visibility: hidden;
     pointer-events: none;
-    transition: transform var(--duration-spring-gentle) var(--ease-spring-gentle), visibility var(--duration-normal);
+    will-change: transform;
+    transition: transform var(--duration-normal) var(--ease-smooth), visibility 0s linear var(--duration-normal);
   }
 
   .th-topbar-actions.is-open {
@@ -1904,6 +1902,12 @@ body:not(.mode-theater) #extensionsMenu {
     transform: translateY(0);
     visibility: visible;
     pointer-events: auto;
+    transition: transform var(--duration-spring-gentle) var(--ease-spring-gentle), visibility 0s;
+  }
+
+  .th-topbar-actions.is-dragging,
+  .th-sheet-mask.is-dragging {
+    transition: none !important;
   }
 
   .th-sheet-mask {
@@ -1911,27 +1915,36 @@ body:not(.mode-theater) #extensionsMenu {
     position: fixed;
     inset: 0;
     z-index: 900;
-    opacity: 1;
-    transition: opacity var(--duration-fast) var(--ease-smooth);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity var(--duration-fast) var(--ease-smooth), visibility 0s linear var(--duration-fast);
     background: rgba(15, 23, 42, 0.36);
   }
 
-  @starting-style {
-    .th-sheet-mask:not([hidden]) { opacity: 0; }
-  }
-
-  .th-sheet-mask[hidden] {
-    display: none !important;
+  .th-sheet-mask.is-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity var(--duration-fast) var(--ease-smooth), visibility 0s;
   }
 
   .th-sheet-handle {
-    display: block;
+    display: grid;
+    place-items: center;
+    width: 112px;
+    height: 52px;
+    margin: -20px auto -10px;
+    flex: 0 0 auto;
+    touch-action: none;
+  }
+
+  .th-sheet-handle::before {
+    content: '';
     width: 36px;
     height: 4px;
     border-radius: 999px;
     background: rgba(15, 23, 42, 0.15);
-    margin: 0 auto 4px;
-    flex: 0 0 auto;
   }
 
   .th-sheet-group {
@@ -1967,10 +1980,13 @@ body:not(.mode-theater) #extensionsMenu {
   }
 
   .th-sheet-grid > .th-btn-sm,
+  .th-sheet-grid2 > .th-btn-sm,
   .th-sheet-grid .th-st-ext-menu > * {
     width: 100%;
-    height: 52px;
-    min-height: 52px;
+    min-width: 0;
+    height: 42px;
+    min-height: 42px;
+    box-shadow: none;
     padding: 0 6px;
     display: flex;
     align-items: center;
@@ -1983,11 +1999,11 @@ body:not(.mode-theater) #extensionsMenu {
   }
 
   .th-sheet-grid .th-st-ext-menu {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
-    width: 100%;
+    display: contents;
+  }
+
+  .th-sheet-grid [hidden] {
+    display: none !important;
   }
 
   .th-sheet-grid2 {
@@ -1997,19 +2013,8 @@ body:not(.mode-theater) #extensionsMenu {
   }
 
   .th-sheet-grid2 > .th-btn-sm {
-    width: 100%;
     height: 40px;
-  }
-
-  .th-sheet-connect {
-    display: block;
-    width: 100%;
-    height: 42px;
-    border-radius: 12px;
-    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    color: var(--accent);
-    font-weight: 600;
+    min-height: 40px;
   }
 
   .th-sheet-danger {
@@ -2055,7 +2060,7 @@ body:not(.mode-theater) #extensionsMenu {
 
   /* ST 扩展入口（#extensionsMenu / #top-settings-holder）：抽屉里按网格块排布 */
   .th-topbar-actions .th-st-anchors,
-  .th-topbar-actions .th-st-ext-menu {
+  .th-topbar-actions > .th-st-ext-menu {
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -2071,8 +2076,8 @@ body:not(.mode-theater) #extensionsMenu {
   .th-topbar-actions .th-st-anchors > *,
   .th-topbar-actions .th-st-ext-menu > * {
     width: 100%;
-    height: 52px;
-    min-height: 52px;
+    height: 42px;
+    min-height: 42px;
     margin: 0;
     padding: 0 6px;
     justify-content: center;
@@ -2096,10 +2101,9 @@ body:not(.mode-theater) #extensionsMenu {
     object-fit: contain;
   }
 
-  /* 扩展多的时候抽屉可以滚，不会被视口底部裁掉 */
-  .th-topbar-actions {
-    max-height: 82vh;
-    overflow-y: auto;
+  /* 矮屏和多扩展时保留各组高度，交给抽屉纵向滚动。 */
+  .th-topbar-actions > * {
+    flex-shrink: 0;
   }
 
   .th-more-del {
@@ -2114,6 +2118,60 @@ body:not(.mode-theater) #extensionsMenu {
 
   .th-composer-hint {
     display: none;
+  }
+
+  /* 离线卡库：手机双列，较宽屏幕自动增加列数；只有一张卡也不拉满。 */
+  .m-panel .th-card-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(46%, 164px), 1fr));
+    gap: 10px;
+    margin-top: 0;
+    flex-shrink: 0;
+  }
+
+  .m-panel .th-card-item {
+    min-width: 0;
+  }
+
+  .m-panel .th-card-cover {
+    aspect-ratio: 1;
+    max-height: 168px;
+  }
+
+  .m-panel .th-card-body {
+    padding: 8px;
+    gap: 5px;
+  }
+
+  .m-panel .th-card-title {
+    font-size: 14px;
+  }
+
+  .m-panel .th-card-badges {
+    gap: 4px;
+  }
+
+  .m-panel .th-card-badges .th-badge {
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+
+  .m-panel .th-card-desc {
+    min-height: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .m-panel .th-card-actions {
+    flex-wrap: wrap;
+    justify-content: space-evenly;
+    gap: 6px 4px;
+    padding-top: 2px;
+  }
+
+  .m-panel .th-card-play {
+    flex: 0 0 100%;
+    padding: 0 4px;
   }
 }
 

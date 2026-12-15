@@ -333,7 +333,11 @@
       if (msg && msg.role !== 'user' && transforms && typeof transforms.extractThinkBlocks === 'function') {
         const split = transforms.extractThinkBlocks(expandedText);
         const streamed = String((msg.reasoning || (msg.extra && msg.extra.reasoning)) || '').trim();
-        const reasoningText = [streamed, split.reasoning].filter(Boolean).join('\n\n').trim();
+        const reasoning = [streamed, split.reasoning].filter(Boolean).join('\n\n').trim();
+        const reasoningText = reasoning && regexRenderer?.applySourceRegexScripts
+          ? regexRenderer.applySourceRegexScripts(reasoning, collectRegexScripts(card), {
+            placement: 6, depth, charName: card?.data?.name, userName: userDisplayName(card, session),
+          }) : reasoning;
         displayText = split.body || expandedText;
         if (reasoningText) {
           const label = (isStreaming || split.streaming) && !split.body
@@ -355,6 +359,7 @@
         return thinkHtml + regexRenderer.renderMessageWithRegex(displayText, {
           scripts: collectRegexScripts(card),
           role: (msg && msg.role) || 'assistant',
+          isEdit: Boolean(msg?.extra?.regexEdited?.[msg.swipe_id || 0]),
           depth,
           charName,
           userName,
@@ -794,14 +799,73 @@
       }
     }
 
+    let disposeSheetEvents = null;
+    let resetSheetDrag = null;
+
+    function bindSheetDrag(box, mask, setSheetOpen) {
+      let drag = null;
+      const reset = () => {
+        drag = null;
+        box.classList.remove('is-dragging');
+        box.style.removeProperty('transform');
+        if (mask) {
+          mask.classList.remove('is-dragging');
+          mask.style.removeProperty('opacity');
+        }
+      };
+      box.ontouchstart = (ev) => {
+        if (drag) reset();
+        if (ev.touches.length !== 1 || !box.classList.contains('is-open') ||
+            !window.matchMedia('(max-width: 680px)').matches || ev.target.closest('select')) return;
+        const handle = Boolean(ev.target.closest('.th-sheet-handle'));
+        if (!handle && box.scrollTop > 0) return;
+        const { clientX: x, clientY: y } = ev.touches[0];
+        drag = { x, y, handle, active: false, height: box.offsetHeight, dy: 0, time: ev.timeStamp, velocity: 0 };
+      };
+      box.addEventListener('touchmove', (ev) => {
+        if (!drag) return;
+        if (ev.touches.length !== 1 || !ev.cancelable) return reset();
+        const touch = ev.touches[0];
+        const dx = touch.clientX - drag.x;
+        const dy = Math.max(0, touch.clientY - drag.y);
+        if (!drag.active) {
+          if (!drag.handle) {
+            if (Math.max(Math.abs(dx), Math.abs(touch.clientY - drag.y)) < 4) return;
+            if (box.scrollTop > 0 || dy <= Math.abs(dx)) return reset();
+          }
+          drag.active = true;
+          box.classList.add('is-dragging');
+          if (mask) mask.classList.add('is-dragging');
+        }
+        ev.preventDefault();
+        const elapsed = ev.timeStamp - drag.time;
+        if (elapsed > 0) drag.velocity = (dy - drag.dy) / elapsed;
+        drag.time = ev.timeStamp;
+        drag.dy = dy;
+        box.style.transform = `translateY(${dy}px)`;
+        if (mask) mask.style.opacity = String(Math.max(0, 1 - dy / drag.height));
+      }, { passive: false });
+      const finish = (ev) => {
+        if (!drag) return;
+        // 停住后松手不沿用先前的甩动速度。
+        const velocity = ev.timeStamp - drag.time < 80 ? drag.velocity : 0;
+        const dismiss = drag.active && (drag.dy > Math.min(110, drag.height * 0.28) || velocity > 0.45);
+        reset();
+        if (dismiss) setSheetOpen(false);
+      };
+      box.ontouchend = box.ontouchcancel = finish;
+      return reset;
+    }
+
     /** 关掉「⋯」抽屉（手机端是底部抽屉，桌面端是顶栏下拉）。 */
     function closeTheaterSheet() {
       if (typeof document === 'undefined') return;
       const actions = document.getElementById('thTopActions');
       const mask = document.getElementById('thSheetMask');
       const moreBtn = document.getElementById('thMoreToggle');
+      if (resetSheetDrag) resetSheetDrag();
       if (actions) actions.classList.remove('is-open');
-      if (mask) mask.hidden = true;
+      if (mask) mask.classList.remove('is-open');
       if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
       if (document.body) document.body.classList.remove('sheet-open');
     }
@@ -809,6 +873,8 @@
     /** 切面板/销毁时连带清理：抽屉可能挂在 body 上，不清会留在新面板上面。 */
     function disposeTheaterSheet() {
       closeTheaterSheet();
+      if (disposeSheetEvents) disposeSheetEvents();
+      disposeSheetEvents = resetSheetDrag = null;
       if (typeof document === 'undefined') return;
       ['thTopActions', 'thSheetMask'].forEach((id) => {
         const el = document.getElementById(id);
@@ -830,10 +896,6 @@
       const bgStyle = session.bg_data_url
         ? ` style="--th-bg-img: url('${session.bg_data_url}')"`
         : '';
-
-      // 手机 App 注入的原生桥：离线页能「连回电脑」，电脑页能「切到手机离线剧场」
-      const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
-      const canGoPc = Boolean(offlineMode && androidNet && typeof androidNet.openPcEndpoint === 'function');
 
       const cardScripts = varUtils ? varUtils.parseTavernHelperExtension(card).scripts : [];
       const reloadScriptBtn = cardScripts.length
@@ -864,10 +926,7 @@
         : '';
 
       // 上一次重绘遗留在 body 上的抽屉/遮罩先清掉，避免越堆越多
-      ['thTopActions', 'thSheetMask'].forEach((id) => {
-        const stale = document.getElementById(id);
-        if (stale && stale.parentNode === document.body) stale.remove();
-      });
+      disposeTheaterSheet();
 
       panelEl.innerHTML =
         `<div class="th-stage${session.bg_data_url ? ' has-bg' : ''}" id="thStage"${bgStyle}>` +
@@ -908,9 +967,6 @@
                 '<button type="button" class="th-btn-sm" id="thImportJsonl">导入 .jsonl</button>' +
                 '<button type="button" class="th-btn-sm" id="thExportJsonl">导出 .jsonl</button>' +
               '</div>' +
-              (canGoPc
-                ? '<button type="button" class="th-btn-sm th-sheet-connect" id="thGoPc">连回电脑 / 伙伴模式</button>'
-                : '') +
               '<div class="th-sheet-danger">' +
                 '<button type="button" class="th-btn-sm th-more-del" id="thDelSessionMenu">删除当前存档</button>' +
               '</div>' +
@@ -919,7 +975,7 @@
             '</div>' +
             '<button type="button" class="th-btn-sm th-more-toggle" id="thMoreToggle" aria-expanded="false" aria-label="剧场操作">⋯</button>' +
           '</div>' +
-          '<div class="th-sheet-mask" id="thSheetMask" hidden></div>' +
+          '<div class="th-sheet-mask" id="thSheetMask"></div>' +
           '<div class="th-log" id="thLog"></div>' +
           '<div class="th-composer-wrap">' +
             '<div class="th-composer">' +
@@ -1128,6 +1184,7 @@
         state.streaming = true;
         updateSendBtn();
         if (statusEl) statusEl.textContent = `${charName} 正在演绎…`;
+        let targetMsg = null;
         try {
         if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED, genType, {}, false);
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
@@ -1135,20 +1192,17 @@
           const priorUserIdx = typeof targetMsgIndex === 'number' ? targetMsgIndex - 1 : -1;
           const priorMsg = priorUserIdx >= 0 ? session.messages[priorUserIdx] : null;
           if (priorMsg && priorMsg.role === 'user' && (!priorMsg.variables || !Object.keys(priorMsg.variables).length)) {
-            regexRenderer.broadcastToIframes(
-              'message_sent',
-              priorUserIdx,
-              buildThSnapshot(card, session, priorUserIdx)
-            );
-            await new Promise((r) => setTimeout(r, 60));
+            if (regexRenderer.broadcastToIframesAndWait) {
+              await regexRenderer.broadcastToIframesAndWait('message_sent', priorUserIdx, buildThSnapshot(card, session, priorUserIdx), { timeoutMs: 1500 });
+            } else {
+              regexRenderer.broadcastToIframes('message_sent', priorUserIdx, buildThSnapshot(card, session, priorUserIdx));
+            }
           }
-          regexRenderer.broadcastToIframes(
-            'generation_started',
-            [genType, {}, false],
-            buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1))
-          );
-          // 给后台 tavern_helper 脚本一个短暂结算窗口，让 prepare() 的 injectPrompts 及时落进 extensionPrompts
-          await new Promise((r) => setTimeout(r, 60));
+          if (regexRenderer.broadcastToIframesAndWait) {
+            await regexRenderer.broadcastToIframesAndWait('generation_started', [genType, {}, false], buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1)), { timeoutMs: 1500 });
+          } else {
+            regexRenderer.broadcastToIframes('generation_started', [genType, {}, false], buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1)));
+          }
         }
 
         // 构造用于请求的临时历史（如果 targetMsgIndex 是已有楼层重生成，则截断到其之前）
@@ -1157,6 +1211,7 @@
           : session.messages.slice();
 
         const req = pipeline.buildTheaterRequest({
+          generationType: genType,
           card,
           session: { ...session, messages: historyBefore },
           settings: state.config || {},
@@ -1175,10 +1230,13 @@
           presetName: (activePreset() && activePreset().name) || '默认无预设',
           messages: req.messages,
           sampling: req.sampling,
+          context: req.context,
+          sessionId: session.id,
         };
+        if (req.context?.overBudget) throw new Error(req.context.diagnostics.at(-1));
+        for (const reason of req.context?.diagnostics || []) pushHelperLog('warn', '提示词管线', reason);
         pushHelperLog('info', '提示词管线', `已组装 ${req.messages.length} 条消息${req.sampling && req.sampling.tools ? ` + ${req.sampling.tools.length} 个预设工具` : ''}`);
 
-        let targetMsg = null;
         if (typeof targetMsgIndex === 'number') {
           targetMsg = session.messages[targetMsgIndex];
           if (!Array.isArray(targetMsg.swipes)) {
@@ -1302,6 +1360,10 @@
               }
               session.chat_metadata.variables = updated.variables;
             }
+            if (!aborted && !wasEmpty && req.loreState) {
+              T.lorebook.recordSwipeTimers(targetMsg, req.loreState, session.messages.indexOf(targetMsg));
+              session.chat_metadata = { ...session.chat_metadata, loreState: req.loreState };
+            }
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
             state.sessions = await storage().listSessions(card.id);
@@ -1394,9 +1456,12 @@
         syncStContext(card, session, false);
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
           const uSnap = buildThSnapshot(card, session, uIdx);
-          regexRenderer.broadcastToIframes('message_sent', uIdx, uSnap);
+          if (regexRenderer.broadcastToIframesAndWait) {
+            await regexRenderer.broadcastToIframesAndWait('message_sent', uIdx, uSnap, { timeoutMs: 1500 });
+          } else {
+            regexRenderer.broadcastToIframes('message_sent', uIdx, uSnap);
+          }
           regexRenderer.broadcastToIframes('user_message_rendered', uIdx, uSnap);
-          await new Promise((r) => setTimeout(r, 60));
         }
         if (stCompat) {
           stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_SENT, uIdx);
@@ -1416,6 +1481,18 @@
       // 注册沙盒 iframe 的 TavernHelper 变量写回与 triggerSlash 父页面回调
       if (regexRenderer && typeof regexRenderer.setIframeBridgeHandlers === 'function') {
         regexRenderer.setIframeBridgeHandlers({
+          onScriptButtonsChanged(buttons) {
+            state.scriptButtons = Array.isArray(buttons) ? buttons.filter(button => button.visible !== false) : [];
+            if (persistentExtMenu) {
+              persistentExtMenu.innerHTML = '';
+              for (const button of state.scriptButtons) {
+                const el = document.createElement('button');
+                el.type = 'button'; el.textContent = button.name; el.className = 'th-btn-sm';
+                el.addEventListener('click', () => regexRenderer.clickScriptButton(button.frameId, button.name));
+                persistentExtMenu.appendChild(el);
+              }
+            }
+          },
           // 脚本侧 replaceWorldbook / setLorebookEntries 发过来：按名字找到世界书，写回词条并落盘
           async onWorldbookReplace(name, entries) {
             const bookName = String(name || '').trim();
@@ -1497,9 +1574,12 @@
           async onTriggerSlash(command) {
             const cmd = String(command || '').trim();
             if (!cmd) return;
+            const commandText = text => regexRenderer.applySourceRegexScripts(text, collectRegexScripts(card), {
+              placement: 3, charName, userName,
+            });
             const sendMatch = cmd.match(/^\/send\s+([\s\S]+)$/i);
             if (sendMatch) {
-              inputEl.value = sendMatch[1].trim();
+              inputEl.value = commandText(sendMatch[1]).trim();
               await handleSend();
               return;
             }
@@ -1746,14 +1826,6 @@
       };
 
       document.getElementById('thNewSession').onclick = () => openCardChat(card.id, true);
-      const goPcBtn = document.getElementById('thGoPc');
-      if (goPcBtn) {
-        goPcBtn.onclick = () => {
-          try {
-            window.VeyraAndroidNet.openPcEndpoint();
-          } catch (_) { /* 非 Android 环境忽略 */ }
-        };
-      }
       document.getElementById('thSwitchCard').onclick = () => setPanel('theater-cards');
       document.getElementById('thBgBtn').onclick = () => bgFile.click();
       bgFile.onchange = async () => {
@@ -1882,11 +1954,15 @@
       }
       if (moreBtn && actionsBox) {
         const setSheetOpen = (open) => {
-          actionsBox.classList.toggle('is-open', open);
-          moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-          if (sheetMask) sheetMask.hidden = !open;
-          document.body.classList.toggle('sheet-open', open);
+          if (!open) return closeTheaterSheet();
+          // 让刚挂到 body 的抽屉先完成收起态布局，再开始过渡。
+          if (actionsBox.parentNode === document.body) void actionsBox.offsetHeight;
+          actionsBox.classList.add('is-open');
+          moreBtn.setAttribute('aria-expanded', 'true');
+          if (sheetMask) sheetMask.classList.add('is-open');
+          document.body.classList.add('sheet-open');
         };
+        resetSheetDrag = bindSheetDrag(actionsBox, sheetMask, setSheetOpen);
         moreBtn.onclick = (ev) => {
           ev.stopPropagation();
           setSheetOpen(!actionsBox.classList.contains('is-open'));
@@ -1908,9 +1984,11 @@
         actionsBox.addEventListener('change', (ev) => {
           if (ev.target && ev.target.matches('select')) setSheetOpen(false);
         });
-        document.addEventListener('keydown', (ev) => {
+        const onEscape = (ev) => {
           if (ev.key === 'Escape' && actionsBox.classList.contains('is-open')) setSheetOpen(false);
-        });
+        };
+        document.addEventListener('keydown', onEscape);
+        disposeSheetEvents = () => document.removeEventListener('keydown', onEscape);
       }
 
       // 编辑消息：先按 msg-edit.js 的纯逻辑算好「改完之后的会话」，再落盘 / 可选重新生成
@@ -1924,6 +2002,8 @@
           ? engine.applyMessageEdit({ messages: session.messages, index: editIndex, content: nextText, mode })
           : null;
         if (!result || !result.ok) return null;
+        const edited = session.messages[editIndex];
+        edited.extra = { ...edited.extra, regexEdited: { ...edited.extra?.regexEdited, [edited.swipe_id || 0]: true } };
 
         state.editingMsgId = '';
         if (result.shouldRegenerate) {
@@ -3065,9 +3145,6 @@
       const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
       const canGoOfflineTheater = Boolean(!offlineMode && androidNet
         && typeof androidNet.openOfflineTheater === 'function');
-      // 手机离线模式：设置页最顶部给一条「连回电脑」出口，顶栏收起时也能一键回去
-      const canGoPcEndpoint = Boolean(offlineMode && androidNet
-        && typeof androidNet.openPcEndpoint === 'function');
       const activeTab = ['api', 'preset', 'lorebook', 'extensions', 'user'].includes(state.settingsTab)
         ? state.settingsTab
         : 'api';
@@ -3176,15 +3253,6 @@
 
         // ── 页签 1：模型连接 ──
         `<div class="th-set-pane" data-pane="api"${activeTab === 'api' ? '' : ' hidden'}>` +
-          (canGoPcEndpoint
-            ? '<div class="form-card th-device-switch">' +
-                '<h3 class="sub">手机离线独立模式</h3>' +
-                '<p class="muted">当前剧场跑在手机本地。电脑在线时可一键切回电脑端（数据各自独立，需要同步请用「同步剧场」）。</p>' +
-                '<div class="form-actions">' +
-                  '<button type="button" class="primary" id="thGoPcEndpoint">连回电脑 / 伙伴模式</button>' +
-                '</div>' +
-              '</div>'
-            : '') +
           (canGoOfflineTheater
             ? '<div class="form-card th-device-switch">' +
                 '<h3 class="sub">手机本地剧场</h3>' +
@@ -3245,6 +3313,8 @@
           '</div>' +
           '<div class="form-card">' +
             '<h3 class="sub">全局提示词与正则</h3>' +
+            `<label class="check-inline"><input type="checkbox" id="thPreferCharPrompt"${cfg.prefer_character_prompt !== false ? ' checked' : ''} />优先使用角色卡主提示词</label>` +
+            `<label class="check-inline"><input type="checkbox" id="thPreferCharPost"${cfg.prefer_character_jailbreak !== false ? ' checked' : ''} />优先使用角色卡后置指令</label>` +
             `<label class="th-field-block"><span>全局剧场系统提示词覆盖（可选，留空用默认与角色卡设定）</span><textarea id="thCfgSys" rows="3" placeholder="留空使用默认剧场规则…">${esc(cfg.system_override || '')}</textarea></label>` +
             '<div class="th-rx-section">' +
               '<div class="th-rx-head">' +
@@ -3845,13 +3915,13 @@
         promptBtn.onclick = () => {
           promptBox.hidden = !promptBox.hidden;
           if (!promptBox.hidden) {
-            if (!state.lastRequest) {
+            if (!state.lastRequest || state.lastRequest.sessionId !== state.activeSession?.id) {
               promptBox.innerHTML = '<p class="muted">本次会话尚未发起过模型请求。发送一条消息后再点查看，即可看到完整发给大模型的 messages 与 tools。</p>';
             } else {
               const lr = state.lastRequest;
               const summary = `时间 ${lr.time} · 角色 ${lr.cardName} · 预设 ${lr.presetName} · 共 ${lr.messages.length} 条消息` +
                 (lr.sampling && lr.sampling.tools ? ` · ${lr.sampling.tools.length} 个工具` : '');
-              const pretty = JSON.stringify({ sampling: lr.sampling, messages: lr.messages }, null, 2);
+              const pretty = JSON.stringify({ context: lr.context, sampling: lr.sampling, messages: lr.messages }, null, 2);
               promptBox.innerHTML =
                 `<div class="th-helper-meta">${esc(summary)}</div>` +
                 `<pre class="th-helper-pre">${esc(pretty.slice(0, 24000))}${pretty.length > 24000 ? '\n…（已截断，完整长度 ' + pretty.length + ' 字符）' : ''}</pre>`;
@@ -4013,15 +4083,6 @@
         goOfflineBtn.onclick = () => {
           try {
             androidNet.openOfflineTheater();
-          } catch (_) { /* 非 Android 环境忽略 */ }
-        };
-      }
-
-      const goPcEndpointBtn = document.getElementById('thGoPcEndpoint');
-      if (goPcEndpointBtn && androidNet) {
-        goPcEndpointBtn.onclick = () => {
-          try {
-            androidNet.openPcEndpoint();
           } catch (_) { /* 非 Android 环境忽略 */ }
         };
       }
@@ -4194,7 +4255,7 @@
         const rows = order.map((item, idx) => {
           const prompt = map.get(item.identifier) || {};
           const content = String(prompt.content || '');
-          const pos = Number(prompt.injection_position) === 1 ? `@depth ${Number(prompt.injection_depth) || 4}` : '相对顺序';
+          const pos = Number(prompt.injection_position) === 1 ? `@depth ${presetEngine.injectionDepth(prompt.injection_depth)}` : '相对顺序';
           // 标题：prompts[].name → marker 中文名 → identifier（导入预设的自定义块 identifier 是 UUID）
           const title = (presetEngine && typeof presetEngine.presetPromptTitle === 'function')
             ? presetEngine.presetPromptTitle(preset, item.identifier)
@@ -4278,6 +4339,7 @@
           for (const file of files) {
             try {
               const parsed = JSON.parse(await file.text());
+              if (T.presetTypes && typeof T.presetTypes.assertSupported === 'function') T.presetTypes.assertSupported(parsed);
               // 酒馆预设 JSON 本身没有 name 字段，用文件名兜底，免得全叫「导入预设」
               const engine = T.preset;
               const named = (engine && typeof engine.applyImportFileName === 'function')
@@ -4902,6 +4964,8 @@
           user_name: (document.getElementById('thCfgUserName').value || '').trim() || '你',
           user_persona: document.getElementById('thCfgUserBio').value || '',
           system_override: document.getElementById('thCfgSys').value || '',
+          prefer_character_prompt: document.getElementById('thPreferCharPrompt').checked,
+          prefer_character_jailbreak: document.getElementById('thPreferCharPost').checked,
           regex_scripts: globalRegexScripts,
         };
         const keyInput = document.getElementById('thCfgKey');
@@ -4942,7 +5006,10 @@
     // 横竖屏 / 窗口宽度跨过 680px 时重新摆放抽屉，避免两端布局串味
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       const mq = window.matchMedia('(max-width: 680px)');
-      const onBreakpoint = () => placeSheetForViewport(panelEl);
+      const onBreakpoint = () => {
+        closeTheaterSheet();
+        placeSheetForViewport(panelEl);
+      };
       if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onBreakpoint);
       else if (typeof mq.addListener === 'function') mq.addListener(onBreakpoint);
     }

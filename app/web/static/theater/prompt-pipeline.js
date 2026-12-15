@@ -16,28 +16,67 @@
     '你正在进行纯粹的虚构角色扮演。请完全沉浸在角色设定与当前剧情中，' +
     '遵循角色的性格、语气和背景进行自然演绎，不要跳出角色或提及现实工具。';
 
-  function lookupVarPath(obj, rawPath) {
-    if (!obj || typeof obj !== 'object') return undefined;
-    const path = String(rawPath || '').trim();
-    if (!path) return obj;
-    const keys = path.replace(/^\/+/, '').split(/[.\/]+/).filter(Boolean);
-    let cur = obj;
-    for (const k of keys) {
-      if (cur === null || cur === undefined || typeof cur !== 'object' || !(k in cur)) return undefined;
-      cur = cur[k];
-    }
-    return cur;
-  }
+  const macros = typeof module === 'object' && module.exports
+    ? require('./macro-engine.js') : globalThis.VeyraTheater.macros;
 
-  function formatVariableValue(val, pretty) {
-    if (val === undefined || val === null) return '';
-    if (typeof val === 'string') return val;
-    if (typeof val === 'number' || typeof val === 'boolean') return String(val);
-    try {
-      return pretty ? JSON.stringify(val, null, 2) : JSON.stringify(val);
-    } catch (_) {
-      return String(val);
+  function requestBudget(opts) {
+    const origins = new WeakMap();
+    const diagnostics = [];
+    const limit = Number(opts.preset?.max_context ?? opts.preset?.openai_max_context ?? opts.settings?.max_context);
+    const measure = opts.countMessageTokens;
+    function cost(message) {
+      if (measure) {
+        const n = measure(message);
+        if (!Number.isFinite(n) || n < 0) throw Error('消息 Token 计数无效');
+        return Math.ceil(n);
+      }
+      const text = String(message.content || '') + (message.name || '');
+      const ascii = (text.match(/[\x00-\x7f]/g) || []).length;
+      return 4 + Math.ceil(ascii / 3) + text.length - ascii;
     }
+    const mark = (msg, type, group) => { origins.set(msg, { type, group }); return msg; };
+    const reserve = sampling => sampling.max_tokens > 0 ? Math.max(64, Math.trunc(sampling.max_tokens)) : 0;
+    function fit(messages, sampling) {
+      if (!(limit > 0)) return messages;
+      const chosen = new Set(), groups = new Map(), history = [];
+      for (const m of messages) {
+        const origin = origins.get(m);
+        if (origin?.type === 'history') history.push(m);
+        else if (origin?.type === 'optional') groups.set(m, [m]);
+        else if (origin?.type === 'example') {
+          if (!groups.has(origin.group)) groups.set(origin.group, []);
+          groups.get(origin.group).push(m);
+        } else chosen.add(m);
+      }
+      if (history.length) chosen.add(history.pop());
+      let remaining = limit - reserve(sampling);
+      for (const msg of chosen) remaining -= cost(msg);
+      for (const msg of history.reverse()) {
+        const n = cost(msg);
+        if (n > remaining) break;
+        remaining -= n;
+        chosen.add(msg);
+      }
+      for (const group of groups.values()) {
+        const n = group.reduce((sum, m) => sum + cost(m), 0);
+        if (n > remaining) continue;
+        remaining -= n;
+        group.forEach(m => chosen.add(m));
+      }
+      return messages.filter(m => chosen.has(m));
+    }
+    function finish(request, dropped) {
+      const { messages, sampling } = request;
+      const reserved = reserve(sampling);
+      const budget = limit > 0 ? Math.max(0, limit - reserved) : null;
+      const tools = sampling.tools?.length ? cost({ content: JSON.stringify(sampling.tools) }) : 0;
+      const estimatedTokens = messages.reduce((n,m) => n + cost(m), tools);
+      const overBudget = budget !== null && estimatedTokens + reserved > limit;
+      if (overBudget) diagnostics.push(`必要内容需要约 ${estimatedTokens} Token，当前可用 ${budget}。`);
+      return { ...request, context: { budget, reserved, estimatedTokens, counting: measure ? 'provided' : 'estimate',
+        trimmed: dropped > 0, dropped, overBudget, diagnostics } };
+    }
+    return { mark, fit, finish, diagnostics };
   }
 
   function collectSessionVariables(session) {
@@ -63,38 +102,7 @@
   }
 
   function replaceMacros(text, vars) {
-    const raw = String(text || '');
-    if (!raw) return '';
-    const charName = String((vars && vars.charName) || '角色');
-    const userName = String((vars && vars.userName) || '你');
-    const personaText = String((vars && vars.personaDescription) || '');
-    const msgVars = (vars && vars.messageVariables && typeof vars.messageVariables === 'object')
-      ? vars.messageVariables
-      : null;
-    const lastId = (vars && Number.isFinite(Number(vars.lastMessageId))) ? String(Number(vars.lastMessageId)) : '0';
-    const lastUserMessage = String((vars && vars.lastUserMessage) || '');
-    const lastCharMessage = String((vars && vars.lastCharMessage) || '');
-    const lastMessage = String((vars && vars.lastMessage) || '');
-    let out = raw
-      // 酒馆注释宏 {{// ...}} 直接剥离，不发给模型
-      .replace(/\{\{\/\/[\s\S]*?\}\}/g, '')
-      // 酒馆 {{trim}} 宏去除其周围空白与换行
-      .replace(/[ \t\r\n]*\{\{\s*trim\s*\}\}[ \t\r\n]*/gi, '')
-      .replace(/\{\{\s*char\s*\}\}/gi, () => charName)
-      .replace(/\{\{\s*user\s*\}\}/gi, () => userName)
-      .replace(/\{\{\s*persona\s*\}\}/gi, () => personaText)
-      .replace(/\{\{\s*lastMessageId\s*\}\}/gi, () => lastId)
-      .replace(/\{\{\s*lastUserMessage\s*\}\}/gi, () => lastUserMessage)
-      .replace(/\{\{\s*lastCharMessage\s*\}\}/gi, () => lastCharMessage)
-      .replace(/\{\{\s*lastMessage\s*\}\}/gi, () => lastMessage)
-      .replace(/<BOT>/g, () => charName)
-      .replace(/<USER>/g, () => userName);
-    if (msgVars && out.indexOf('{{') !== -1) {
-      out = out
-        .replace(/\{\{\s*format_message_variable\s*::\s*([^}]+?)\s*\}\}/gi, (_, p) => formatVariableValue(lookupVarPath(msgVars, p), true))
-        .replace(/\{\{\s*(?:get_message_variable|getvar)\s*::\s*([^}]+?)\s*\}\}/gi, (_, p) => formatVariableValue(lookupVarPath(msgVars, p), false));
-    }
-    return out;
+    return macros.createRuntime(vars || {}).expand(text);
   }
 
   /** 剥掉 assistant 正文里的 <think> 思考块（落盘保留，发给模型的不带，省 token 防污染）。 */
@@ -158,10 +166,22 @@
       lastMessage,
     };
 
-    const macro = (s) => replaceMacros(s, vars).trim();
+    const budget = requestBudget(opts);
+    const outlets = Object.create(null);
+    const runtime = macros.createRuntime({ ...vars, outlets, cardData, model: settings.model,
+      maxPrompt: opts.preset?.max_context ?? settings.max_context, lastSwipeId: sessionMsgs.at(-1)?.swipe_id,
+      random: opts.random, now: opts.now, extensions: opts.macroExtensions,
+      macroVars: opts.macroVars, globalMacroVars: opts.globalMacroVars ?? session.chat_metadata?.global_variables });
+    const macro = s => runtime.expand(s).trim();
 
     // 发给模型前执行的 promptOnly 正则（全局 + 预设 + 角色卡）
     const scope = typeof globalThis !== 'undefined' ? globalThis : null;
+    if (scope && scope.VeyraTheater && !scope.VeyraTheater.preset && typeof module === 'object' && module.exports) {
+      scope.VeyraTheater.preset = require('./preset-engine.js');
+    }
+    if (scope && scope.VeyraTheater && !scope.VeyraTheater.lorebook && typeof module === 'object' && module.exports) {
+      scope.VeyraTheater.lorebook = require('./lorebook-engine.js');
+    }
     const regexApi = scope && scope.VeyraTheater && (scope.VeyraTheater.regexRenderer || scope.VeyraTheater.regex);
     const presetEngineRef = scope && scope.VeyraTheater && scope.VeyraTheater.preset;
     const promptRegexScripts = Array.isArray(opts.regexScripts)
@@ -175,16 +195,20 @@
             : []
         )
         : []);
-    const applyPromptRegex = (text, role, depth) => {
-      if (!text || !promptRegexScripts.length || !regexApi || typeof regexApi.applyPromptRegexScripts !== 'function') {
-        return text;
-      }
-      return regexApi.applyPromptRegexScripts(text, promptRegexScripts, {
-        role,
-        depth,
-        charName,
-        userName,
-      });
+    const skipped = [];
+    const regexDiagnostics = new Map();
+    function traceRegex(script, mode, placement) {
+      const name = script.scriptName;
+      const key = JSON.stringify([name, mode, placement]);
+      if (!regexDiagnostics.has(key)) regexDiagnostics.set(key, { name, mode, placement, hits: 0 });
+      regexDiagnostics.get(key).hits++;
+    }
+    const applyPromptRegex = (text, role, depth, msg, placement) => {
+      if (!text || !promptRegexScripts.length || !regexApi?.applyPromptRegexScripts) return text;
+      const ctx = { role, depth, charName, userName, placement, substituteParams: runtime.expand, traceRegex };
+      const isEdit = Boolean(msg?.extra?.regexEdited?.[msg.swipe_id || 0]);
+      const source = regexApi.applySourceRegexScripts?.(text, promptRegexScripts, { ...ctx, isEdit }) ?? text;
+      return regexApi.applyPromptRegexScripts(source, promptRegexScripts, ctx);
     };
 
     // ── 世界书（Lorebook / World Info）──────────────────────────────────────
@@ -223,20 +247,62 @@
           scanDepth: Math.max(4, ...depths),
           tokenBudget,
           recursiveScanning: allBooksForMeta.some((b) => !b || b.recursive_scanning !== false),
-          substituteParams: macro,
+          random: opts.random,
+          state: opts.loreState ?? engine?.restoreSwipeTimers?.(sessionMsgs, session.chat_metadata?.loreState) ?? session.chat_metadata?.loreState,
+          substituteParams: text => applyPromptRegex(macro(text), 'system', 0, null, 5),
         });
       }
+    }
+    Object.assign(outlets, lore?.outlets || {});
+    function finish(request, dropped) {
+      const result = budget.finish(request, dropped);
+      if (lore?.state) result.loreState = lore.state;
+      result.context.macros = runtime.diagnostics;
+      result.context.lore = lore?.diagnostics || [];
+      result.context.skipped = skipped;
+      result.context.regex = Array.from(regexDiagnostics.values());
+      return result;
     }
     const loreBefore = (lore && Array.isArray(lore.beforeChar)) ? lore.beforeChar.filter(Boolean) : [];
     const loreAfter = (lore && Array.isArray(lore.afterChar)) ? lore.afterChar.filter(Boolean) : [];
     const loreAnBefore = (lore && Array.isArray(lore.anBefore)) ? lore.anBefore.filter(Boolean) : [];
     const loreAnAfter = (lore && Array.isArray(lore.anAfter)) ? lore.anAfter.filter(Boolean) : [];
 
+    const extPrompts = Object.values(opts.extensionPrompts || {});
+    const meta = session.chat_metadata || {};
+    const presetPath = Boolean(opts.preset && Array.isArray(opts.preset.prompts) && opts.preset.prompts.length);
+    function mergeSampling(params) {
+      const sampling = { ...params };
+      const numeric = v => v != null && String(v).trim() && Number.isFinite(Number(v)) ? Number(v) : undefined;
+      for (const [key, fallback] of Object.entries({ temperature: 0.9, top_p: 0.95, max_tokens: 2048 })) {
+        sampling[key] = numeric(params[key]) ?? numeric(settings[key]) ?? fallback;
+      }
+      if (settings.model) sampling.model = String(settings.model).trim();
+      return sampling;
+    }
+    const noteIndex = extPrompts.findIndex(p => p?.key === '2_floating_prompt');
+    const note = extPrompts[noteIndex];
+    const frequency = Number(meta.note_interval ?? settings.note_interval ?? 1);
+    const turns = sessionMsgs.filter(m => m?.role === 'user').length;
+    const due = frequency > 0 && turns % frequency === 0;
+    const position = Number(settings.persona_description_position ?? 0);
+    const persona = [1, 2, 3, 4].includes(position) ? '' : userBio;
+    const combined = [...loreAnBefore, position === 1 && userBio,
+      due && (note?.value ?? meta.note_prompt ?? settings.note_prompt), position === 2 && userBio, ...loreAnAfter].filter(Boolean).join('\n');
+    if (note || combined) {
+      const injection = { position: 1, depth: meta.note_depth ?? settings.note_depth ?? 4, role: meta.note_role ?? 'system', ...note, value: combined };
+      if (note) extPrompts[noteIndex] = injection;
+      else extPrompts.push(injection);
+    }
+    if (position === 3 && userBio) extPrompts.push({ position: 1, depth: settings.persona_description_depth ?? 2, role: settings.persona_description_role, value: userBio });
+    const depthPrompt = cardData.extensions?.depth_prompt;
+    if (depthPrompt?.prompt) extPrompts.push({ position: 1, depth: String(depthPrompt.depth ?? '').trim() || 4, role: depthPrompt.role, value: depthPrompt.prompt });
+
     // ── 酒馆预设（Chat Completion Preset）──────────────────────────────────
     // 有选中且带提示词块的预设时，整条 messages 交给 preset-engine 拼（标准 marker + 深度插入）；
     // 没有就继续走下面的默认管线。
     const presetObj = (opts.preset && typeof opts.preset === 'object') ? opts.preset : null;
-    if (presetObj && Array.isArray(presetObj.prompts) && presetObj.prompts.length) {
+    if (presetPath) {
       const scope = typeof globalThis !== 'undefined' ? globalThis : null;
       const presetEngine = scope && scope.VeyraTheater && scope.VeyraTheater.preset;
       if (presetEngine && typeof presetEngine.buildMessagesWithPreset === 'function') {
@@ -248,47 +314,36 @@
           if (!role) continue;
           const depth = sessionMsgs.length - 1 - i;
           let content = macro(activeMessageContent(msg));
-          content = applyPromptRegex(content, role, depth);
+          content = applyPromptRegex(content, role, depth, msg);
           if (role === 'assistant') content = stripThinkBlocks(content);
           content = String(content || '').trim();
           if (!content) continue;
-          historyMessages.push({ role, content });
+          historyMessages.push({ role, content, name: msg.name, force_avatar: msg.force_avatar, extra: msg.extra, swipe_id: msg.swipe_id });
         }
         const built = presetEngine.buildMessagesWithPreset({
           preset: presetObj,
           card,
           historyMessages,
-          userPersona: userBio,
+          userPersona: persona,
           lorebookResult: lore,
-          extensionPrompts: Array.isArray(opts.extensionPrompts)
-            ? opts.extensionPrompts
-            : (opts.extensionPrompts && typeof opts.extensionPrompts === 'object' ? Object.values(opts.extensionPrompts) : []),
+          extensionPrompts: extPrompts,
+          userName, charName, settings,
+          isGroup: opts.isGroup, isSendAs: opts.isSendAs, generationType: opts.generationType,
+          capabilities: opts.capabilities, cyclePrompt: opts.cyclePrompt,
+          markSource: budget.mark, diagnostics: budget.diagnostics, skipped,
           substituteParams: macro,
         });
-        const sampling = Object.assign({}, built.samplingParams || {});
-        if (!Number.isFinite(Number(sampling.temperature))) {
-          sampling.temperature = Number.isFinite(Number(settings.temperature)) ? Number(settings.temperature) : 0.9;
-        }
-        if (!Number.isFinite(Number(sampling.top_p))) {
-          sampling.top_p = Number.isFinite(Number(settings.top_p)) ? Number(settings.top_p) : 0.95;
-        }
-        if (!Number.isFinite(Number(sampling.max_tokens))) {
-          sampling.max_tokens = Number.isFinite(Number(settings.max_tokens)) ? Number(settings.max_tokens) : 2048;
-        }
-        if (settings.model) sampling.model = String(settings.model).trim();
-        const assembled = { messages: built.messages, sampling };
-        if (typeof presetEngine.applySPresetRequest === 'function') {
-          return presetEngine.applySPresetRequest(presetObj, assembled, {
-            substituteParams: (s) => replaceMacros(s, vars),
-          });
-        }
-        return assembled;
+        const sampling = mergeSampling(built.samplingParams || {});
+        const fitted = budget.fit(built.messages, sampling);
+        const messages = presetEngine.squashSystemMessages(fitted, presetObj);
+        const applied = presetEngine.applySPresetRequest(presetObj, { messages, sampling }, { substituteParams: runtime.expand });
+        return finish(applied, built.messages.length - fitted.length);
       }
     }
 
     const sysBlocks = [];
     const customSys = macro(settings.system_override || '');
-    const cardSys = macro(cardData.system_prompt || '');
+    const cardSys = settings.prefer_character_prompt === false ? '' : macro(String(cardData.system_prompt || '').replace(/{{\s*original\s*}}/gi, DEFAULT_SYSTEM_HEADER));
     if (customSys) {
       sysBlocks.push(customSys);
     } else if (cardSys) {
@@ -296,9 +351,7 @@
     } else {
       sysBlocks.push(DEFAULT_SYSTEM_HEADER);
     }
-    // 作者注（an_top）紧贴系统提示之后
-    for (const block of loreAnBefore) sysBlocks.push(block);
-    // worldInfoBefore：角色设定之前
+
     for (const block of loreBefore) sysBlocks.push(block);
 
     const cardLines = [`[角色名] ${charName}`];
@@ -313,20 +366,7 @@
     sysBlocks.push(cardLines.join('\n\n'));
     // worldInfoAfter：角色设定之后
     for (const block of loreAfter) sysBlocks.push(block);
-    // 作者注（an_bottom）压到角色设定块之后
-    for (const block of loreAnAfter) sysBlocks.push(block);
-
-    if (userBio) {
-      sysBlocks.push(`[对话者 ${userName} 的设定]\n${macro(userBio)}`);
-    } else {
-      sysBlocks.push(`[对话者称呼] ${userName}`);
-    }
-
-    // 收集扩展注入槽位（来自 st-compat-shim.js 的 setExtensionPrompt）
-    const extPromptsRaw = opts.extensionPrompts;
-    const extPrompts = Array.isArray(extPromptsRaw)
-      ? extPromptsRaw
-      : (extPromptsRaw && typeof extPromptsRaw === 'object' ? Object.values(extPromptsRaw) : []);
+    sysBlocks.push(persona ? `[对话者 ${userName} 的设定]\n${macro(persona)}` : `[对话者称呼] ${userName}`);
     const beforeSys = [];
     const inSys = [];
     const inChat = [];
@@ -356,11 +396,11 @@
       if (!role) continue;
       const depth = history.length - 1 - i;
       let content = macro(activeMessageContent(msg));
-      content = applyPromptRegex(content, role, depth);
+      content = applyPromptRegex(content, role, depth, msg);
       if (role === 'assistant') content = stripThinkBlocks(content);
       content = String(content || '').trim();
       if (!content) continue;
-      historyMsgs.push({ role, content });
+      historyMsgs.push(budget.mark({ role, content }, 'history'));
     }
 
     // worldInfoDepth / at_depth：insertIdx = max(0, 历史条数 - depth)，深的先插，保证浅的落在后面
@@ -372,15 +412,15 @@
         if (!content.trim()) continue;
         const depth = Math.max(0, Math.trunc(Number(item.depth) || 0));
         const insertAt = Math.max(0, historyMsgs.length - depth);
-        historyMsgs.splice(insertAt, 0, {
+        historyMsgs.splice(insertAt, 0, budget.mark({
           role: item.role === 'user' || item.role === 'assistant' ? item.role : 'system',
           content,
-        });
+        }, 'required'));
       }
     }
 
     const fullSystemParts = beforeSys.concat(sysBlocks, inSys);
-    const messages = [{ role: 'system', content: fullSystemParts.join('\n\n') }];
+    const messages = [budget.mark({ role: 'system', content: fullSystemParts.join('\n\n') }, 'required')];
     for (const msg of historyMsgs) messages.push(msg);
 
     // position === 1 (IN_CHAT)：按 depth 从历史末尾往前插入（depth=0 在最末，depth=1 在倒数第一条之前）
@@ -389,33 +429,31 @@
       inChat.sort((a, b) => b.depth - a.depth);
       for (const item of inChat) {
         const insertAt = Math.max(1, messages.length - item.depth);
-        messages.splice(insertAt, 0, { role: item.role, content: item.value });
+        messages.splice(insertAt, 0, budget.mark({ role: item.role, content: item.value }, 'required'));
       }
     }
 
     // Card V2/V3 post_history_instructions 放在历史之后作为末尾系统约束
-    const postHist = macro(cardData.post_history_instructions || '');
+    const postHist = settings.prefer_character_jailbreak === false ? '' : macro(String(cardData.post_history_instructions || '').replace(/{{\s*original\s*}}/gi, ''));
     if (postHist) {
-      messages.push({ role: 'system', content: postHist });
+      messages.push(budget.mark({ role: 'system', content: postHist }, 'required'));
     }
 
     const preset = opts.preset && typeof opts.preset === 'object' ? opts.preset : {};
-    const sampling = {
-      temperature: Number.isFinite(Number(preset.temperature))
-        ? Number(preset.temperature)
-        : (Number.isFinite(Number(settings.temperature)) ? Number(settings.temperature) : 0.9),
-      top_p: Number.isFinite(Number(preset.top_p))
-        ? Number(preset.top_p)
-        : (Number.isFinite(Number(settings.top_p)) ? Number(settings.top_p) : 0.95),
-      max_tokens: Number.isFinite(Number(preset.max_tokens))
-        ? Number(preset.max_tokens)
-        : (Number.isFinite(Number(settings.max_tokens)) ? Number(settings.max_tokens) : 2048),
-    };
-    if (settings.model) {
-      sampling.model = String(settings.model).trim();
+    const sampling = mergeSampling({
+      temperature: preset.temperature,
+      top_p: preset.top_p,
+      max_tokens: preset.max_tokens,
+      top_k: preset.top_k,
+      frequency_penalty: preset.frequency_penalty,
+      presence_penalty: preset.presence_penalty,
+    });
+    for (const key of ['top_k', 'frequency_penalty', 'presence_penalty']) {
+      const value = preset[key] ?? settings[key];
+      if (value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value))) sampling[key] = Number(value);
     }
-
-    return { messages, sampling };
+    const fitted = budget.fit(messages, sampling);
+    return finish({ messages: fitted, sampling }, messages.length - fitted.length);
   }
 
   return {

@@ -23,8 +23,11 @@
     an_top: 'an_top',
     an_bottom: 'an_bottom',
     at_depth: 'at_depth',
+    em_top: 'em_top', emtop: 'em_top',
+    em_bottom: 'em_bottom', embottom: 'em_bottom',
+    outlet: 'outlet',
   };
-  const POSITION_BY_NUM = ['before_char', 'after_char', 'an_top', 'an_bottom', 'at_depth'];
+  const POSITION_BY_NUM = ['before_char', 'after_char', 'an_top', 'an_bottom', 'at_depth', 'em_top', 'em_bottom', 'outlet'];
   const ROLE_BY_NUM = ['system', 'user', 'assistant'];
   const TOKEN_CHARS = 2.5; // 粗糙但稳定的 token 估算：中文 ≈ 0.4 token/字
   const DEFAULT_ORDER = 100;
@@ -60,7 +63,7 @@
   function normalizePosition(raw) {
     if (typeof raw === 'string') {
       const key = raw.trim().toLowerCase();
-      if (POSITION_MAP[key]) return POSITION_MAP[key];
+      if (Object.prototype.hasOwnProperty.call(POSITION_MAP, key)) return POSITION_MAP[key];
       const idx = Number(key);
       if (Number.isInteger(idx) && POSITION_BY_NUM[idx]) return POSITION_BY_NUM[idx];
       return 'before_char';
@@ -93,21 +96,37 @@
     const secondaryKeys = toStrArray(e.secondary_keys !== undefined ? e.secondary_keys : e.keysecondary);
     const constant = Boolean(e.constant);
     const selective = e.selective !== false && secondaryKeys.length > 0;
-    const selectiveLogic = toNumber(
-      e.selectiveLogic !== undefined ? e.selectiveLogic
-        : (e.selective_logic !== undefined ? e.selective_logic : 0),
-      0
-    );
+    const selectiveLogic = toNumber(ext.selectiveLogic ?? ext.selective_logic ?? e.selectiveLogic ?? e.selective_logic, 0);
     const order = toNumber(
       e.insertion_order !== undefined ? e.insertion_order : (e.order !== undefined ? e.order : DEFAULT_ORDER),
       DEFAULT_ORDER
     );
-    const position = normalizePosition(e.position);
-    const depth = toNumber(e.depth !== undefined ? e.depth : ext.depth, 4);
-    const role = normalizeRole(e.role !== undefined ? e.role : ext.role);
+    // Card V2/V3 外层位置仅区分角色前后；扩展字段保留酒馆的完整注入位置。
+    const position = normalizePosition(ext.position ?? e.position);
+    const depth = toNumber(ext.depth ?? e.depth ?? 4, 4);
+    const role = normalizeRole(ext.role ?? e.role);
 
+    const field = (key, alias = key) => ext[key] ?? ext[alias] ?? e[key] ?? e[alias];
+    const integer = value => Math.max(0, Math.trunc(toNumber(value, 0)));
+    const scan = field('scanDepth', 'scan_depth');
+    const delayLevel = field('delayUntilRecursion', 'delay_until_recursion');
     return {
-      uid: e.uid !== undefined ? e.uid : index,
+      uid: e.uid ?? e.id ?? index,
+      scanDepth: scan == null || scan === '' ? null : integer(scan),
+      matchWholeWords: toBool(field('matchWholeWords', 'match_whole_words'), null),
+      probability: Math.max(0, Math.min(100, toNumber(field('probability') ?? 100, 100))),
+      useProbability: toBool(field('useProbability', 'use_probability'), true),
+      excludeRecursion: toBool(field('excludeRecursion', 'exclude_recursion'), false),
+      preventRecursion: toBool(field('preventRecursion', 'prevent_recursion'), false),
+      delayUntilRecursion: toBool(delayLevel, false) ? 1 : integer(delayLevel),
+      outletName: String(field('outletName', 'outlet_name') ?? '').trim(),
+      group: String(field('group') ?? '').trim(),
+      groupWeight: Math.max(0, toNumber(field('groupWeight', 'group_weight') ?? 100, 100)),
+      groupOverride: toBool(field('groupOverride', 'group_override'), false),
+      useGroupScoring: toBool(field('useGroupScoring', 'use_group_scoring'), null),
+      sticky: integer(field('sticky')),
+      cooldown: integer(field('cooldown')),
+      delay: integer(field('delay')),
       enabled,
       keys,
       secondaryKeys,
@@ -118,7 +137,7 @@
       position,
       depth: Math.max(0, Math.trunc(depth)),
       role,
-      caseSensitive: Boolean(e.case_sensitive !== undefined ? e.case_sensitive : e.caseSensitive),
+      caseSensitive: toBool(ext.case_sensitive ?? ext.caseSensitive ?? e.case_sensitive ?? e.caseSensitive, false),
       content: String(e.content !== undefined && e.content !== null ? e.content : ''),
       name: String(e.comment || e.name || ''),
     };
@@ -147,7 +166,7 @@
   }
 
   /** `/pattern/flags` 正则关键词，或普通子串匹配。 */
-  function matchKeyword(text, keyword, caseSensitive) {
+  function matchKeyword(text, keyword, caseSensitive, whole = false) {
     const haystackRaw = String(text === undefined || text === null ? '' : text);
     const needle = String(keyword === undefined || keyword === null ? '' : keyword);
     if (!needle) return false;
@@ -159,28 +178,16 @@
         return false;
       }
     }
-    if (caseSensitive) return haystackRaw.indexOf(needle) >= 0;
-    return haystackRaw.toLowerCase().indexOf(needle.toLowerCase()) >= 0;
+    const textToMatch = caseSensitive ? haystackRaw : haystackRaw.toLowerCase();
+    const word = caseSensitive ? needle : needle.toLowerCase();
+    if (!whole || /\s/.test(word)) return textToMatch.includes(word);
+    // 与酒馆相同，单词按 JS 的 \W 分界，多词短语仍做子串匹配。
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|\\W)${escaped}(?:$|\\W)`).test(textToMatch);
   }
 
-  function hitsAny(text, keywords, caseSensitive) {
-    for (const kw of keywords) {
-      if (matchKeyword(text, kw, caseSensitive)) return true;
-    }
-    return false;
-  }
-
-  function countHits(text, keywords, caseSensitive) {
-    let hits = 0;
-    for (const kw of keywords) {
-      if (matchKeyword(text, kw, caseSensitive)) hits += 1;
-    }
-    return hits;
-  }
-
-  function secondaryOk(entry, text) {
+  function secondaryOk(entry, hits) {
     if (!entry.selective || !entry.secondaryKeys.length) return true;
-    const hits = countHits(text, entry.secondaryKeys, entry.caseSensitive);
     const total = entry.secondaryKeys.length;
     switch (entry.selectiveLogic) {
       case 1: return hits < total; // NOT_ALL
@@ -267,6 +274,9 @@
     an_top: '作者注（上）',
     an_bottom: '作者注（下）',
     at_depth: '深度',
+    em_top: '示例对话前',
+    em_bottom: '示例对话后',
+    outlet: '命名出口',
   });
 
   /** 词条标题：comment/name → 关键词 → 未命名。 */
@@ -292,27 +302,25 @@
     const out = [];
     const list = Array.isArray(books) ? books : [];
     const cardId = String((card && card.id) || '');
-    for (const book of list) {
+    const append = (book, source) => {
+      for (const entry of normalizeLorebookEntries(book)) {
+        entry.source = source;
+        entry.groups = [...new Set(entry.group.split(',').map(s => s.trim()).filter(Boolean))];
+        entry.recursive = book.recursive_scanning !== false;
+        out.push(entry);
+      }
+    };
+    for (const [index, book] of list.entries()) {
       if (!book || typeof book !== 'object') continue;
       if (book.enabled === false || book.deleted === true) continue;
       const scope = String(book.scope || 'global');
       const bound = Array.isArray(book.character_ids) ? book.character_ids.map(String) : [];
       if (scope !== 'global' && !(cardId && bound.indexOf(cardId) >= 0)) continue;
-      for (const entry of normalizeLorebookEntries(book)) {
-        if (!entry.enabled) continue;
-        if (!entry.content.trim()) continue;
-        out.push(entry);
-      }
+      const fallback = book.id || `${book.name || 'anonymous'}#${index}`;
+      append(book, book.source_card_id ? `card:${book.source_card_id}` : `book:${fallback}`);
     }
-
     const embedded = skipEmbedded ? null : (card && card.data && card.data.character_book);
-    if (embedded && typeof embedded === 'object') {
-      for (const entry of normalizeLorebookEntries(embedded)) {
-        if (!entry.enabled) continue;
-        if (!entry.content.trim()) continue;
-        out.push(entry);
-      }
-    }
+    if (embedded && typeof embedded === 'object') append(embedded, `card:${cardId}`);
     return out;
   }
 
@@ -320,10 +328,81 @@
     return Math.ceil(String(text || '').length / TOKEN_CHARS);
   }
 
-  /**
-   * 世界书求值：关键词触发 → 递归扫描 → token 预算截断 → 按插入位置分组。
-   * 返回 { beforeChar, afterChar, anBefore, anAfter, atDepth, activatedCount }。
-   */
+  // 仅记录触发点和分支指纹，供同一会话后续请求恢复计时，避免保存聊天正文。
+  function fingerprint(text, hash = 2166136261) {
+    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+    return hash >>> 0;
+  }
+
+  function timedState(messages, candidates, previous) {
+    const length = messages.length;
+    const events = [];
+    const active = new Map();
+    const timed = candidates.filter(e => e.sticky || e.cooldown);
+    if (!timed.length) return { events, active };
+    const signatures = [fingerprint('')];
+    for (const m of messages) {
+      const token = JSON.stringify([m && m.role, m && m.swipe_id, messageContent(m)]);
+      signatures.push(fingerprint(token, signatures[signatures.length - 1]));
+    }
+    const index = new Map();
+    for (const entry of timed) {
+      entry.timerKey = fingerprint(JSON.stringify(entry));
+      index.set(entry.timerKey, entry);
+    }
+    // 同长度重生成会重新求值，回溯时只重放当前前缀内的旧事件。输入 state 始终只读。
+    for (const event of previous && Array.isArray(previous.events) ? previous.events : []) {
+      if (!event || !Number.isInteger(event.start) || event.start < 0 || event.start >= length) continue;
+      const entry = index.get(event.key);
+      if (!entry || event.prefix !== signatures[event.start]) continue;
+      events.push({ key: event.key, start: event.start, prefix: event.prefix });
+      const elapsed = length - event.start;
+      if (elapsed < entry.sticky) active.set(entry, 'sticky');
+      else if (elapsed < entry.sticky + entry.cooldown) active.set(entry, 'cooldown');
+    }
+    return { events, active, prefix: signatures[length] };
+  }
+
+  function groupWinner(members, random, scoreGroups) {
+    const sticky = members.find(e => e.isSticky);
+    if (sticky) return sticky;
+    let best = 0;
+    for (const e of members) best = Math.max(best, e.score);
+    const eligible = members.filter(e => !(e.useGroupScoring ?? scoreGroups) || e.score === best);
+    const override = eligible.filter(e => e.groupOverride).sort((a, b) => b.order - a.order);
+    if (override.length) return override[0];
+    if (eligible.length === 1) return eligible[0];
+    const total = eligible.reduce((sum, e) => sum + e.groupWeight, 0);
+    if (!total) return eligible[0];
+    let roll = random() * total;
+    for (const e of eligible) {
+      roll -= e.groupWeight;
+      if (roll < 0) return e;
+    }
+    return eligible[eligible.length - 1];
+  }
+
+  function routeEntries(kept) {
+    const output = { beforeChar: [], afterChar: [], anBefore: [], anAfter: [], atDepth: [],
+      emBefore: [], emAfter: [], outlets: {}, activatedCount: kept.length };
+    const destinations = { before_char: 'beforeChar', after_char: 'afterChar', an_top: 'anBefore',
+      an_bottom: 'anAfter', em_top: 'emBefore', em_bottom: 'emAfter' };
+    const outlets = new Map();
+    for (const e of kept.slice().sort((a, b) => a.order - b.order)) {
+      if (!e.rendered.trim()) continue;
+      if (e.position === 'at_depth') {
+        output.atDepth.push({ depth: e.depth, role: e.role, content: e.rendered, order: e.order });
+      } else if (e.position === 'outlet') {
+        if (!outlets.has(e.outletName)) outlets.set(e.outletName, []);
+        outlets.get(e.outletName).push(e);
+      } else output[destinations[e.position]].push(e.rendered);
+    }
+    output.outlets = Object.fromEntries(Array.from(outlets, ([name, entries]) =>
+      [name, entries.sort((a, b) => b.order - a.order).map(e => e.rendered)]));
+    return output;
+  }
+
+  /** 传入上一轮成功生成的 state，预览和失败请求只需丢弃新 state。random 可注入 [0,1) 的随机源。 */
   function evaluateLorebooks(options) {
     const opts = options || {};
     const scanDepth = Math.max(0, Math.trunc(toNumber(opts.scanDepth, 4)));
@@ -333,104 +412,100 @@
     const substitute = typeof opts.substituteParams === 'function' ? opts.substituteParams : (s) => s;
 
     const messages = Array.isArray(opts.messages) ? opts.messages : [];
-    const recent = scanDepth > 0 ? messages.slice(-scanDepth) : [];
-    let scanText = recent.map(messageContent).filter(Boolean).join('\n');
-
-    // 关键：内嵌世界书一旦被提取进世界书库（哪怕用户停用或软删除），就完全以库里那条为准，
-    // 不再读 card.data.character_book —— 否则同一批词条会被注入两遍，而且关不掉。
-    const cardId = String((opts.card && opts.card.id) || '');
-    const embeddedCovered = cardId ? hasLorebookForCard(opts.books, cardId) : false;
-    const candidates = collectEntries(opts.books, opts.card, { skipEmbedded: embeddedCovered })
-      .map((entry, index) => Object.assign(entry, { __key: index }));
-    const activated = [];
-    const activatedKeys = new Set();
-
-    const matches = (entry, text) => {
-      if (entry.constant) return true;
-      if (!entry.keys.length) return false;
-      if (!hitsAny(text, entry.keys, entry.caseSensitive)) return false;
-      return secondaryOk(entry, text);
+    const random = typeof opts.random === 'function' ? opts.random : Math.random;
+    // 已提取的书以库内记录为准，包括停用及软删除状态。
+    const skipEmbedded = hasLorebookForCard(opts.books, opts.card && opts.card.id);
+    const candidates = collectEntries(opts.books, opts.card, { skipEmbedded });
+    const { events, active, prefix } = timedState(messages, candidates, opts.state);
+    const diagnostics = [];
+    const pending = new Set(candidates);
+    const finish = (e, reason) => {
+      pending.delete(e);
+      diagnostics.push(`${e.source} #${e.uid} ${e.name} · ${reason}`);
     };
-
-    for (const entry of candidates) {
-      if (activatedKeys.has(entry.__key)) continue;
-      if (matches(entry, scanText)) {
-        activatedKeys.add(entry.__key);
-        activated.push(entry);
-      }
+    for (const e of candidates) {
+      e.isSticky = active.get(e) === 'sticky';
+      if (!e.enabled) finish(e, '已停用');
+      else if (!e.content.trim()) finish(e, '正文为空');
+      else if (e.position === 'outlet' && !e.outletName) finish(e, '缺少出口名称');
+      else if (messages.length < e.delay) finish(e, '延迟启动');
+      else if (active.get(e) === 'cooldown') finish(e, '冷却中');
     }
 
-    // 递归扫描：用刚激活的词条正文继续找下一批（activatedKeys 防重复与死循环）
-    if (recursiveScanning) {
-      let frontier = activated.filter((e) => e.constant !== true);
-      let round = 0;
-      while (frontier.length && round < maxRecursionDepth) {
-        round += 1;
-        const freshText = frontier.map((e) => e.content).filter(Boolean).join('\n');
-        if (!freshText) break;
-        const next = [];
-        for (const entry of candidates) {
-          if (activatedKeys.has(entry.__key)) continue;
-          if (!matches(entry, freshText)) continue;
-          activatedKeys.add(entry.__key);
-          activated.push(entry);
-          if (entry.constant !== true) next.push(entry);
-        }
-        if (!next.length) break;
-        frontier = next;
-      }
-    }
-
-    // 预算截断：constant 优先，其次 order 从大到小
-    const ranked = activated.slice().sort((a, b) => {
-      if (a.constant !== b.constant) return a.constant ? -1 : 1;
-      return b.order - a.order;
-    });
     const kept = [];
+    const occupied = new Set();
+    const recent = new Map();
+    const delayLevels = [...new Set(Array.from(pending, e => e.delayUntilRecursion).filter(Boolean))].sort((a, b) => a - b);
+    // 酒馆将数字视作延迟组的优先序。先耗尽当前组的可达词条，再开放下一组。
+    let delayIndex = 0;
+    let recursionText = '';
     let used = 0;
-    for (const entry of ranked) {
-      const cost = estimateTokens(entry.content);
-      if (tokenBudget > 0 && used + cost > tokenBudget) continue;
-      used += cost;
-      kept.push(entry);
+    for (let round = 0; round <= maxRecursionDepth && pending.size; round++) {
+      const matches = [];
+      const groups = new Map();
+      for (const e of pending) {
+        if (!e.isSticky && e.delayUntilRecursion && (!round || e.delayUntilRecursion > delayLevels[delayIndex])) continue;
+        if (round && (!e.recursive || e.excludeRecursion)) {
+          finish(e, '排除递归');
+          continue;
+        }
+        if (e.groups.some(name => occupied.has(name))) {
+          finish(e, '分组已占用');
+          continue;
+        }
+        const depth = e.scanDepth ?? scanDepth;
+        if (!recent.has(depth)) recent.set(depth, depth ? messages.slice(-depth).map(messageContent).join('\n') : '');
+        const text = recent.get(depth) + recursionText;
+        const count = keys => keys.filter(k => matchKeyword(text, k, e.caseSensitive, e.matchWholeWords ?? opts.matchWholeWords)).length;
+        const primary = count(e.keys);
+        const secondary = count(e.secondaryKeys);
+        if (!e.isSticky && !e.constant && (!primary || !secondaryOk(e, secondary))) continue;
+        const positive = e.selectiveLogic === 0 || (e.selectiveLogic === 3 && secondary === e.secondaryKeys.length);
+        e.score = e.keys.length ? primary + (positive ? secondary : 0) : 0;
+        matches.push(e);
+        for (const name of e.groups) {
+          if (!groups.has(name)) groups.set(name, []);
+          groups.get(name).push(e);
+        }
+      }
+
+      for (const [name, members] of groups) {
+        const remaining = members.filter(e => pending.has(e));
+        if (remaining.length < 2) continue;
+        const winner = groupWinner(remaining, random, opts.useGroupScoring);
+        for (const e of remaining) if (e !== winner) finish(e, `分组 ${name} 未选中`);
+      }
+
+      const next = [];
+      matches.sort((a, b) => b.isSticky - a.isSticky || b.constant - a.constant || b.order - a.order);
+      for (const e of matches) {
+        if (!pending.has(e)) continue;
+        if (!e.isSticky && e.useProbability && e.probability < 100 && (!e.probability || random() * 100 >= e.probability)) {
+          finish(e, '概率未通过');
+          continue;
+        }
+        const cost = estimateTokens(e.content);
+        if (tokenBudget > 0 && used + cost > tokenBudget) {
+          finish(e, '超出预算');
+          continue;
+        }
+        used += cost;
+        // 仅入选后展开一次，递归、路由复用同一正文，防止变量宏或随机宏二次执行。
+        e.rendered = String(substitute(e.content) ?? '');
+        kept.push(e);
+        e.groups.forEach(name => occupied.add(name));
+        if (!e.isSticky && e.timerKey !== undefined) events.push({ key: e.timerKey, start: messages.length, prefix });
+        if (e.recursive && !e.preventRecursion && e.rendered.trim()) next.push(e.rendered);
+        const cause = e.isSticky ? '持续' : e.constant ? '常驻' : round ? `递归 ${round}` : '关键词';
+        finish(e, `激活（${cause}）`);
+      }
+      if (!recursiveScanning) break;
+      if (next.length) recursionText += '\n' + next.join('\n');
+      else if (round && delayIndex + 1 < delayLevels.length) delayIndex++;
+      else break;
     }
-
-    const beforeChar = [];
-    const afterChar = [];
-    const anBefore = [];
-    const anAfter = [];
-    const atDepth = [];
-    for (const entry of kept) {
-      const content = String(substitute(entry.content) || '');
-      if (!content.trim()) continue;
-      if (entry.position === 'after_char') afterChar.push(entry);
-      else if (entry.position === 'an_top') anBefore.push(entry);
-      else if (entry.position === 'an_bottom') anAfter.push(entry);
-      else if (entry.position === 'at_depth') {
-        atDepth.push({
-          depth: entry.depth,
-          role: entry.role,
-          content,
-          order: entry.order,
-        });
-      } else beforeChar.push(entry);
-    }
-
-    const ordered = (list) => list
-      .sort((a, b) => a.order - b.order)
-      .map((e) => String(substitute(e.content) || ''))
-      .filter((text) => text.trim());
-
-    atDepth.sort((a, b) => a.order - b.order);
-
-    return {
-      beforeChar: ordered(beforeChar),
-      afterChar: ordered(afterChar),
-      anBefore: ordered(anBefore),
-      anAfter: ordered(anAfter),
-      atDepth,
-      activatedCount: kept.length,
-    };
+    for (const e of pending) finish(e, e.delayUntilRecursion ? '递归条件未满足' : '关键词未匹配');
+    return { ...routeEntries(kept), diagnostics, state: { events } };
   }
 
   /**
@@ -630,7 +705,35 @@
     return null;
   }
 
+  // 每个候选只保存本次生成新产生的计时事件，不将整段聊天或整个事件表重复存到每层。
+  function recordSwipeTimers(message, state, index) {
+    const delta = (state?.events || []).filter(event => event.start === index);
+    const key = Number(message.swipe_id) || 0;
+    message.extra = { ...message.extra, loreTimers: { ...message.extra?.loreTimers, [key]: delta } };
+  }
+
+  function restoreSwipeTimers(messages, legacy) {
+    const events = [];
+    const stored = new Set();
+    messages.forEach((message, index) => {
+      const timers = message?.extra?.loreTimers;
+      if (!timers) return;
+      stored.add(index);
+      const delta = timers[Number(message.swipe_id) || 0];
+      if (Array.isArray(delta)) for (const event of delta) {
+        if (event?.start === index) events.push(event);
+      }
+    });
+    // 未记录快照的旧会话仍可读取元数据；timedState 会二次校验历史指纹。
+    if (Array.isArray(legacy?.events)) for (const event of legacy.events) {
+      if (event && event.start < messages.length && !stored.has(event.start)) events.push(event);
+    }
+    return { events };
+  }
+
   return {
+    recordSwipeTimers,
+    restoreSwipeTimers,
     TOKEN_CHARS,
     POSITION_LABELS,
     normalizeEntry,

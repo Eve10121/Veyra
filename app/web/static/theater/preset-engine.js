@@ -65,6 +65,11 @@
     return Number.isFinite(num) ? num : null;
   }
 
+  function injectionDepth(raw) {
+    const n = typeof raw === 'string' ? numOrNull(raw.trim()) : numOrNull(raw);
+    return n === null ? DEFAULT_DEPTH : Math.max(0, Math.trunc(n));
+  }
+
   function normalizeRole(raw) {
     if (typeof raw === 'string') {
       const key = raw.trim().toLowerCase();
@@ -186,11 +191,80 @@
     return parsed;
   }
 
+  // Chat Completion 的示例使用命名 system 消息。同一说话人连续出现时只去掉首次前缀。
+  function exampleBlocks(value, userName, charName) {
+    const groups = [];
+    for (const block of String(value || '').replace(/\r/g, '').split(/<START>/i)) {
+      const text = block.trim();
+      if (!text) continue;
+      const turns = [];
+      let speaker = null;
+      let lines = [];
+      function flush() {
+        if (!speaker) return;
+        const content = lines.join('\n').replace(speaker.prefix, '').trim();
+        if (content) turns.push({ name: speaker.name, content });
+        lines = [];
+      }
+      for (const line of text.split('\n')) {
+        const next = line.startsWith(`${userName}:`) ? { prefix: `${userName}:`, name: 'example_user' }
+          : line.startsWith(`${charName}:`) ? { prefix: `${charName}:`, name: 'example_assistant' } : null;
+        if (next && next.name !== speaker?.name) {
+          flush();
+          speaker = next;
+        }
+        lines.push(line);
+      }
+      flush();
+      // 兼容已有卡片与世界书中的非对话说明，不给纯文本伪造说话人。
+      if (!speaker) turns.push({ content: text });
+      if (turns.length) groups.push(turns);
+    }
+    return groups;
+  }
+
   /**
    * 按预设的提示词顺序拼装 messages。
    * 覆盖全部标准 marker；chatHistory 处展开剧场历史，并把「世界书 atDepth + 扩展注入 + 预设深度插入」
    * 三类深度条目合并后按 depth 插进历史。
    */
+  function isValidMessageName(name) {
+    return typeof name === 'string' && /^[a-zA-Z0-9_]{1,64}$/.test(name);
+  }
+
+  function sanitizeMessageName(name) {
+    return String(name || '').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 64);
+  }
+
+  /**
+   * 酒馆 squash_system_messages 的数组版：合并相邻、无 name 的 system 消息，跳过空 system。
+   * 调用方应先做预算裁剪再压合，且不要把返回对象误当成带原始标识符的 Prompt。
+   */
+  function squashSystemMessages(messages, preset) {
+    const raw = preset && preset.raw && typeof preset.raw === 'object' ? unwrapPreset(preset.raw).source : (preset || {});
+    if (raw.squash_system_messages !== true) return Array.isArray(messages) ? messages.slice() : [];
+    const out = [];
+    let previous = null;
+    const excluded = new WeakSet();
+    for (const msg of Array.isArray(messages) ? messages : []) {
+      if (!msg || typeof msg !== 'object') continue;
+      const type = msg.identifier || msg.__thIdentifier || msg.type || msg.preset_marker;
+      const isSystem = msg.role === 'system';
+      const excludedHere = ['newMainChat', 'newChat', 'groupNudge'].includes(type) || (msg.name && String(msg.name).startsWith('example_'));
+      if (isSystem && !String(msg.content || '') && !msg.name) continue;
+      if (isSystem && !msg.name && !excludedHere && previous && previous.role === 'system' && !previous.name && !excluded.has(previous)) {
+        previous.content = `${previous.content}\n${msg.content}`;
+      } else {
+        const copy = { ...msg };
+        out.push(copy);
+        previous = copy;
+        if (excludedHere) excluded.add(copy);
+      }
+      if (!isSystem || msg.name || excludedHere) previous = out[out.length - 1];
+    }
+    return out;
+  }
+
   function buildMessagesWithPreset(options) {
     const opts = options || {};
     const preset = (opts.preset && typeof opts.preset === 'object') ? opts.preset : {};
@@ -200,7 +274,21 @@
     const userPersona = String(opts.userPersona || '');
     const lore = (opts.lorebookResult && typeof opts.lorebookResult === 'object') ? opts.lorebookResult : null;
     const extensionPrompts = Array.isArray(opts.extensionPrompts) ? opts.extensionPrompts : [];
-    const substitute = typeof opts.substituteParams === 'function' ? opts.substituteParams : (s) => s;
+    const userName = String(opts.userName || opts.settings?.user_name || '你');
+    const charName = String(opts.charName || cardData.name || '角色');
+    const substitute = typeof opts.substituteParams === 'function' ? opts.substituteParams : (s) => String(s || '')
+      .replace(/\{\{\s*user\s*\}\}/gi, () => userName).replace(/\{\{\s*char\s*\}\}/gi, () => charName)
+      .replace(/\{\{\s*(personality|scenario)\s*\}\}/gi, (_, field) => cardData[field.toLowerCase()] || '');
+    const rawFormat = unwrapPreset(preset.raw || preset).source;
+    const format = key => String(preset[key] ?? rawFormat[key] ?? '');
+    const cardField = field => cardData[field] ? substitute(format(`${field}_format`) || cardData[field]) : '';
+    const worldInfo = entries => {
+      const text = Array.isArray(entries) ? entries.join('\n') : '';
+      const wrapper = format('wi_format');
+      if (!text || !wrapper.trim()) return text;
+      // 世界书正文已经由激活管线展开；只处理模板宏，避免重复执行变量宏。
+      return String(substitute(wrapper)).replace(/\{0\}/g, () => text);
+    };
 
     const prompts = Array.isArray(preset.prompts) ? preset.prompts : [];
     const promptMap = new Map();
@@ -213,31 +301,69 @@
     const order = resolvePromptOrder(preset);
     const depthGroup = [];
     const chain = [];
+    let activeIdentifier = '';
+    let continuedMessage = null;
 
     // 第一遍：先把所有深度插入（injection_position === 1）收齐，
     // 因为它们的顺序位置可能排在 chatHistory 之后，但插入动作必须在展开历史时完成。
+    const settings = opts.settings || {};
+    const resolveContent = (prompt) => {
+      const own = String(prompt.content || '');
+      const main = prompt.identifier === 'main';
+      const post = ['jailbreak', 'post_history_instructions'].includes(prompt.identifier);
+      const override = main && settings.prefer_character_prompt !== false ? cardData.system_prompt
+        : post && settings.prefer_character_jailbreak !== false ? cardData.post_history_instructions : '';
+      if (prompt.forbid_overrides === true || !String(override || '').trim()) return own;
+      return String(override).replace(/\{\{\s*original\s*\}\}/gi, () => own);
+    };
     const enabledEntries = [];
+    const generationType = String(opts.generationType || 'normal').trim().toLowerCase();
+    const capabilities = opts.capabilities || settings.capabilities || {};
+    const sourceName = String(settings.chat_completion_source || '').toLowerCase();
+    const claudePrefill = sourceName === 'claude';
+    const supportsContinuePrefill = capabilities.continuePrefill ?? claudePrefill;
+    const supportsAssistantPrefill = capabilities.assistantPrefill ?? claudePrefill;
+    const namesBehavior = Number(settings.names_behavior ?? format('names_behavior'));
+    const shouldContinue = generationType === 'continue' && history.at(-1)?.role === 'assistant';
+    const continuePrefill = shouldContinue && (preset.continue_prefill ?? rawFormat.continue_prefill) === true && supportsContinuePrefill;
+    const continueNudge = shouldContinue && !continuePrefill ? format('continue_nudge_prompt') : '';
+    const sendIfEmpty = format('send_if_empty');
+    const prefill = supportsAssistantPrefill ? format('assistant_prefill') : '';
+    const nameInCompletion = namesBehavior === 1;
+    const groupMode = Boolean(opts.isGroup || opts.isSendAs);
     for (const item of order) {
       const prompt = promptMap.get(item.identifier);
       if (!prompt) continue;
       const enabled = item.enabled !== undefined ? item.enabled : (prompt.enabled !== false);
-      if (enabled === false) continue;
+      const triggers = prompt.injection_trigger;
+      if (enabled === false || (Array.isArray(triggers) && triggers.length && !triggers.includes(generationType))) {
+        opts.skipped?.push({ identifier: item.identifier, reason: enabled === false ? '禁用' : `不适用 ${generationType}` });
+        continue;
+      }
       enabledEntries.push({ item, prompt });
       if (Number(prompt.injection_position) === 1) {
         depthGroup.push({
-          depth: Math.max(0, Math.trunc(Number(prompt.injection_depth) || DEFAULT_DEPTH)),
+          depth: injectionDepth(prompt.injection_depth),
           order: Number.isFinite(Number(prompt.injection_order)) ? Number(prompt.injection_order) : DEFAULT_INJECTION_ORDER,
           role: normalizeRole(prompt.role),
-          content: String(substitute(prompt.content || '') || ''),
+          content: String(substitute(resolveContent(prompt)) || ''),
         });
       }
     }
 
-    const pushMessage = (role, content) => {
+    const mark = opts.markSource || (message => message);
+    if (opts.diagnostics && !enabledEntries.some(({ item, prompt }) => item.identifier === 'chatHistory' && Number(prompt.injection_position) !== 1)) {
+      opts.diagnostics.push('预设未启用 chatHistory，聊天历史和深度注入不会发送。');
+    }
+    const pushMessage = (role, content, type, group, name, identifier) => {
       const text = String(content === undefined || content === null ? '' : content);
       if (!text.trim()) return;
-      chain.push({ role: normalizeRole(role), content: text });
+      const msg = { role: normalizeRole(role), content: text };
+      if (name) msg.name = name;
+      Object.defineProperty(msg, '__thIdentifier', { value: identifier || activeIdentifier, configurable: true });
+      chain.push(type ? mark(msg, type, group) : msg);
     };
+    let exampleGroup = 0;
 
     for (const entry of enabledEntries) {
       const item = entry.item;
@@ -245,15 +371,26 @@
       if (Number(prompt.injection_position) === 1) continue; // 已在深度组里
 
       const identifier = item.identifier;
+      activeIdentifier = identifier;
       if (identifier === 'chatHistory') {
-        const hist = [];
+        let hist = [];
         for (const msg of history) {
           if (!msg || typeof msg !== 'object') continue;
-          const role = normalizeRole(msg.role);
-          const content = String(msg.content === undefined || msg.content === null ? '' : msg.content);
+          let role = normalizeRole(msg.role);
+          // NONE 仅省略名字，仍发送历史正文。
+          let content = String(msg.content === undefined || msg.content === null ? '' : msg.content);
           if (!content.trim()) continue;
-          hist.push({ role, content });
+          const name = String(msg.name || (role === 'user' ? userName : role === 'assistant' ? charName : ''));
+          const narrator = msg.extra?.type === 'narrator' || msg.type === 'narrator';
+          if (narrator) role = 'system';
+          if (name && !narrator && (namesBehavior === 2 || (namesBehavior === 0 && name !== userName && (groupMode || msg.force_avatar)))) {
+            content = `${name}: ${content}`;
+          }
+          const item = mark({ role, content }, 'history');
+          if (name && nameInCompletion) item.name = isValidMessageName(name) ? name : sanitizeMessageName(name);
+          hist.push(item);
         }
+        if (shouldContinue && hist.at(-1)?.role === 'assistant') continuedMessage = hist.pop();
         const depthItems = [];
         for (const d of (lore && Array.isArray(lore.atDepth) ? lore.atDepth : [])) {
           depthItems.push({
@@ -268,7 +405,7 @@
           const value = substitute(ext.value !== undefined ? ext.value : (ext.content || ''));
           if (!String(value || '').trim()) continue;
           depthItems.push({
-            depth: Math.max(0, Math.trunc(Number(ext.depth) || DEFAULT_DEPTH)),
+            depth: injectionDepth(ext.depth),
             order: Number.isFinite(Number(ext.order)) ? Number(ext.order) : DEFAULT_INJECTION_ORDER,
             role: normalizeRole(ext.role),
             content: String(value),
@@ -281,33 +418,60 @@
           const insertAt = Math.max(0, hist.length - item2.depth);
           hist.splice(insertAt, 0, { role: item2.role, content: item2.content });
         }
+        pushMessage('system', substitute(format('new_chat_prompt')), undefined, undefined, undefined, 'newMainChat');
         for (const m of hist) chain.push(m);
+        if (continuedMessage && continueNudge) {
+          const template = continueNudge.replace(/{{\s*lastChatMessage\s*}}/gi, '[[VEYRA_LAST_CHAT_MESSAGE]]');
+          const nudge = substitute(template).replaceAll('[[VEYRA_LAST_CHAT_MESSAGE]]', () => String(opts.cyclePrompt || continuedMessage.content).trim());
+          pushMessage('system', nudge);
+        }
+        if (!continuePrefill && sendIfEmpty && history.at(-1)?.role === 'assistant' && opts.canAfford?.({ role: 'user', content: sendIfEmpty }) !== false) {
+          pushMessage('user', substitute(sendIfEmpty), 'optional');
+        }
+        if (continuedMessage) {
+          if (continuePrefill && prefill.trim()) continuedMessage.content = `${substitute(prefill)}\n\n${continuedMessage.content}`;
+          chain.push(continuedMessage);
+        } else if (generationType !== 'quiet' && prefill.trim()) {
+          pushMessage('assistant', substitute(prefill));
+        }
         continue;
       }
 
       if (identifier === 'worldInfoBefore') {
-        pushMessage('system', (lore && Array.isArray(lore.beforeChar) ? lore.beforeChar.join('\n') : '') || '');
+        pushMessage('system', worldInfo(lore?.beforeChar));
       } else if (identifier === 'worldInfoAfter') {
-        pushMessage('system', (lore && Array.isArray(lore.afterChar) ? lore.afterChar.join('\n') : '') || '');
+        pushMessage('system', worldInfo(lore?.afterChar));
       } else if (identifier === 'personaDescription') {
         pushMessage('system', substitute(userPersona));
       } else if (identifier === 'charDescription') {
         pushMessage('system', substitute(cardData.description || ''));
       } else if (identifier === 'charPersonality') {
-        pushMessage('system', substitute(cardData.personality || ''));
+        pushMessage('system', cardField('personality'));
       } else if (identifier === 'scenario') {
-        pushMessage('system', substitute(cardData.scenario || ''));
-      } else if (identifier === 'dialogueExamples') {
-        pushMessage('system', substitute(cardData.mes_example || ''));
-      } else if (identifier === 'jailbreak' || identifier === 'post_history_instructions') {
-        const own = String(prompt.content || '').trim();
-        pushMessage(prompt.role || 'system', substitute(own || cardData.post_history_instructions || ''));
+        pushMessage('system', cardField('scenario'));
+      } else if (identifier === 'dialogueExamples' || identifier === 'dialogExamples') {
+        const examples = [...(lore?.emBefore || []), substitute(cardData.mes_example || ''), ...(lore?.emAfter || [])];
+        let separator;
+        for (const value of examples) {
+          for (const turns of exampleBlocks(value, userName, charName)) {
+            if (turns[0].name) {
+              separator ??= substitute(format('new_example_chat_prompt'));
+              pushMessage('system', separator, 'example', exampleGroup);
+            }
+            for (const turn of turns) pushMessage('system', turn.content, 'example', exampleGroup, turn.name);
+            exampleGroup++;
+          }
+        }
       } else {
-        const own = String(prompt.content || '');
+        const own = resolveContent(prompt);
         if (own.trim()) pushMessage(prompt.role, substitute(own));
       }
     }
 
+    return { messages: chain, samplingParams: presetSampling(preset) };
+  }
+
+  function presetSampling(preset) {
     const samplingParams = {};
     for (const key of SAMPLING_KEYS) {
       const val = numOrNull(preset[key]);
@@ -322,7 +486,7 @@
       samplingParams.reasoning_effort = rawRoot.reasoning_effort.trim();
     }
 
-    return { messages: chain, samplingParams };
+    return samplingParams;
   }
 
   /** 提取预设内嵌的 SPreset 扩展配置（向下解包嵌套 raw，最多 5 层）。 */
@@ -605,6 +769,11 @@
 
   return {
     SAMPLING_KEYS,
+    presetSampling,
+    injectionDepth,
+    isValidMessageName,
+    sanitizeMessageName,
+    squashSystemMessages,
     MARKER_LABEL_MAP,
     markerLabel,
     presetPromptTitle,

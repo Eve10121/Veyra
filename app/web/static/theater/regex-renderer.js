@@ -164,18 +164,24 @@
   function shouldRunScript(script, ctx) {
     if (!script || typeof script !== 'object') return false;
     if (script.disabled === true) return false;
-    const mode = (ctx && ctx.mode) || 'display';
-    if (mode === 'prompt') {
-      if (script.promptOnly !== true) return false;
-    } else if (script.promptOnly === true && script.markdownOnly !== true) {
+    const context = ctx || {};
+    const mode = context.mode || 'display';
+    if (context.isEdit && !script.runOnEdit) return false;
+    // 旧版 0 迁移为显示 + 发给模型，旧版独立 4 迁移为 Slash；不改动导入的对象。
+    let placement = Array.isArray(script.placement) ? script.placement.map(Number) : [2];
+    const legacy = placement.includes(0);
+    if (legacy) placement = placement.length === 1 ? [1, 2, 3, 5, 6] : placement.filter(n => n !== 0);
+    if (placement.includes(4)) placement = placement.length === 1 ? [3] : placement.filter(n => n !== 4);
+    const target = Number(context.placement ?? (context.role === 'user' ? 1 : 2));
+    if (target === 0 ? !legacy : !placement.includes(target)) return false;
+    const display = legacy || script.markdownOnly === true;
+    const prompt = legacy || script.promptOnly === true;
+    if (mode === 'source') {
+      if (display || prompt) return false;
+    } else if (mode === 'prompt') {
+      if (!prompt) return false;
+    } else if (!display && (prompt || context.sourceApplied || mode === 'markdown')) {
       return false;
-    }
-
-    const role = (ctx && ctx.role) || 'assistant';
-    const placement = Array.isArray(script.placement) ? script.placement.map(Number) : null;
-    if (placement && placement.length > 0) {
-      const targetCode = role === 'user' ? 1 : 2;
-      if (!placement.includes(targetCode)) return false;
     }
 
     const depth = ctx && Number.isFinite(Number(ctx.depth)) ? Number(ctx.depth) : 0;
@@ -185,7 +191,7 @@
     }
     if (script.maxDepth !== null && script.maxDepth !== undefined && script.maxDepth !== '') {
       const maxD = Number(script.maxDepth);
-      if (Number.isFinite(maxD) && depth > maxD) return false;
+      if (Number.isFinite(maxD) && maxD >= 0 && depth > maxD) return false;
     }
     return true;
   }
@@ -206,40 +212,61 @@
     return out;
   }
 
-  function expandReplacement(template, trimmedMatch, captures, vars, groups) {
-    const withMatch = String(template || '').replace(/\{\{\s*match\s*\}\}/gi, () => trimmedMatch);
-    const expanded = withMatch.replace(/\$(\$|&|<([^>]+)>|[0-9]{1,2})/g, (token, key, groupName) => {
+  function escapeRegexValue(value) {
+    const controls = { '\n': 'n', '\r': 'r', '\t': 't', '\v': 'v', '\f': 'f', '\0': '0' };
+    return String(value).replace(/[\n\r\t\v\f\0.^$*+?{}[\]\\/|()]/g, c => '\\' + (controls[c] || c));
+  }
+
+  function expandScriptText(text, vars, escape) {
+    if (!vars) return text;
+    const expand = typeof vars.substituteParams === 'function'
+      ? vars.substituteParams : s => substituteMacros(s, vars);
+    if (!escape) return String(expand(text) ?? '');
+    // 仅转义宏值，不转义作者写的分组、锚点和 flags。识别带嵌套参数的宏。
+    let start = 0, depth = 0, cursor = 0, result = '';
+    const tokens = /\{\{|\}\}|<BOT>|<USER>/g;
+    for (const m of text.matchAll(tokens)) {
+      if (m[0] === '{{') { if (depth++ === 0) start = m.index; continue; }
+      if (m[0] === '}}') { if (!depth || --depth) continue; }
+      else if (depth) continue;
+      else start = m.index;
+      const end = m.index + m[0].length;
+      const macro = text.slice(start, end);
+      const value = String(expand(macro) ?? '');
+      result += text.slice(cursor, start) + (value === macro ? macro : escapeRegexValue(value));
+      cursor = end;
+    }
+    return result + text.slice(cursor);
+  }
+
+  function expandReplacement(template, fullMatch, captures, vars, groups, trims) {
+    // 同一遍处理 {{match}} 和 $0，防止正文里的 $1 再次充当占位符。
+    const expanded = template.replace(/\{\{\s*match\s*\}\}|\$(\$|&|<([^>]+)>|[0-9]+)/gi, (token, key, groupName) => {
       if (key === '$') return '$';
-      if (key === '&') return trimmedMatch;
+      let value = fullMatch;
       if (groupName !== undefined) {
-        if (groups && Object.prototype.hasOwnProperty.call(groups, groupName)) {
-          return groups[groupName] !== undefined ? String(groups[groupName]) : '';
-        }
-        return '';
-      }
-      const idx = parseInt(key, 10) - 1;
-      if (idx >= 0 && idx < captures.length) {
-        return captures[idx] !== undefined ? String(captures[idx]) : '';
-      }
-      return token;
+        value = groups && Object.prototype.hasOwnProperty.call(groups, groupName) ? groups[groupName] : '';
+      } else if (key && key !== '&' && Number(key) > 0) value = captures[Number(key) - 1];
+      value = String(value ?? '');
+      for (const trim of trims) value = value.split(trim).join('');
+      return value;
     });
-    return substituteMacros(expanded, vars);
+    return expandScriptText(expanded, vars, false);
   }
 
   function applySingleScript(text, script, options) {
     const vars = options && options.vars;
-    const rawFind = (script.substituteRegex && vars)
-      ? substituteMacros(script.findRegex, vars)
-      : script.findRegex;
-    const re = parseRegexPattern(rawFind);
-    if (!re) return text;
-    const trims = Array.isArray(script.trimStrings)
-      ? script.trimStrings.map((s) => String(s || '')).filter(Boolean)
-      : [];
-    const replaceTpl = typeof script.replaceString === 'string' ? script.replaceString : '';
-    const markHtml = Boolean(options && options.markHtml);
-
     try {
+      const mode = Number(script.substituteRegex);
+      const rawFind = mode === 1 || mode === 2
+        ? expandScriptText(script.findRegex, vars, mode === 2) : script.findRegex;
+      const re = parseRegexPattern(rawFind);
+      if (!re) return text;
+      const trims = Array.isArray(script.trimStrings)
+        ? script.trimStrings.map(s => expandScriptText(String(s || ''), vars, false)).filter(Boolean)
+        : [];
+      const replaceTpl = typeof script.replaceString === 'string' ? script.replaceString : '';
+      const markHtml = Boolean(options && options.markHtml);
       return String(text).replace(re, function () {
         const args = Array.prototype.slice.call(arguments);
         const fullMatch = String(args[0] || '');
@@ -249,12 +276,7 @@
         const captureEnd = hasGroupsObj ? args.length - 3 : args.length - 2;
         const captures = args.slice(1, captureEnd);
 
-        let trimmed = fullMatch;
-        for (const t of trims) {
-          trimmed = trimmed.split(t).join('');
-        }
-
-        let replaced = expandReplacement(replaceTpl, trimmed, captures, vars, groups);
+        let replaced = expandReplacement(replaceTpl, fullMatch, captures, vars, groups, trims);
         if (markHtml && looksLikeHtmlFragment(replaced)) {
           // 剥离酒馆正则 replaceString 常见的外层 ```html ... ``` 围栏，避免正文多出孤立反引号
           const fenced = replaced.match(/^\s*```(?:html)?[ \t]*\r?\n([\s\S]*?)\r?\n?```\s*$/i);
@@ -273,10 +295,9 @@
    */
   function applyRegexScripts(rawText, scripts, ctx) {
     const context = ctx || {};
-    const vars = (context.charName || context.userName)
-      ? { charName: context.charName || '', userName: context.userName || '' }
-      : null;
-    let current = vars ? substituteMacros(rawText, vars) : String(rawText || '');
+    const vars = (context.charName || context.userName || context.substituteParams) ? context : null;
+    const expandBody = vars && context.mode !== 'source';
+    let current = expandBody ? substituteMacros(rawText, vars) : String(rawText || '');
     if (!current || !Array.isArray(scripts) || !scripts.length) {
       return current;
     }
@@ -301,10 +322,12 @@
         }
         current = next;
       } else {
+        const previous = current;
         current = applySingleScript(current, script, { markHtml, vars });
+        if (current !== previous) context.traceRegex?.(script, context.mode, context.placement ?? (context.role === 'user' ? 1 : 2));
       }
     }
-    return vars ? substituteMacros(current, vars) : current;
+    return expandBody ? substituteMacros(current, vars) : current;
   }
 
   /**
@@ -973,7 +996,7 @@
     };
     const eventOnce = (ev, fn) => {
       if (!ev || typeof fn !== 'function') return () => {};
-      const w = (...a) => { eventOff(ev, w); fn(...a); };
+      const w = (...a) => { eventOff(ev, w); return fn(...a); };
       return eventOn(ev, w);
     };
     const _emitLocal = (ev, ...args) => {
@@ -983,6 +1006,36 @@
         try { fn(...args); } catch (_) { /* 忽略 */ }
       }
     };
+    // 同步启动所有监听器，保持 makeFirst 的调用顺序。单个失败不跳过其他脚本。
+    async function _dispatchWithAck(data) {
+      let ok = false;
+      try {
+        if (data.snapshot) api._syncSnapshot(data.snapshot);
+        const args = Array.isArray(data.args) ? data.args : data.payload === undefined ? [] : [data.payload];
+        const results = await Promise.allSettled((bus.get(data.event) || []).slice().map(async fn => fn(...args)));
+        ok = results.every(r => r.status === 'fulfilled');
+      } finally {
+        postFn({ type: 'veyra-th-event-ack', event: data.event, ticket: data.ticket, ok });
+      }
+    }
+    const buttons = new Map();
+    const getScriptButtons = () => Array.from(buttons, ([name, visible]) => ({ name, visible }));
+    const getButtonEvent = name => 'veyra_script_btn_' + String(name || '').trim();
+    function appendInexistentScriptButtons(list) {
+      for (const entry of Array.isArray(list) ? list : []) {
+        const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+        if (buttons.size >= 64) break;
+        if (name && name.length <= 128 && !buttons.has(name)) buttons.set(name, entry.visible !== false);
+      }
+      const next = getScriptButtons();
+      if (typeof postFn === 'function') postFn({ type: 'veyra-th-buttons', buttons: next });
+      return next;
+    }
+    function replaceScriptButtons(list) {
+      buttons.clear();
+      return appendInexistentScriptButtons(list);
+    }
+    if (Array.isArray(snap.scriptButtons) && snap.scriptButtons.length) replaceScriptButtons(snap.scriptButtons);
     const eventEmit = (ev, ...args) => {
       _emitLocal(ev, ...args);
       if (typeof postFn === 'function') {
@@ -1750,6 +1803,8 @@
       eventClearListener,
       eventEmit,
       _emitLocal,
+      _dispatchWithAck,
+      getScriptButtons, appendInexistentScriptButtons, replaceScriptButtons, getButtonEvent,
       _resolveRpc,
       tavern_events,
       _: lodash,
@@ -1814,17 +1869,10 @@
           'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});}' +
         '};' +
       '}' +
-      // 脚本按钮 API：卡片脚本常直接调用，缺了就 ReferenceError（appendInexistentScriptButtons / getButtonEvent 等）
-      'function noopButtons(){return [];}' +
-      'function defaultButtonEvent(name){return "veyra_script_btn_" + String(name || "");}' +
-      'window.appendInexistentScriptButtons=window.appendInexistentScriptButtons||noopButtons;' +
-      'window.replaceScriptButtons=window.replaceScriptButtons||noopButtons;' +
-      'window.getScriptButtons=window.getScriptButtons||noopButtons;' +
-      'window.getButtonEvent=window.getButtonEvent||defaultButtonEvent;' +
-      'rt.appendInexistentScriptButtons=window.appendInexistentScriptButtons;' +
-      'rt.replaceScriptButtons=window.replaceScriptButtons;' +
-      'rt.getScriptButtons=window.getScriptButtons;' +
-      'rt.getButtonEvent=window.getButtonEvent;' +
+      'window.appendInexistentScriptButtons=rt.appendInexistentScriptButtons;' +
+      'window.replaceScriptButtons=rt.replaceScriptButtons;' +
+      'window.getScriptButtons=rt.getScriptButtons;' +
+      'window.getButtonEvent=rt.getButtonEvent;' +
       // window.SillyTavern.getContext()：部分 MVU / 状态栏脚本只认这个入口，不认 TavernHelper
       'function stChatMessage(m,i){return {name:String(m&&m.name||""),is_user:(m&&m.role)==="user",' +
         'is_system:(m&&m.role)==="system",mes:String(m&&m.content||""),' +
@@ -1885,9 +1933,10 @@
         'if(typeof window[k]==="undefined")window[k]=rt[k];' +
       '});' +
       'window.addEventListener("message",function(ev){' +
-        'var d=ev&&ev.data;if(!d)return;' +
+        'var d=ev&&ev.data;if(!d||ev.source!==window.parent)return;' +
         'if(d.type==="veyra-th-rpc-res"){rt._resolveRpc(d);return;}' +
         'if(d.type!==EVENT_MSG_TYPE)return;' +
+        'if(d.ticket){rt._dispatchWithAck(d).catch(function(){});return;}' +
         'if(d.snapshot)rt._syncSnapshot(d.snapshot);' +
         'if(d.event){' +
           'if(Array.isArray(d.args))rt._emitLocal.apply(null,[d.event].concat(d.args));' +
@@ -2038,6 +2087,10 @@
     const textColor = opts.textColor || '';
 
     const transformed = applyRegexScripts(rawText, scripts, {
+      placement: opts.placement,
+      sourceApplied: opts.sourceApplied,
+      isEdit: opts.isEdit,
+      substituteParams: opts.substituteParams,
       role: opts.role || 'assistant',
       depth: opts.depth || 0,
       charName: opts.charName || '',
@@ -2088,6 +2141,111 @@
       onScriptError: null,
       onWorldbookReplace: null,
     }, handlers || {});
+  }
+
+  const registeredButtons = new Map();
+  const pendingAcks = new Map();
+  // 变量写回 postMessage 在回执之前发出，宿主的异步保存可能更晚结束。
+  function runFrameUpdate(frame, handler, data) {
+    const waiting = Array.from(pendingAcks.values()).filter(job => job.frames.has(frame));
+    const update = (async () => handler.call(bridgeHandlers, data))().then(() => true, err => {
+      console.warn('[theater] 脚本更新失败', err);
+      return false;
+    });
+    for (const job of waiting) job.updates.get(frame)?.push(update);
+  }
+  let ticketSeq = 0;
+  function listScriptButtons() {
+    const out = [];
+    for (const [frame, buttons] of registeredButtons) {
+      if (frame.isConnected === false) continue;
+      for (const b of buttons) out.push({ ...b });
+    }
+    return out;
+  }
+  function notifyButtons() {
+    if (typeof bridgeHandlers.onScriptButtonsChanged === 'function') bridgeHandlers.onScriptButtonsChanged(listScriptButtons());
+  }
+  function registerButtons(frame, entries) {
+    if (!Array.isArray(entries) || !frame.classList.contains('th-script-runner')) return;
+    const buttons = new Map();
+    for (const item of entries.slice(0, 64)) {
+      const name = typeof item?.name === 'string' ? item.name.trim() : '';
+      if (name && name.length <= 128) buttons.set(name, {
+        frameId: frame.dataset.frameId, name, visible: item.visible !== false, event: 'veyra_script_btn_' + name,
+      });
+    }
+    registeredButtons.set(frame, Array.from(buttons.values()));
+    notifyButtons();
+  }
+  function clickScriptButton(frameId, name) {
+    for (const [frame, buttons] of registeredButtons) {
+      if (frame.dataset.frameId !== frameId || frame.isConnected === false) continue;
+      const button = buttons.find(b => b.visible && b.name === name);
+      if (!button) return false;
+      try {
+        frame.contentWindow.postMessage({ type: EVENT_MSG_TYPE, event: button.event, args: [] }, '*');
+        return true;
+      } catch (_) { return false; }
+    }
+    return false;
+  }
+  function releaseScriptFrame(frame) {
+    for (const job of pendingAcks.values()) if (job.frames.has(frame)) job.cancel();
+    if (registeredButtons.delete(frame)) notifyButtons();
+  }
+  function broadcastToIframesAndWait(event, payloadOrArgs, snapshot, options = {}) {
+    const { signal, timeoutMs = 1500 } = options;
+    const result = { sent: 0, acked: 0, failed: 0, timedOut: 0, cancelled: !!signal?.aborted };
+    if (result.cancelled || typeof document === 'undefined') return Promise.resolve(result);
+    if (event !== 'generation_started' && event !== 'message_sent') {
+      broadcastToIframes(event, payloadOrArgs, snapshot);
+      return Promise.resolve(result);
+    }
+    installIframeResizeListener();
+    const ticket = ++ticketSeq;
+    const frames = new Set(document.querySelectorAll('iframe.th-script-runner'));
+    const msg = { type: EVENT_MSG_TYPE, event, snapshot: snapshot || null };
+    if (Array.isArray(payloadOrArgs)) msg.args = payloadOrArgs;
+    else if (payloadOrArgs !== undefined) msg.payload = payloadOrArgs;
+    document.querySelectorAll('iframe.th-html-frame').forEach(frame => {
+      try { frame.contentWindow.postMessage(msg, '*'); } catch (_) { /* 展示帧已卸载 */ }
+    });
+    if (!frames.size) return Promise.resolve(result);
+    return new Promise(resolve => {
+      function finish() {
+        pendingAcks.delete(ticket);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        resolve(result);
+      }
+      function cancel() { result.cancelled = true; finish(); }
+      function ack(frame, ok) {
+        if (!frames.delete(frame)) return;
+        if (ok) result.acked++;
+        else result.failed++;
+        if (!frames.size) finish();
+      }
+      const timer = setTimeout(() => {
+        result.timedOut = frames.size;
+        finish();
+      }, Number.isFinite(timeoutMs) ? Math.max(0, Math.min(timeoutMs, 5000)) : 1500);
+      const updates = new Map(Array.from(frames, frame => [frame, []]));
+      pendingAcks.set(ticket, { frames, event, cancel, updates, ack(frame, ok) {
+        const writes = updates.get(frame);
+        if (!writes) return;
+        updates.delete(frame);
+        Promise.all(writes).then(status => {
+          if (pendingAcks.has(ticket)) ack(frame, ok && status.every(Boolean));
+        });
+      } });
+      signal?.addEventListener('abort', cancel, { once: true });
+      for (const frame of frames) {
+        result.sent++;
+        try { frame.contentWindow.postMessage({ ...msg, ticket }, '*'); }
+        catch (_) { ack(frame, false); }
+      }
+    });
   }
 
   function broadcastToIframes(event, payloadOrArgs, snapshot, excludeFrameId) {
@@ -2376,27 +2534,34 @@
         && data.type !== INJECT_PROMPTS_MSG_TYPE
         && data.type !== SCRIPT_ERR_MSG_TYPE
         && data.type !== 'veyra-th-rpc'
+        && data.type !== 'veyra-th-buttons'
+        && data.type !== 'veyra-th-event-ack'
       ) return;
 
       const safeId = (typeof CSS !== 'undefined' && CSS.escape)
         ? CSS.escape(data.id)
         : data.id.replace(/[^a-zA-Z0-9_-]/g, '');
       const frame = document.querySelector(`iframe[data-frame-id="${safeId}"]`);
-      if (!frame || event.source !== frame.contentWindow) return;
+      if (!frame || frame.dataset.frameId !== data.id || !event.source || event.source !== frame.contentWindow) return;
 
-      if (data.type === RESIZE_MSG_TYPE) {
+      if (data.type === 'veyra-th-buttons') {
+        registerButtons(frame, data.buttons);
+      } else if (data.type === 'veyra-th-event-ack') {
+        const job = pendingAcks.get(data.ticket);
+        if (job && job.event === data.event) job.ack(frame, data.ok === true);
+      } else if (data.type === RESIZE_MSG_TYPE) {
         const rawH = Number(data.height);
         if (!Number.isFinite(rawH) || rawH <= 0) return;
         const clamped = Math.max(MIN_IFRAME_HEIGHT, Math.min(MAX_IFRAME_HEIGHT, Math.ceil(rawH)));
         frame.style.height = `${clamped}px`;
       } else if (data.type === VARS_MSG_TYPE && typeof bridgeHandlers.onVarsUpdate === 'function') {
-        bridgeHandlers.onVarsUpdate(data);
+        runFrameUpdate(frame, bridgeHandlers.onVarsUpdate, data);
       } else if (data.type === SLASH_MSG_TYPE && typeof bridgeHandlers.onTriggerSlash === 'function') {
         bridgeHandlers.onTriggerSlash(String(data.command || ''));
       } else if (data.type === SET_MSGS_MSG_TYPE && typeof bridgeHandlers.onSetChatMessages === 'function') {
-        bridgeHandlers.onSetChatMessages(data);
+        runFrameUpdate(frame, bridgeHandlers.onSetChatMessages, data);
       } else if (data.type === INJECT_PROMPTS_MSG_TYPE && typeof bridgeHandlers.onInjectPrompts === 'function') {
-        bridgeHandlers.onInjectPrompts(data);
+        runFrameUpdate(frame, bridgeHandlers.onInjectPrompts, data);
       } else if (data.type === EMIT_MSG_TYPE && data.event) {
         // 中央事件总线：将任意 iframe 的 eventEmit 转发给其余所有活跃 iframe（排除发送者防止回环）
         broadcastToIframes(data.event, Array.isArray(data.args) ? data.args : [], null, data.id);
@@ -2420,6 +2585,12 @@
     });
   }
 
+  // 仅处理普通规则。默认返回干净正文，markHtml:true 只用于即时展示副本。
+  function applySourceRegexScripts(text, scripts, ctx) {
+    const context = { ...ctx, mode: 'source', markHtml: ctx?.markHtml === true };
+    return applyRegexScripts(text, normalizeRegexScripts(scripts), context);
+  }
+
   function applyPromptRegexScripts(text, scripts, ctx) {
     const list = normalizeRegexScripts(scripts);
     const promptCtx = Object.assign({}, ctx, { mode: 'prompt', markHtml: false });
@@ -2440,6 +2611,7 @@
     looksLikeHtmlFragment,
     shouldRunScript,
     applyRegexScripts,
+    applySourceRegexScripts,
     applyPromptRegexScripts,
     segmentMixedContent,
     createTavernHelperRuntime,
@@ -2465,6 +2637,8 @@
     renderMessageWithRegex,
     setIframeBridgeHandlers,
     broadcastToIframes,
+    broadcastToIframesAndWait,
+    listScriptButtons, clickScriptButton, releaseScriptFrame,
     installIframeResizeListener,
   };
 });

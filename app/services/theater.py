@@ -51,6 +51,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "user_name": "你",
     "user_persona": "",
     "system_override": "",
+    "prefer_character_prompt": True,
+    "prefer_character_jailbreak": True,
     "proxy_mode": "system",
     "proxy_url": "",
     "regex_scripts": [],
@@ -439,6 +441,9 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg["user_name"] = str(payload["user_name"] or "").strip()[:60] or "你"
     if "user_persona" in payload:
         cfg["user_persona"] = str(payload["user_persona"] or "").strip()[:4000]
+    for key in ("prefer_character_prompt", "prefer_character_jailbreak"):
+        if key in payload:
+            cfg[key] = bool(payload[key])
     if "system_override" in payload:
         cfg["system_override"] = str(payload["system_override"] or "").strip()[:8000]
     if "proxy_mode" in payload:
@@ -630,6 +635,9 @@ def _sanitize_messages_for_llm(
         msg: dict[str, Any] = {"role": role}
         if content or not has_tool_calls:
             msg["content"] = content
+        name = item.get("name")
+        if isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,64}", name):
+            msg["name"] = name
         if preserve_preset_tools:
             if has_tool_calls:
                 msg["tool_calls"] = item["tool_calls"]

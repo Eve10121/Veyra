@@ -1045,6 +1045,16 @@ def test_http_route_extension_bundle():
             chat_web.Handler.bridge = prev_bridge
 
 
+def test_example_names_do_not_require_tools():
+    for role in ('user', 'assistant'):
+        named = {'role': role, 'name': 'Speaker_1', 'content': 'hello'}
+        assert theater._sanitize_messages_for_llm([named]) == [named]
+        assert 'name' not in theater._sanitize_messages_for_llm([{**named, 'name': 'bad name'}])[0]
+    for name in ('example_user', 'example_assistant'):
+        message = {'role': 'system', 'name': name, 'content': 'example'}
+        assert theater._sanitize_messages_for_llm([{**message, 'tool_calls': [{}]}]) == [message]
+
+
 def test_sampling_extras_passthrough_only_covers_present_fields():
     """预设带来的 top_k / 惩罚项只覆盖传了非空值的字段。"""
     body = {}
@@ -1057,6 +1067,8 @@ def test_sampling_extras_passthrough_only_covers_present_fields():
     assert body == {"top_k": 40, "frequency_penalty": 0.3}
     theater._apply_sampling_extras(body, {"top_k": "", "frequency_penalty": "abc"})
     assert body == {"top_k": 40, "frequency_penalty": 0.3}
+    theater._apply_sampling_extras(body, {"top_k": 34, "frequency_penalty": 0, "presence_penalty": -0.2})
+    assert body == {"top_k": 34, "frequency_penalty": 0, "presence_penalty": -0.2}
 
 
 def test_theater_bundles_local_jquery_371_vendor_asset():
