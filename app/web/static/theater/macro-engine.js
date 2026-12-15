@@ -157,7 +157,7 @@
               ? Number(prev ?? 0) + Number(next) : format(prev) + next;
           } else next = (Number(prev) || 0) + (operation[1] === 'inc' ? 1 : -1);
           writes.get(store).set(key, next);
-          return '';
+          return operation[1] === 'inc' || operation[1] === 'dec' ? next : '';
         }
         if (name === 'outlet') {
           const key = arg(0);

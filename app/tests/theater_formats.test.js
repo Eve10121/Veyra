@@ -92,7 +92,7 @@ test('普通文本仍是单条系统消息，空内容不创建标签，空格�
 
 test('只在相应 marker 启用时插入分隔；同一示例模板只求值一次', () => {
   const raw = { new_chat_prompt:'Z', new_example_chat_prompt:'{{incvar::n}}#{{getvar::n}}', prompts: [{ identifier:'dialogueExamples' }] };
-  assert.deepEqual(run(raw, { mes_example:'{{user}}: a<START>{{char}}: b' }), [sys('#1'),ex('user','a'),sys('#1'),ex('assistant','b')]);
+  assert.deepEqual(run(raw, { mes_example:'{{user}}: a<START>{{char}}: b' }), [sys('1#1'),ex('user','a'),sys('1#1'),ex('assistant','b')]);
   assert.deepEqual(run({ ...raw, prompts:[{identifier:'chatHistory'}] }, {}, { historyMessages:[] }), [sys('Z')]);
 });
 

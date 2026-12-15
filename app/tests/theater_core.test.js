@@ -1696,6 +1696,12 @@ function buildFakePngWithTextChunk(keyword, text) {
       '兜底扫描要忽略大小写'
     );
     assert.strictEqual(lorebook.extractInitVarFromWorldbooks([{ name: '空书', entries: [] }], card), null);
+    // 其他角色卡专属世界书的 [InitVar] 绝不能串卡注入到无关角色卡的新会话
+    assert.strictEqual(
+      lorebook.extractInitVarFromWorldbooks([book], { id: 'card_other', data: { name: '无关卡' } }),
+      null,
+      '角色卡专属世界书的 [InitVar] 不能泄漏给其他角色卡'
+    );
 
     // characters[].data.extensions.world 要指向绑定主世界书
     const shim = require(path.join(theaterDir, 'st-compat-shim.js'));
@@ -2682,8 +2688,8 @@ function buildFakePngWithTextChunk(keyword, text) {
 
   // 61. 变量、随机和递增宏只作用于本轮临时上下文，支持连续展开。
   {
-    const out = pipeline.replaceMacros('{{setvar::m::42}}{{incvar::m}}{{getvar::m}}/{{setglobalvar::g::ok}}{{getglobalvar::g}}/{{pick::a::b}}/{{roll::1d1}}', { random: () => 0, macroVars: {}, globalMacroVars: {} });
-    assert.strictEqual(out, '43/ok/a/1');
+    const out = pipeline.replaceMacros('{{setvar::m::42}}{{incvar::m}}|{{getvar::m}}/{{setglobalvar::g::ok}}{{getglobalvar::g}}/{{pick::a::b}}/{{roll::1d1}}', { random: () => 0, macroVars: {}, globalMacroVars: {} });
+    assert.strictEqual(out, '43|43/ok/a/1');
     assert.strictEqual(pipeline.replaceMacros('{{getvar::m}}', { macroVars: {}, globalMacroVars: {} }), '');
   }
 
@@ -2716,7 +2722,7 @@ function buildFakePngWithTextChunk(keyword, text) {
       { identifier: 'custom', content: '{{getglobalvar::g}}' }, { identifier: 'dialogueExamples' }, { identifier: 'chatHistory' }] };
     for (let i = 0; i < 2; i++) {
       const req = pipeline.buildTheaterRequest({ session, card, preset });
-      assert.deepStrictEqual(req.messages.map(m => m.content), ['town secret','2','top','sample','bottom']);
+      assert.deepStrictEqual(req.messages.map(m => m.content), ['2town secret','2','top','sample','bottom']);
       assert.equal(session.chat_metadata.global_variables.g, 1);
     }
   }

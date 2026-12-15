@@ -15,10 +15,10 @@ const vars = Object.freeze({
 const rt = createRuntime(vars);
 const run = rt.expand;
 assert.equal(run('{{// 这是注释}}\n  {{trim}} 前言：{{lastUserMessage}}'), '前言：你怎么想的');
-assert.equal(run('{{setvar::m::42}}{{incvar::m}}{{getvar::m}}/{{setglobalvar::g::ok}}{{getglobalvar::g}}/{{pick::a::b}}/{{roll::1d1}}'), '43/ok/a/1');
+assert.equal(run('{{setvar::m::42}}{{incvar::m}}|{{getvar::m}}/{{setglobalvar::g::ok}}{{getglobalvar::g}}/{{pick::a::b}}/{{roll::1d1}}'), '43|43/ok/a/1');
 assert.equal(run('{{getvar::stat_data.money}}/{{get_message_variable::/stat_data/money}}'), '0/0');
 assert.equal(run('{{format_message_variable::stat_data}}'), '{\n  "money": 0\n}');
-assert.equal(run('{{incvar::x}}{{decglobalvar::x}}{{getvar::x}}/{{getglobalvar::x}}/{{get_message_variable::x}}'), '2/9/3');
+assert.equal(run('{{incvar::x}},{{decglobalvar::x}}|{{getvar::x}}/{{getglobalvar::x}}/{{get_message_variable::x}}'), '2,9|2/9/3');
 assert.equal(createRuntime(vars).expand('{{getvar::x}}/{{getglobalvar::x}}/{{getvar::m}}'), '1/10/');
 assert.equal(run('{{addvar::x::3}}{{getvar::x}}{{addglobalvar::x::2}}{{getglobalvar::x}}'), '511');
 assert.equal(run('{{setvar::key::city}}{{setvar::{{getvar::key}}::{{char}}}}{{addvar::city::镇}}{{getvar::city}}'), '百合镇');

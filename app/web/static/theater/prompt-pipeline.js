@@ -249,7 +249,7 @@
           recursiveScanning: allBooksForMeta.some((b) => !b || b.recursive_scanning !== false),
           random: opts.random,
           state: opts.loreState ?? engine?.restoreSwipeTimers?.(sessionMsgs, session.chat_metadata?.loreState) ?? session.chat_metadata?.loreState,
-          substituteParams: text => applyPromptRegex(macro(text), 'system', 0, null, 5),
+          substituteParams: text => applyPromptRegex(runtime.expand(text), 'system', 0, null, 5),
         });
       }
     }

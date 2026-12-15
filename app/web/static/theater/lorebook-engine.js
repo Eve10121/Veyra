@@ -679,14 +679,25 @@
       ordered.push(book);
     };
 
-    // 先卡绑定的书（主书 + 附加书），再兜底全库：MVU 的 [InitVar] 词条辨识度足够高
+    // 只扫描当前卡绑定的书（主书 + 附加书）与全局启用世界书，严禁串卡读取其他角色卡专属世界书的 [InitVar]
     const boundNames = [];
     if (snapshot) {
       if (snapshot.primaryName) boundNames.push(snapshot.primaryName);
       (snapshot.additionalNames || []).forEach((name) => boundNames.push(name));
     }
     boundNames.forEach((name) => push({ name, entries: (snapshot && snapshot.booksByName[name]) || [] }));
-    list.filter((b) => b && b.deleted !== true).forEach((book) => {
+    const cardId = card && card.id ? String(card.id) : '';
+    list.filter((b) => {
+      if (!b || b.deleted === true || b.enabled === false) return false;
+      const scope = String(b.scope || '').toLowerCase();
+      const ids = Array.isArray(b.character_ids) ? b.character_ids.map(String) : [];
+      const srcId = b.source_card_id ? String(b.source_card_id) : '';
+      const isCharScoped = scope === 'character' || Boolean(srcId) || ids.length > 0;
+      if (isCharScoped) {
+        return Boolean(cardId && (ids.includes(cardId) || (srcId && srcId === cardId)));
+      }
+      return true;
+    }).forEach((book) => {
       const entries = Array.isArray(book.entries)
         ? book.entries
         : (book.entries && typeof book.entries === 'object' ? Object.values(book.entries) : []);

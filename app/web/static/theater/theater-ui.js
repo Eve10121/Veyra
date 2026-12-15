@@ -635,6 +635,7 @@
     async function openCardChat(cardId, forceNew) {
       const card = findCard(cardId);
       if (!card) return;
+      if (runnerMgr) runnerMgr.destroyAll();
       rememberCard(card.id);
       const list = await storage().listSessions(card.id);
       state.sessions = list;
