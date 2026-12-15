@@ -795,10 +795,37 @@
 
     let extensionSettings = {};
     let settingsLoaded = false;
-    let chatArray = [];
+    const chatArray = [];
     let chatMetadata = {};
+    let lastSessionId = '';
     let metaTimer = null;
     let settingsTimer = null;
+    const VEYRA_EXTRA_KEYS = new Set(['variables', 'swipeVariables', 'loreTimers']);
+    const VEYRA_META_KEYS = new Set(['variables', 'script_variables', 'global_variables', 'loreState']);
+
+    function mergeExtraPreserveExtension(sessionExtra, stExtra) {
+      const base = (sessionExtra && typeof sessionExtra === 'object') ? Object.assign({}, sessionExtra) : {};
+      if (stExtra && typeof stExtra === 'object') {
+        for (const [k, v] of Object.entries(stExtra)) {
+          if (!VEYRA_EXTRA_KEYS.has(k) && v !== undefined) {
+            base[k] = v;
+          }
+        }
+      }
+      return base;
+    }
+
+    function mergeMetaPreserveExtension(sessionMeta, stMeta) {
+      const base = (sessionMeta && typeof sessionMeta === 'object') ? sessionMeta : {};
+      if (stMeta && typeof stMeta === 'object' && stMeta !== base) {
+        for (const [k, v] of Object.entries(stMeta)) {
+          if (!VEYRA_META_KEYS.has(k) && v !== undefined) {
+            base[k] = v;
+          }
+        }
+      }
+      return base;
+    }
 
     function getUserName() {
       const personaName = String((host.persona && host.persona.name) || '').trim();
@@ -918,15 +945,86 @@
       host.activeSession = session || null;
 
       const rawMsgs = (session && Array.isArray(session.messages)) ? session.messages : [];
-      chatArray = rawMsgs.map((m) => toStMessage(m));
-      if (session) {
-        if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
-          session.chat_metadata = {};
+      const nextSessionId = (session && session.id) ? String(session.id) : '';
+      const sameSession = Boolean(nextSessionId && nextSessionId === lastSessionId);
+
+      if (sameSession) {
+        // 同一会话内原地更新 chatArray 与已有消息对象引用，避免正在异步执行的扩展（如柏宝书首轮摘要）
+        // 持有的 ctx.chat / chat[i] 引用被换掉导致 extra.bbs_leaf 丢失。
+        const prevById = new Map();
+        for (const item of chatArray) {
+          if (item && item.id) prevById.set(item.id, item);
         }
-        chatMetadata = session.chat_metadata;
+        const nextItems = rawMsgs.map((m, idx) => {
+          const fresh = toStMessage(m);
+          const prev = (m && m.id && prevById.get(m.id))
+            || (!m.id && chatArray[idx] && !chatArray[idx].id ? chatArray[idx] : null);
+          if (!prev) {
+            m.extra = fresh.extra;
+            return fresh;
+          }
+          const mergedExtra = mergeExtraPreserveExtension(m.extra, prev.extra);
+          m.extra = mergedExtra;
+          prev.id = fresh.id;
+          prev.name = fresh.name;
+          prev.is_user = fresh.is_user;
+          prev.is_system = fresh.is_system || Boolean(mergedExtra && mergedExtra.bbs_hidden);
+          prev.mes = fresh.mes;
+          prev.swipes = fresh.swipes;
+          prev.swipe_id = fresh.swipe_id;
+          prev.send_date = fresh.send_date;
+          prev.extra = mergedExtra;
+          return prev;
+        });
+        chatArray.length = 0;
+        for (const item of nextItems) chatArray.push(item);
+        if (session) {
+          if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+            session.chat_metadata = {};
+          }
+          mergeMetaPreserveExtension(session.chat_metadata, chatMetadata);
+          chatMetadata = session.chat_metadata;
+        }
       } else {
-        chatMetadata = {};
+        chatArray.length = 0;
+        for (const m of rawMsgs) {
+          const fresh = toStMessage(m);
+          if (m && typeof m === 'object' && (!m.extra || typeof m.extra !== 'object')) {
+            m.extra = fresh.extra;
+          }
+          chatArray.push(fresh);
+        }
+        if (session) {
+          if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+            session.chat_metadata = {};
+          }
+          chatMetadata = session.chat_metadata;
+        } else {
+          chatMetadata = {};
+        }
       }
+      lastSessionId = nextSessionId;
+    }
+
+    function mergeIntoSession(targetSession) {
+      if (!targetSession || !lastSessionId || String(targetSession.id || '') !== lastSessionId) return;
+      const byId = new Map();
+      for (const stMsg of chatArray) {
+        if (stMsg && stMsg.id) byId.set(stMsg.id, stMsg);
+      }
+      if (Array.isArray(targetSession.messages)) {
+        targetSession.messages.forEach((m, idx) => {
+          if (!m || typeof m !== 'object') return;
+          const stMsg = (m.id && byId.get(m.id)) || chatArray[idx];
+          if (stMsg && stMsg.extra && typeof stMsg.extra === 'object') {
+            m.extra = mergeExtraPreserveExtension(m.extra, stMsg.extra);
+          }
+        });
+      }
+      if (!targetSession.chat_metadata || typeof targetSession.chat_metadata !== 'object') {
+        targetSession.chat_metadata = {};
+      }
+      mergeMetaPreserveExtension(targetSession.chat_metadata, chatMetadata);
     }
 
     function applyChatArrayBackToSession() {
@@ -1101,7 +1199,12 @@
 
     const ctx = {
       get chat() { return chatArray; },
-      set chat(v) { if (Array.isArray(v)) chatArray = v; },
+      set chat(v) {
+        if (Array.isArray(v)) {
+          chatArray.length = 0;
+          for (const item of v) chatArray.push(item);
+        }
+      },
       get chatMetadata() { return chatMetadata; },
       set chatMetadata(v) { if (v && typeof v === 'object') chatMetadata = v; },
       get extensionSettings() { return extensionSettings; },
@@ -1312,6 +1415,7 @@
         settingsLoaded = true;
       },
       syncFromSession,
+      mergeIntoSession,
       getExtensionPrompts,
       runGenerateInterceptors,
       saveSettingsNow,

@@ -1811,6 +1811,36 @@ body:not(.mode-theater) #extensionsMenu {
   display: none !important;
 }
 
+.th-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(82px + env(safe-area-inset-bottom));
+  transform: translateX(-50%) translateY(12px);
+  z-index: 950;
+  max-width: min(92vw, 440px);
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-smooth), transform var(--duration-fast) var(--ease-smooth);
+}
+
+.th-toast.is-show {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+.th-toast[data-tone="warn"] {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--line));
+}
+
 /* ── 顶栏「⋯」菜单：桌面端一行排布，手机端（≤680px）变底部抽屉 ── */
 .th-sheet-handle,
 .th-sheet-mask {
@@ -2031,9 +2061,13 @@ body:not(.mode-theater) #extensionsMenu {
 
   /* 顶栏保留扩展的高频图标位，不必每次点开抽屉 */
   .th-topbar > #top-settings-holder {
-    max-width: 120px;
-    overflow: hidden;
+    max-width: 148px;
+    overflow-x: auto;
+    scrollbar-width: none;
     flex: 0 1 auto;
+  }
+  .th-topbar > #top-settings-holder::-webkit-scrollbar {
+    display: none;
   }
 
   /* 阅读区：收窄左右留白、放大正文、去掉重复的 AI 名字 */

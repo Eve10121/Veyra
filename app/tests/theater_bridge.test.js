@@ -129,3 +129,58 @@ test('script 与 global 作用域变量互不覆盖聊天 MVU 变量，且不同
   assert.deepEqual(plain(child.getVariables({ type: 'global' })), { theme: 'dark' });
   manager.destroyAll();
 });
+test('STCompat 同会话原地同步保留 ctx.chat 引用与柏宝书 bbs_leaf，切会话隔离', async () => {
+  const shim = require('../web/static/theater/st-compat-shim.js');
+  const compat = shim.createCompatInstance();
+  const card = { id: 'card_jn', data: { name: '江念' } };
+  const sess1 = {
+    id: 'sess_1',
+    chat_metadata: {},
+    messages: [
+      { id: 'm0', role: 'assistant', content: '开场白正文' },
+      { id: 'm1', role: 'user', content: '你好' },
+    ],
+  };
+  compat.syncFromSession(sess1, card, [card], { user_name: '风早神人' });
+  const ctx = compat.getContext();
+  const chatRef = ctx.chat;
+  const msg0Ref = ctx.chat[0];
+  // 模拟发送后紧接 runGeneration 再次同步同一会话，引用不断开
+  compat.syncFromSession(sess1, card, [card], { user_name: '风早神人' });
+  assert.equal(ctx.chat, chatRef);
+  assert.equal(ctx.chat[0], msg0Ref);
+  // 模拟柏宝书异步完成首轮开场白摘要并写入 extra.bbs_leaf 与 chatMetadata
+  chatRef[0].extra = { ...(chatRef[0].extra || {}), bbs_leaf: { id: 'leaf_0', delta: { time: '08:00' }, swipe: 0 } };
+  ctx.chatMetadata.baibai_book = { version: 3, summaries: [{ id: 's1' }] };
+  // 模拟流式结束用未带 bbs_leaf 的本地 session 对象合并保存
+  const staleSess1 = {
+    id: 'sess_1',
+    chat_metadata: { variables: { hp: 100 } },
+    messages: [
+      { id: 'm0', role: 'assistant', content: '开场白正文', extra: { swipeVariables: { '0': { hp: 100 } } } },
+      { id: 'm1', role: 'user', content: '你好' },
+      { id: 'm2', role: 'assistant', content: '回复正文' },
+    ],
+  };
+  compat.mergeIntoSession(staleSess1);
+  assert.equal(staleSess1.messages[0].extra.bbs_leaf.id, 'leaf_0');
+  assert.deepEqual(staleSess1.messages[0].extra.swipeVariables, { '0': { hp: 100 } });
+  assert.deepEqual(staleSess1.chat_metadata.baibai_book, { version: 3, summaries: [{ id: 's1' }] });
+  assert.deepEqual(staleSess1.chat_metadata.variables, { hp: 100 });
+  // 切到另一会话后清空旧楼层与旧叶子，不串会话
+  const sess2 = { id: 'sess_2', chat_metadata: {}, messages: [{ id: 'x0', role: 'assistant', content: '他卡开场' }] };
+  compat.syncFromSession(sess2, card, [card], { user_name: '风早神人' });
+  assert.equal(ctx.chat.length, 1);
+  assert.equal(ctx.chat[0].id, 'x0');
+  assert.equal(ctx.chat[0].extra.bbs_leaf, undefined);
+});
+test('theater-ui 脚本按钮仅更新自身标记节点不清空扩展菜单，且 GENERATION_STARTED 先于拦截器', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-ui.js'), 'utf8');
+  assert.equal(uiSrc.includes('persistentExtMenu.innerHTML = \'\''), false);
+  assert.equal(uiSrc.includes('[data-th-script-btn="1"]'), true);
+  const emitIdx = uiSrc.indexOf('stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED');
+  const interceptIdx = uiSrc.indexOf('stCompat.runGenerateInterceptors(');
+  assert.ok(emitIdx > 0 && interceptIdx > 0 && emitIdx < interceptIdx, 'GENERATION_STARTED 必须先于 generate_interceptor 触发');
+});

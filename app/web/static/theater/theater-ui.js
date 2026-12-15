@@ -1230,6 +1230,28 @@
         }
       }
 
+      function showStageToast(text, tone) {
+        const msg = String(text || '').trim();
+        if (!msg) return;
+        const stage = document.getElementById('thStage');
+        if (!stage) return;
+        let toastEl = stage.querySelector('.th-toast');
+        if (!toastEl) {
+          toastEl = document.createElement('div');
+          toastEl.className = 'th-toast';
+          toastEl.setAttribute('role', 'status');
+          stage.appendChild(toastEl);
+        }
+        toastEl.textContent = msg;
+        toastEl.dataset.tone = tone || 'warn';
+        toastEl.classList.add('is-show');
+        clearTimeout(toastEl._hideTimer);
+        toastEl._hideTimer = setTimeout(() => {
+          toastEl.classList.remove('is-show');
+        }, 5500);
+        toastEl.onclick = () => toastEl.classList.remove('is-show');
+      }
+
       async function runGeneration(targetMsgIndex, runOpts) {
         const ro = runOpts || {};
         if (state.streaming && !ro.skipStreamGuard) return;
@@ -1237,6 +1259,8 @@
         const isStale = () => (myEpoch !== state.sessionEpoch || !state.activeSession || state.activeSession.id !== session.id);
         const genCtrl = ro.abortController || new AbortController();
         state.genAbortController = genCtrl;
+        state.streaming = true;
+        updateSendBtn();
         const genType = typeof targetMsgIndex === 'number' ? 'regenerate' : 'normal';
         syncStContext(card, session, false);
 
@@ -1255,10 +1279,13 @@
           return false;
         };
 
-        // 在发起生成前按 loading_order 执行已启用扩展的 generate_interceptor
-        if (stCompat && extLoader && !offlineMode) {
+        // 对齐酒馆 script.js：先发 GENERATION_STARTED（触发柏宝书等扩展同步启动摘要并置在飞标记），
+        // 再按 loading_order 执行已启用扩展的 generate_interceptor（允许等待首轮开场白摘要/拦截积压）。
+        if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED, genType, {}, false);
+        if (stCompat && extLoader) {
           const interceptors = extLoader.getEnabledInterceptors();
           if (interceptors.length) {
+            if (statusEl) statusEl.textContent = '扩展处理中（如摘要与记忆同步）…';
             const interceptRes = await stCompat.runGenerateInterceptors(interceptors, genType);
             if (genCtrl.signal.aborted || isStale()) {
               if (!isStale()) {
@@ -1268,18 +1295,22 @@
               }
               return;
             }
+            if (typeof stCompat.mergeIntoSession === 'function') {
+              stCompat.mergeIntoSession(session);
+            }
             if (interceptRes && interceptRes.aborted) {
               state.streaming = false;
               state.genAbortController = null;
               updateSendBtn();
-              if (statusEl) statusEl.textContent = '已由剧场扩展中止本次生成';
+              const abortMsg = '已由剧场扩展中止本次生成（请打开 ⋯ 里的扩展面板检查未摘要楼层）';
+              pushHelperLog('warn', '扩展拦截', abortMsg);
+              if (statusEl) statusEl.textContent = abortMsg;
+              showStageToast(abortMsg, 'warn');
               return;
             }
           }
         }
 
-        state.streaming = true;
-        updateSendBtn();
         if (statusEl) statusEl.textContent = `${charName} 正在演绎…`;
         let targetMsg = null;
         let regenPrevState = null;
@@ -1301,7 +1332,6 @@
           }
         };
         try {
-        if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED, genType, {}, false);
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
           // 若是重生成旧楼层且紧邻的前一条用户消息尚未写入本轮冻结变量，先补发一次 message_sent
           const priorUserIdx = typeof targetMsgIndex === 'number' ? targetMsgIndex - 1 : -1;
@@ -1515,6 +1545,9 @@
               T.lorebook.recordSwipeTimers(targetMsg, req.loreState, session.messages.indexOf(targetMsg));
               session.chat_metadata = { ...session.chat_metadata, loreState: req.loreState };
             }
+            if (stCompat && typeof stCompat.mergeIntoSession === 'function') {
+              stCompat.mergeIntoSession(session);
+            }
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
             state.sessions = await storage().listSessions(card.id);
@@ -1607,6 +1640,9 @@
           content: text,
           created_at: Date.now(),
         };
+        if (stCompat && typeof stCompat.mergeIntoSession === 'function') {
+          stCompat.mergeIntoSession(session);
+        }
         session.messages.push(newUserMsg);
         state.activeSession = await storage().saveSession(session);
         if (isStale()) return;
@@ -1672,10 +1708,14 @@
           onScriptButtonsChanged(buttons) {
             state.scriptButtons = Array.isArray(buttons) ? buttons.filter(button => button.visible !== false) : [];
             if (persistentExtMenu) {
-              persistentExtMenu.innerHTML = '';
+              // 仅清理角色卡脚本动态注册的按钮，绝不清空柏宝书等 ST 扩展挂载在 #extensionsMenu 里的入口
+              persistentExtMenu.querySelectorAll('[data-th-script-btn="1"]').forEach((node) => node.remove());
               for (const button of state.scriptButtons) {
                 const el = document.createElement('button');
-                el.type = 'button'; el.textContent = button.name; el.className = 'th-btn-sm';
+                el.type = 'button';
+                el.dataset.thScriptBtn = '1';
+                el.textContent = button.name;
+                el.className = 'th-btn-sm';
                 el.addEventListener('click', () => regexRenderer.clickScriptButton(button.frameId, button.name));
                 persistentExtMenu.appendChild(el);
               }
