@@ -135,6 +135,8 @@
       activeSession: null,
       streaming: false,
       activeRequestId: '',
+      sessionEpoch: 0,
+      genAbortController: null,
       editingCard: null, // null | card object
       editingMsgId: '',
       rawViewIds: new Set(),
@@ -146,6 +148,54 @@
       lastRequest: null,
       helperLogs: [],
     };
+
+    function cloneVarsObj(v) {
+      if (!v || typeof v !== 'object') return {};
+      return varUtils ? varUtils.cloneDeep(v) : JSON.parse(JSON.stringify(v));
+    }
+
+    function recordSwipeVariables(msg, vars) {
+      if (!msg || typeof msg !== 'object') return;
+      const cloned = cloneVarsObj(vars);
+      const sKey = String(Number(msg.swipe_id) || 0);
+      msg.variables = cloned;
+      const prevExtra = (msg.extra && typeof msg.extra === 'object') ? msg.extra : {};
+      const prevMap = (prevExtra.swipeVariables && typeof prevExtra.swipeVariables === 'object') ? prevExtra.swipeVariables : {};
+      msg.extra = Object.assign({}, prevExtra, {
+        variables: cloneVarsObj(cloned),
+        swipeVariables: Object.assign({}, prevMap, { [sKey]: cloneVarsObj(cloned) }),
+      });
+    }
+
+    function resolveSwipeVariables(session, msg, idx) {
+      const sKey = String(Number(msg && msg.swipe_id) || 0);
+      const saved = msg && msg.extra && msg.extra.swipeVariables && msg.extra.swipeVariables[sKey];
+      if (saved && typeof saved === 'object') return cloneVarsObj(saved);
+      if (varUtils && msg && msg.role === 'assistant') {
+        const prevVars = getFloorVariablesBefore(session, idx);
+        const raw = Array.isArray(msg.swipes) && msg.swipes.length
+          ? String(msg.swipes[Number(msg.swipe_id) || 0] || '')
+          : String(msg.content || '');
+        return cloneVarsObj(varUtils.applyUpdateVariableBlock(prevVars, raw).variables);
+      }
+      return cloneVarsObj(msg && msg.variables);
+    }
+
+    function abortPendingGeneration(opts) {
+      const o = opts || {};
+      if (o.bumpEpoch) state.sessionEpoch += 1;
+      if (state.genAbortController) {
+        try { state.genAbortController.abort(); } catch (_) { /* 忽略 */ }
+        state.genAbortController = null;
+      }
+      const rid = state.activeRequestId;
+      state.activeRequestId = '';
+      state.streaming = false;
+      if (rid) {
+        try { Promise.resolve(transport().abort(rid)).catch(() => {}); } catch (_) { /* 忽略 */ }
+      }
+      if (o.destroyRunners && runnerMgr) runnerMgr.destroyAll();
+    }
 
     function collectActiveScriptScopes(card) {
       const runner = T.scriptRunner;
@@ -263,7 +313,11 @@
           swipe_id: si,
           swipes: sw,
           data: vars,
-          swipes_data: sw.map((_, idx) => (idx === si ? vars : {})),
+          swipes_data: sw.map((_, idx) => {
+            const sv = m.extra && m.extra.swipeVariables && m.extra.swipeVariables[String(idx)];
+            if (sv && typeof sv === 'object') return expandVarMacros(sv);
+            return idx === si ? vars : {};
+          }),
           swipes_info: sw.map(() => ({})),
         };
       });
@@ -635,7 +689,7 @@
     async function openCardChat(cardId, forceNew) {
       const card = findCard(cardId);
       if (!card) return;
-      if (runnerMgr) runnerMgr.destroyAll();
+      abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
       rememberCard(card.id);
       const list = await storage().listSessions(card.id);
       state.sessions = list;
@@ -1165,17 +1219,48 @@
         }
       }
 
-      async function runGeneration(targetMsgIndex) {
-        if (state.streaming) return;
+      async function runGeneration(targetMsgIndex, runOpts) {
+        const ro = runOpts || {};
+        if (state.streaming && !ro.skipStreamGuard) return;
+        const myEpoch = Number.isFinite(ro.epoch) ? ro.epoch : state.sessionEpoch;
+        const isStale = () => (myEpoch !== state.sessionEpoch || !state.activeSession || state.activeSession.id !== session.id);
+        const genCtrl = ro.abortController || new AbortController();
+        state.genAbortController = genCtrl;
         const genType = typeof targetMsgIndex === 'number' ? 'regenerate' : 'normal';
         syncStContext(card, session, false);
+
+        const reportAckNotice = (label, ack) => {
+          if (!ack || typeof ack !== 'object') return false;
+          if (ack.cancelled || genCtrl.signal.aborted || isStale()) return true;
+          if (ack.timedOut > 0) {
+            const msg = `脚本回执超时（${label}，${ack.timedOut} 帧），继续生成…`;
+            pushHelperLog('warn', '脚本回执', msg);
+            if (statusEl) statusEl.textContent = msg;
+          } else if (ack.failed > 0) {
+            const msg = `脚本回执异常（${label}，${ack.failed} 帧），继续生成…`;
+            pushHelperLog('warn', '脚本回执', msg);
+            if (statusEl) statusEl.textContent = msg;
+          }
+          return false;
+        };
 
         // 在发起生成前按 loading_order 执行已启用扩展的 generate_interceptor
         if (stCompat && extLoader && !offlineMode) {
           const interceptors = extLoader.getEnabledInterceptors();
           if (interceptors.length) {
             const interceptRes = await stCompat.runGenerateInterceptors(interceptors, genType);
+            if (genCtrl.signal.aborted || isStale()) {
+              if (!isStale()) {
+                state.streaming = false;
+                state.genAbortController = null;
+                updateSendBtn();
+              }
+              return;
+            }
             if (interceptRes && interceptRes.aborted) {
+              state.streaming = false;
+              state.genAbortController = null;
+              updateSendBtn();
               if (statusEl) statusEl.textContent = '已由剧场扩展中止本次生成';
               return;
             }
@@ -1186,6 +1271,24 @@
         updateSendBtn();
         if (statusEl) statusEl.textContent = `${charName} 正在演绎…`;
         let targetMsg = null;
+        let regenPrevState = null;
+        const rollbackEmptyTarget = () => {
+          if (!targetMsg) return;
+          if (typeof targetMsgIndex === 'number' && regenPrevState) {
+            if (!targetMsg.content && Array.isArray(targetMsg.swipes) && targetMsg.swipes.length > regenPrevState.swipesLen) {
+              targetMsg.swipes.pop();
+              targetMsg.swipe_id = regenPrevState.swipeId;
+              targetMsg.content = regenPrevState.content;
+            }
+            return;
+          }
+          if (!targetMsg.content && typeof targetMsgIndex !== 'number') {
+            const idx = session.messages.indexOf(targetMsg);
+            if (idx >= 0) session.messages.splice(idx, 1);
+            const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
+            if (staleRow) staleRow.remove();
+          }
+        };
         try {
         if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STARTED, genType, {}, false);
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
@@ -1194,16 +1297,43 @@
           const priorMsg = priorUserIdx >= 0 ? session.messages[priorUserIdx] : null;
           if (priorMsg && priorMsg.role === 'user' && (!priorMsg.variables || !Object.keys(priorMsg.variables).length)) {
             if (regexRenderer.broadcastToIframesAndWait) {
-              await regexRenderer.broadcastToIframesAndWait('message_sent', priorUserIdx, buildThSnapshot(card, session, priorUserIdx), { timeoutMs: 1500 });
+              const ack1 = await regexRenderer.broadcastToIframesAndWait('message_sent', priorUserIdx, buildThSnapshot(card, session, priorUserIdx), { timeoutMs: 1500, signal: genCtrl.signal });
+              if (reportAckNotice('message_sent', ack1)) {
+                if (!isStale()) {
+                  state.streaming = false;
+                  if (state.genAbortController === genCtrl) state.genAbortController = null;
+                  updateSendBtn();
+                  if (statusEl) statusEl.textContent = '已停止生成';
+                }
+                return;
+              }
             } else {
               regexRenderer.broadcastToIframes('message_sent', priorUserIdx, buildThSnapshot(card, session, priorUserIdx));
             }
           }
           if (regexRenderer.broadcastToIframesAndWait) {
-            await regexRenderer.broadcastToIframesAndWait('generation_started', [genType, {}, false], buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1)), { timeoutMs: 1500 });
+            const ack2 = await regexRenderer.broadcastToIframesAndWait('generation_started', [genType, {}, false], buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1)), { timeoutMs: 1500, signal: genCtrl.signal });
+            if (reportAckNotice('generation_started', ack2)) {
+              if (!isStale()) {
+                state.streaming = false;
+                if (state.genAbortController === genCtrl) state.genAbortController = null;
+                updateSendBtn();
+                if (statusEl) statusEl.textContent = '已停止生成';
+              }
+              return;
+            }
           } else {
             regexRenderer.broadcastToIframes('generation_started', [genType, {}, false], buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1)));
           }
+        }
+        if (genCtrl.signal.aborted || isStale()) {
+          if (!isStale()) {
+            state.streaming = false;
+            if (state.genAbortController === genCtrl) state.genAbortController = null;
+            updateSendBtn();
+            if (statusEl) statusEl.textContent = '已停止生成';
+          }
+          return;
         }
 
         // 构造用于请求的临时历史（如果 targetMsgIndex 是已有楼层重生成，则截断到其之前）
@@ -1225,6 +1355,7 @@
           regexScripts: collectRegexScripts(card),
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
         });
+        if (genCtrl.signal.aborted || isStale()) return;
         state.lastRequest = {
           time: new Date().toLocaleTimeString(),
           cardName: charName,
@@ -1243,6 +1374,11 @@
           if (!Array.isArray(targetMsg.swipes)) {
             targetMsg.swipes = [targetMsg.content || ''];
           }
+          regenPrevState = {
+            swipeId: Number(targetMsg.swipe_id) || 0,
+            content: targetMsg.content || '',
+            swipesLen: targetMsg.swipes.length,
+          };
           targetMsg.swipes.push('');
           targetMsg.swipe_id = targetMsg.swipes.length - 1;
           targetMsg.content = '';
@@ -1270,6 +1406,7 @@
           : null;
 
         const updateStreamBubble = (full) => {
+          if (isStale()) return;
           targetMsg.content = full;
           if (Array.isArray(targetMsg.swipes)) {
             targetMsg.swipes[targetMsg.swipe_id] = full;
@@ -1342,6 +1479,8 @@
                 storedText = `${storedText.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
               }
             }
+            if (isStale()) return;
+            if (state.genAbortController === genCtrl) state.genAbortController = null;
             targetMsg.content = storedText;
             if (finalReasoning) targetMsg.reasoning = finalReasoning;
             if (Array.isArray(targetMsg.swipes)) {
@@ -1349,17 +1488,17 @@
             }
             // 若完全为空且被中断/空回，移除空候选并明确提示原因，绝不静默消失
             const wasEmpty = !storedText;
-            if (wasEmpty && typeof targetMsgIndex !== 'number') {
-              session.messages.pop();
+            if (wasEmpty) {
+              rollbackEmptyTarget();
             } else if (varUtils) {
               const floorIdx = session.messages.indexOf(targetMsg);
               const prevVars = getFloorVariablesBefore(session, floorIdx >= 0 ? floorIdx : session.messages.length);
               const updated = varUtils.applyUpdateVariableBlock(prevVars, finalText);
-              targetMsg.variables = updated.variables;
+              recordSwipeVariables(targetMsg, updated.variables);
               if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
                 session.chat_metadata = {};
               }
-              session.chat_metadata.variables = updated.variables;
+              session.chat_metadata.variables = cloneVarsObj(updated.variables);
             }
             if (!aborted && !wasEmpty && req.loreState) {
               T.lorebook.recordSwipeTimers(targetMsg, req.loreState, session.messages.indexOf(targetMsg));
@@ -1407,28 +1546,27 @@
             }
           },
           async onError(err) {
+            if (isStale()) return;
             state.streaming = false;
             state.activeRequestId = '';
+            if (state.genAbortController === genCtrl) state.genAbortController = null;
             updateSendBtn();
-            if (!targetMsg.content && typeof targetMsgIndex !== 'number') {
-              session.messages.pop();
-              const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
-              if (staleRow) staleRow.remove();
-            } else {
+            rollbackEmptyTarget();
+            if (typeof targetMsgIndex === 'number' || (targetMsg && targetMsg.content)) {
               renderMessages(card, session, { charName, userName, preserveScroll: true });
             }
             if (statusEl) statusEl.textContent = `生成失败：${err.message || err}`;
           },
         });
         } catch (err) {
+          if (isStale()) return;
           state.streaming = false;
           state.activeRequestId = '';
+          if (state.genAbortController === genCtrl) state.genAbortController = null;
           updateSendBtn();
-          if (targetMsg && !targetMsg.content && typeof targetMsgIndex !== 'number') {
-            const idx = session.messages.indexOf(targetMsg);
-            if (idx >= 0) session.messages.splice(idx, 1);
-            const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
-            if (staleRow) staleRow.remove();
+          rollbackEmptyTarget();
+          if (typeof targetMsgIndex === 'number' || (targetMsg && targetMsg.content)) {
+            renderMessages(card, session, { charName, userName, preserveScroll: true });
           }
           if (statusEl) statusEl.textContent = `生成异常：${(err && err.message) || err}`;
         }
@@ -1436,11 +1574,20 @@
 
       async function handleSend() {
         if (state.streaming) {
-          if (state.activeRequestId) await transport().abort(state.activeRequestId);
+          abortPendingGeneration();
+          updateSendBtn();
+          if (statusEl) statusEl.textContent = '已停止生成';
           return;
         }
         const text = (inputEl.value || '').trim();
         if (!text) return;
+        const myEpoch = state.sessionEpoch;
+        const isStale = () => (myEpoch !== state.sessionEpoch || !state.activeSession || state.activeSession.id !== session.id);
+        const genCtrl = new AbortController();
+        state.genAbortController = genCtrl;
+        state.streaming = true;
+        updateSendBtn();
+        if (statusEl) statusEl.textContent = `${charName} 准备回复…`;
         inputEl.value = '';
         inputEl.style.height = '';
         const newUserMsg = {
@@ -1451,6 +1598,7 @@
         };
         session.messages.push(newUserMsg);
         state.activeSession = await storage().saveSession(session);
+        if (isStale()) return;
         session = state.activeSession;
         const uIdx = Math.max(0, session.messages.length - 1);
         upsertMessageRow(card, session, session.messages[uIdx] || newUserMsg, uIdx, { charName, userName }, true);
@@ -1458,17 +1606,45 @@
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
           const uSnap = buildThSnapshot(card, session, uIdx);
           if (regexRenderer.broadcastToIframesAndWait) {
-            await regexRenderer.broadcastToIframesAndWait('message_sent', uIdx, uSnap, { timeoutMs: 1500 });
+            const ack = await regexRenderer.broadcastToIframesAndWait('message_sent', uIdx, uSnap, { timeoutMs: 1500, signal: genCtrl.signal });
+            if (ack && (ack.cancelled || genCtrl.signal.aborted) || isStale()) {
+              if (!isStale()) {
+                state.streaming = false;
+                if (state.genAbortController === genCtrl) state.genAbortController = null;
+                updateSendBtn();
+                if (statusEl) statusEl.textContent = '已停止生成';
+              }
+              return;
+            }
+            if (ack && ack.timedOut > 0) {
+              const msg = `脚本回执超时（message_sent，${ack.timedOut} 帧），继续生成…`;
+              pushHelperLog('warn', '脚本回执', msg);
+              if (statusEl) statusEl.textContent = msg;
+            } else if (ack && ack.failed > 0) {
+              const msg = `脚本回执异常（message_sent，${ack.failed} 帧），继续生成…`;
+              pushHelperLog('warn', '脚本回执', msg);
+              if (statusEl) statusEl.textContent = msg;
+            }
           } else {
             regexRenderer.broadcastToIframes('message_sent', uIdx, uSnap);
           }
+          if (genCtrl.signal.aborted || isStale()) return;
           regexRenderer.broadcastToIframes('user_message_rendered', uIdx, uSnap);
         }
         if (stCompat) {
           stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_SENT, uIdx);
           stCompat.emit(stCompat.EVENT_TYPES.USER_MESSAGE_RENDERED, uIdx);
         }
-        await runGeneration(null);
+        if (genCtrl.signal.aborted || isStale()) {
+          if (!isStale()) {
+            state.streaming = false;
+            if (state.genAbortController === genCtrl) state.genAbortController = null;
+            updateSendBtn();
+            if (statusEl) statusEl.textContent = '已停止生成';
+          }
+          return;
+        }
+        await runGeneration(null, { abortController: genCtrl, epoch: myEpoch, skipStreamGuard: true });
       }
 
       sendBtn.onclick = handleSend;
@@ -1532,7 +1708,7 @@
             }
           },
           async onVarsUpdate(data) {
-            if (!session) return;
+            if (!session || !state.activeSession || state.activeSession.id !== session.id) return;
             const opt = (data && data.option && typeof data.option === 'object') ? data.option : { type: 'chat' };
             const scope = String(opt.type || 'chat').toLowerCase();
             if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
@@ -1550,19 +1726,16 @@
               const target = session.messages[idx];
               if (target) {
                 const nextVars = applyPatch(target.variables);
-                const mirror = varUtils ? varUtils.cloneDeep(nextVars) : Object.assign({}, nextVars);
-                target.variables = nextVars;
-                // 酒馆助手有一半实现从 extra.variables 读，两份都写，MVU 才不会「开场状态尚未建立」
-                if (!target.extra || typeof target.extra !== 'object') target.extra = {};
-                target.extra.variables = varUtils ? varUtils.cloneDeep(mirror) : Object.assign({}, mirror);
+                recordSwipeVariables(target, nextVars);
                 // 第 0 楼是 MVU 的初始状态楼层：同时同步聊天级变量（最新楼层沿用老行为）
                 if (idx === 0 || idx === session.messages.length - 1) {
-                  session.chat_metadata.variables = mirror;
+                  session.chat_metadata.variables = cloneVarsObj(nextVars);
                 }
               }
             } else {
               session.chat_metadata.variables = applyPatch(session.chat_metadata.variables);
             }
+            if (!state.activeSession || state.activeSession.id !== session.id) return;
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
             syncStContext(card, session, false);
@@ -1608,7 +1781,7 @@
             }
           },
           async onSetChatMessages(data) {
-            if (!session || !Array.isArray(data && data.messages)) return;
+            if (!session || !state.activeSession || state.activeSession.id !== session.id || !Array.isArray(data && data.messages)) return;
             let contentChanged = false;
             for (const u of data.messages) {
               if (!u || typeof u !== 'object') continue;
@@ -1626,13 +1799,14 @@
                 }
               }
               if (u.data && typeof u.data === 'object') {
-                m.variables = varUtils ? varUtils.cloneDeep(u.data) : Object.assign({}, u.data);
+                recordSwipeVariables(m, u.data);
                 if (idx === session.messages.length - 1) {
                   if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
-                  session.chat_metadata.variables = varUtils ? varUtils.cloneDeep(u.data) : Object.assign({}, u.data);
+                  session.chat_metadata.variables = cloneVarsObj(u.data);
                 }
               }
             }
+            if (!state.activeSession || state.activeSession.id !== session.id) return;
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
             if (contentChanged) {
@@ -1818,6 +1992,7 @@
       });
 
       selectEl.onchange = async () => {
+        abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
         const picked = await storage().getSession(selectEl.value);
         // 切到老存档时也补一次 [InitVar]，保证状态栏有初始数据
         state.activeSession = await applyInitVarFallback(card, picked);
@@ -1827,7 +2002,10 @@
       };
 
       document.getElementById('thNewSession').onclick = () => openCardChat(card.id, true);
-      document.getElementById('thSwitchCard').onclick = () => setPanel('theater-cards');
+      document.getElementById('thSwitchCard').onclick = () => {
+        abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
+        setPanel('theater-cards');
+      };
       document.getElementById('thBgBtn').onclick = () => bgFile.click();
       bgFile.onchange = async () => {
         const f = bgFile.files && bgFile.files[0];
@@ -1848,6 +2026,7 @@
           ? await confirmDialog('确定删除当前剧场存档吗？不会影响角色卡和伙伴记忆。')
           : window.confirm('确定删除当前剧场存档吗？');
         if (!ok) return;
+        abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
         await storage().deleteSession(session.id);
         state.activeSession = null;
         rememberSession('');
@@ -2011,6 +2190,14 @@
           // 后续楼层已删：聊天级变量回滚到编辑楼层，别把删掉楼层的变量带进新回复
           if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
           session.chat_metadata.variables = result.variables || {};
+        } else if (edited && edited.role === 'assistant' && varUtils) {
+          const prevVars = getFloorVariablesBefore(session, editIndex);
+          const updated = varUtils.applyUpdateVariableBlock(prevVars, activeMessageContent(edited));
+          recordSwipeVariables(edited, updated.variables);
+          if (editIndex === session.messages.length - 1) {
+            if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+            session.chat_metadata.variables = cloneVarsObj(updated.variables);
+          }
         }
         state.activeSession = await storage().saveSession(session);
         session = state.activeSession;
@@ -2162,6 +2349,14 @@
           const cur = Number(msg.swipe_id) || 0;
           msg.swipe_id = act === 'swipe-prev' ? (cur - 1 + len) % len : (cur + 1) % len;
           msg.content = msg.swipes[msg.swipe_id];
+          if (msg.role === 'assistant') {
+            const restoredVars = resolveSwipeVariables(session, msg, idx);
+            recordSwipeVariables(msg, restoredVars);
+            if (idx === session.messages.length - 1) {
+              if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+              session.chat_metadata.variables = cloneVarsObj(restoredVars);
+            }
+          }
           state.activeSession = await storage().saveSession(session);
           session = state.activeSession;
           const rowEl = logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
@@ -2176,6 +2371,13 @@
             renderMessages(card, session, { charName, userName, preserveScroll: true });
           }
           syncStContext(card, session, false);
+          if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+            regexRenderer.broadcastToIframes(
+              'variable_updated',
+              (session.chat_metadata && session.chat_metadata.variables) || {},
+              buildThSnapshot(card, session, Math.max(0, session.messages.length - 1))
+            );
+          }
           if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_SWIPED, idx);
           return;
         }
@@ -2184,17 +2386,25 @@
           return;
         }
         if (act === 'branch' && msg) {
+          abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
           const cloned = session.messages.slice(0, idx + 1).map((m) => JSON.parse(JSON.stringify(m)));
+          const branchVars = varUtils ? cloneVarsObj(getFloorVariablesBefore(session, idx + 1)) : {};
+          const branchMeta = { variables: branchVars };
+          if (session.chat_metadata && session.chat_metadata.loreState) {
+            branchMeta.loreState = JSON.parse(JSON.stringify(session.chat_metadata.loreState));
+          }
           const created = await storage().saveSession({
             card_id: card.id,
             title: `${session.title} · 分支`,
             messages: cloned,
+            chat_metadata: branchMeta,
             bg_data_url: session.bg_data_url || '',
           });
           state.activeSession = created;
           rememberSession(created.id);
           state.sessions = await storage().listSessions(card.id);
           paintTheaterStage(card, created);
+          syncStContext(card, created, true);
           return;
         }
         if (act === 'rewind' && msg) {
@@ -5024,7 +5234,7 @@
       openCardLorebook,
       destroyRunners: () => {
         disposeTheaterSheet();
-        if (runnerMgr) runnerMgr.destroyAll();
+        abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
       },
     };
   }
