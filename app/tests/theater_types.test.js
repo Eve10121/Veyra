@@ -14,6 +14,9 @@ const good = [
   { type: 'openai', prompts: [], temperature: 0.7 },
   { type: 'OpenAI Chat Completion', prompts: [], temperature: 0.7 },
   { prompts: [], temperature: 0.7, reasoning_effort: 'low' },
+  // SillyTavern 1.19.1 default/content/presets/openai/Default.json 及真实 Chat Completion 预设自带 top_a/min_p/repetition_penalty
+  { chat_completion_source: 'openai', openai_max_context: 4095, openai_max_tokens: 300, temperature: 1, top_p: 1, top_k: 0, top_a: 0, min_p: 0, repetition_penalty: 1, prompts: [], prompt_order: [] },
+  { openai_max_context: 2000000, openai_max_tokens: 81920, temperature: 1, top_a: 0, min_p: 0, repetition_penalty: 1, prompts: [{ identifier: 'main', content: '' }], prompt_order: [] },
   { top_k: 40 }, { temperature: 0.7 }, { prompt_order: [] },
 ];
 for (const raw of good) assert.doesNotThrow(() => types.assertSupported(raw), JSON.stringify(raw));
@@ -21,6 +24,7 @@ for (const [raw, hint] of [
   [{ story_string: 'You are {{char}}', chat_start: 'New chat' }, 'Context'],
   [{ input_sequence: 'Input: {{prompt}}', output_sequence: '{{char}}' }, 'Instruct'],
   [{ temp: 0.7, rep_pen: 1.1, top_k: 40 }, 'Text Generation'],
+  [{ temperature: 0.8, tail_free_sampling: 0.9, repetition_penalty: 1.1, repetition_penalty_range: 1024 }, 'Text Generation'],
   [{ name: 'Actor', content: 'Act as {{char}}', post_history: '' }, 'System Prompt'],
   [{ reasoning_template: 'think first' }, 'Reasoning'],
   [{ name: 'Blank', prefix: '', suffix: '', separator: '\\n' }, 'Reasoning'],

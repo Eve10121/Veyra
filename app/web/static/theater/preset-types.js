@@ -16,7 +16,7 @@
   const UNSUPPORTED = [
     { kind: 'context', label: 'Text Completion Context 模板', keys: ['story_string', 'example_separator', 'chat_start', 'story_string_position', 'story_string_depth', 'story_string_role'] },
     { kind: 'instruct', label: 'Instruct 模板', keys: ['input_sequence', 'output_sequence', 'last_output_sequence', 'system_sequence', 'first_input_sequence', 'last_input_sequence', 'activation_regex'] },
-    { kind: 'textgen', label: 'Text Generation / Kobold / Novel 模板', keys: ['temperature_last', 'top_a', 'tfs', 'epsilon_cutoff', 'eta_cutoff', 'typical_p', 'rep_pen', 'rep_pen_range', 'tail_free_sampling', 'repetition_penalty', 'sampler_order', 'min_p'] },
+    { kind: 'textgen', label: 'Text Generation / Kobold / Novel 模板', keys: ['temperature_last', 'tfs', 'epsilon_cutoff', 'eta_cutoff', 'typical_p', 'rep_pen', 'rep_pen_range', 'tail_free_sampling', 'repetition_penalty_range', 'repetition_penalty_slope', 'phrase_rep_pen', 'sampler_order'] },
     { kind: 'sysprompt', label: '独立 System Prompt 预设', keys: ['content', 'post_history'] },
     { kind: 'reasoning', label: 'Reasoning 模板', keys: ['reasoning_template', 'reasoning_prefix', 'reasoning_suffix'] },
     { kind: 'reasoningShape', label: 'Reasoning 模板', keys: [] },
@@ -82,7 +82,7 @@
       if (candidate.kind === 'reasoningShape' && text(value.name) && (text(value.name) === 'blank' || text(value.name) === 'deepseek')
         && Object.prototype.hasOwnProperty.call(value, 'prefix') && Object.prototype.hasOwnProperty.call(value, 'suffix')
         && Object.prototype.hasOwnProperty.call(value, 'separator')) return UNSUPPORTED[4];
-      if (count >= (candidate.kind === 'textgen' ? 2 : 1) || (candidate.kind === 'textgen' && ['temp','rep_pen','rep_pen_range','typical','tail_free_sampling','repetition_penalty'].some(key => Object.prototype.hasOwnProperty.call(value, key)))) return candidate;
+      if (count >= (candidate.kind === 'textgen' ? 2 : 1) || (candidate.kind === 'textgen' && ['temp', 'rep_pen', 'rep_pen_range', 'typical', 'tail_free_sampling', 'repetition_penalty_range', 'phrase_rep_pen'].some(key => Object.prototype.hasOwnProperty.call(value, key)))) return candidate;
     }
     return null;
   }
