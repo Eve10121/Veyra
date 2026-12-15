@@ -186,7 +186,7 @@
         return raw;
       }
       try {
-        const result = render(parse(text.replace(/<BOT>/g, '{{char}}').replace(/<USER>/g, '{{user}}')));
+        const result = render(parse(text.replace(/<BOT>/gi, '{{char}}').replace(/<CHAR>/gi, '{{char}}').replace(/<USER>/gi, '{{user}}')));
         for (const [store, entries] of writes) for (const [k, v] of entries) store.set(k, v);
         return result;
       } catch (error) {

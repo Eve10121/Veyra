@@ -331,7 +331,7 @@
           isGroup: opts.isGroup, isSendAs: opts.isSendAs, generationType: opts.generationType,
           capabilities: opts.capabilities, cyclePrompt: opts.cyclePrompt,
           markSource: budget.mark, diagnostics: budget.diagnostics, skipped,
-          substituteParams: macro,
+          substituteParams: runtime.expand,
         });
         const sampling = mergeSampling(built.samplingParams || {});
         const fitted = budget.fit(built.messages, sampling);

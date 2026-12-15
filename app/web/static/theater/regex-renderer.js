@@ -202,12 +202,12 @@
     if (vars.charName) {
       out = out
         .replace(/\{\{\s*char\s*\}\}/gi, () => String(vars.charName))
-        .replace(/<BOT>/g, () => String(vars.charName));
+        .replace(/<(?:BOT|CHAR)>/gi, () => String(vars.charName));
     }
     if (vars.userName) {
       out = out
         .replace(/\{\{\s*user\s*\}\}/gi, () => String(vars.userName))
-        .replace(/<USER>/g, () => String(vars.userName));
+        .replace(/<USER>/gi, () => String(vars.userName));
     }
     return out;
   }
@@ -224,7 +224,7 @@
     if (!escape) return String(expand(text) ?? '');
     // 仅转义宏值，不转义作者写的分组、锚点和 flags。识别带嵌套参数的宏。
     let start = 0, depth = 0, cursor = 0, result = '';
-    const tokens = /\{\{|\}\}|<BOT>|<USER>/g;
+    const tokens = /\{\{|\}\}|<(?:BOT|CHAR|USER)>/gi;
     for (const m of text.matchAll(tokens)) {
       if (m[0] === '{{') { if (depth++ === 0) start = m.index; continue; }
       if (m[0] === '}}') { if (!depth || --depth) continue; }

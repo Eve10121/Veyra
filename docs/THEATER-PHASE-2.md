@@ -1,6 +1,6 @@
 # Veyra 剧场第二阶段：酒馆兼容实测与收尾计划
 
-**状态：待执行。第一步：选定一组可复现的角色卡和预设，对比 Veyra 与 SillyTavern 实际发出的请求。**
+**状态：进行中。已完成首轮基线提交 fcc4690 与首组实机样本（江念 + FemirisDS_11 (2)）的酒馆 1.19.1 活体请求对跑，修复 3 处实现缺陷后 PC 与离线 JS 32/32 条 messages 逐字节一致。**
 
 第一阶段已完成本地实现和自动化回归。上次项目门禁为 1072/1072，Ruff 未安装跳过。PC 与 Android 离线脚本在独立 JS 环境通过了 10 个合成场景。酒馆源码对照覆盖四种名称模式、历史顺序和多行示例。以上结果不代表完整酒馆运行时、真实扩展或 Android 真机已通过。
 
@@ -21,8 +21,9 @@
 
 ### 1. 准备固定样本与对照环境
 
-- [ ] 以 [SillyTavern 1.19.1 固定提交](https://github.com/SillyTavern/SillyTavern/tree/82b64a45c34facbc98ff4b9f33c067d3ccab6a17) 为基线，记录 Veyra 版本、扩展版本、模型、上下文上限、回复预留量、角色名和用户名。
-- [ ] 优先使用公开许可样本或经授权的脱敏副本。使用独立测试会话，不改原卡、原存档或伙伴记忆。仓库只保留可分享的最小夹具，日志移除密钥和私人对话。
+- [x] 以 [SillyTavern 1.19.1 固定提交](https://github.com/SillyTavern/SillyTavern/tree/82b64a45c34facbc98ff4b9f33c067d3ccab6a17) 为基线，记录 Veyra 版本、扩展版本、模型、上下文上限、回复预留量、角色名和用户名。
+  - 已记录基线：SillyTavern 1.19.1 (`82b64a45`，隔离 `--dataRoot` 禁用第三方扩展纯本体对照；本地已装扩展版本 `JS-Slash-Runner 4.13.0`、`ST-BaiBai-Book 1.3.7`、`ST-Prompt-Template 1.17.9`)、Veyra `v0.4.12` (`fcc4690`)、模型 `deepseek-v4.1-flash`、预设上下文 `2000000`（Veyra 预设上限 `1000000`）、回复预留量 `81920`（用户原存档设过 `0` 不限，同配对齐为 `81920`）、角色名 `江念`、用户名 `风早神人`。
+- [x] 优先使用公开许可样本或经授权的脱敏副本。使用独立测试会话，不改原卡、原存档或伙伴记忆。仓库只保留可分享的最小夹具，日志移除密钥和私人对话。
 - [ ] 首轮选普通卡与复杂预设各一份，建立对照流程后再扩到下表。固定历史、时间与随机条件。无法固定的字段单独记录，避免把随机差异当成错误。
 
 | 样本 | 操作 | 重点观察 |
@@ -90,6 +91,7 @@ git diff --check
 
 | 样本与版本 | 操作 | 酒馆预期 | PC | 手机联网 | 手机独立 | 首处差异与影响 | 修复及复测证据 |
 |---|---|---|---|---|---|---|---|
-| 普通卡 + 复杂预设 | 首轮发送 | 待采集 | 待验证 | 待验证 | 待验证 | — | — |
+| 江念 (V2) + FemirisDS_11 (2)；ST 1.19.1 `82b64a45` vs Veyra `v0.4.12` (`fcc4690`+) | 首轮发送 | 32 条 messages；`temp=1, top_p=1, pres=0.04, freq=0, max_tokens=81920` | 通过（32/32 消息一致；`top_k=300` 与 `reasoning_effort="high"` 为保留参数差异） | 待验证 | 离线 JS 32/32 消息通过；真机待验收 | 首处差异在 `MSG #0`：小写 `<user>` 未展开（5 条受影响）；次处为预设提示词被 `.trim()` 吃掉首尾换行与合并空行（5 条受影响）及 `strip_think_blocks` 误裁剪无思考标签的助手块（2 条受影响）；参数项 `top_k`/`reasoning_effort` 酒馆对 Custom OpenAI 省略，Veyra 透传 | 修复 `macro-engine.js`、`regex-renderer.js` 大小写不敏感 `<user>/<bot>/<char>`；`prompt-pipeline.js` 预设管线改传 `runtime.expand`；`theater.py` 无思考块不 `.strip()`。新增 `theater_macros.test.js`、`theater_formats.test.js`、`test_theater.py` 回归；活体对跑 32/32 零差异，且与 `#thHelpOpenPrompt` 预览一致 |
+| 江念 (V2) + FemirisDS_11 (2)；ST 1.19.1 `82b64a45` vs Veyra `v0.4.12` (`fcc4690`+) | 重新生成 | 与首轮同为 32 条 messages | 通过（32/32 消息一致） | 待验证 | 离线 JS 同管线通过；真机待验收 | 同上；修复后 32/32 消息逐字节一致，仅保留 `top_k`/`reasoning_effort` 透传差异 | 活体对跑 `006_st.json` vs `010_veyra.json` 32/32 零差异 |
 
 **第一阶段参考：** [兼容路线图](THEATER-COMPATIBILITY.md) · [扩展兼容边界](THEATER-EXTENSIONS.md) · [格式与资源评估](THEATER-FORMATS.md)

@@ -95,3 +95,30 @@ test('只在相应 marker 启用时插入分隔；同一示例模板只求值一
   assert.deepEqual(run(raw, { mes_example:'{{user}}: a<START>{{char}}: b' }), [sys('#1'),ex('user','a'),sys('#1'),ex('assistant','b')]);
   assert.deepEqual(run({ ...raw, prompts:[{identifier:'chatHistory'}] }, {}, { historyMessages:[] }), [sys('Z')]);
 });
+
+test('预设管线保留提示词首尾换行与合并空行，并展开小写 <user>/<char>', () => {
+  const { buildTheaterRequest } = require('../web/static/theater/prompt-pipeline.js');
+  const preset = {
+    squash_system_messages: true,
+    prompts: [
+      { identifier: 's1', role: 'system', content: 'A <user>\n\n' },
+      { identifier: 's2', role: 'system', content: 'B <<user>> <char>' },
+      { identifier: 'u1', role: 'user', content: 'line1\n' },
+      { identifier: 'a1', role: 'assistant', content: '\nreply' },
+      { identifier: 'chatHistory', marker: true },
+    ],
+    prompt_order: [{ character_id: 100001, order: ['s1', 's2', 'u1', 'a1', 'chatHistory'].map(identifier => ({ identifier, enabled: true })) }],
+  };
+  const req = buildTheaterRequest({
+    card: { data: { name: '江念' } },
+    session: { messages: [{ role: 'user', content: '你好' }] },
+    settings: { user_name: '风早神人' },
+    preset,
+  });
+  assert.deepEqual(req.messages, [
+    { role: 'system', content: 'A 风早神人\n\n\nB <风早神人> 江念' },
+    { role: 'user', content: 'line1\n' },
+    { role: 'assistant', content: '\nreply' },
+    { role: 'user', content: '你好' },
+  ]);
+});

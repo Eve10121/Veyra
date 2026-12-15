@@ -23,7 +23,7 @@ assert.equal(createRuntime(vars).expand('{{getvar::x}}/{{getglobalvar::x}}/{{get
 assert.equal(run('{{addvar::x::3}}{{getvar::x}}{{addglobalvar::x::2}}{{getglobalvar::x}}'), '511');
 assert.equal(run('{{setvar::key::city}}{{setvar::{{getvar::key}}::{{char}}}}{{addvar::city::镇}}{{getvar::city}}'), '百合镇');
 assert.equal(run('{{description}}|{{personality}}|{{scenario}}|{{charPrompt}}|{{charInstruction}}|{{mesExamples}}|{{mesExamplesRaw}}'), '百合的家|内向|雨|规则|后置|旅人: Hi|{{user}}: Hi');
-assert.equal(run('<BOT>/<USER>/{{persona}}/{{lastMessageId}}/{{lastMessage}}/{{lastCharMessage}}/{{model}}/{{maxPrompt}}'), '百合/旅人/访客/2/你好/好/test/512');
+assert.equal(run('<BOT>/<USER>/<bot>/<user>/<char>/<CHAR>/<<user>>/{{persona}}/{{lastMessageId}}/{{lastMessage}}/{{lastCharMessage}}/{{model}}/{{maxPrompt}}'), '百合/旅人/百合/旅人/百合/百合/<旅人>/访客/2/你好/好/test/512');
 assert.equal(run('{{if {{getvar::x}}}}A{{if::false}}B{{else}}C{{/if}}{{else}}{{setvar::x::bad}}{{/if}}{{getvar::x}}'), 'AC5');
 assert.equal(run('{{if::0::{{setvar::x::oops}}::{{getvar::x}}}}'), '5');
 assert.equal(run('{{// {{incvar::x}} }}{{getvar::x}}'), '5');

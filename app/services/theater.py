@@ -605,7 +605,7 @@ def strip_think_blocks(text: Any) -> str:
     cleaned = _THINK_BLOCK_RE.sub("", value)
     # 未闭合的思考块（断流/截断）整段去掉
     cleaned = _THINK_OPEN_TAIL_RE.sub("", cleaned)
-    return cleaned.strip()
+    return cleaned.strip() if cleaned != value else value
 
 
 def _sanitize_messages_for_llm(

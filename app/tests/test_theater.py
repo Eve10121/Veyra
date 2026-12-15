@@ -166,15 +166,18 @@ def test_session_swipes_and_config_secret_isolation():
         assert personas_cfg["default_persona_id"] == "persona_abc"
         assert theater.get_config()["personas"][0]["description"] == "高三学生"
 
-        # assistant 正文里的 <think> 只从"发给模型的历史"里剥离，落盘原文保留
+        # assistant 正文里的 <think> 只从"发给模型的历史"里剥离，落盘原文保留；不含思考标签时保留原始首尾换行
         assert theater.strip_think_blocks("前<think>想</think>后") == "前后"
         assert theater.strip_think_blocks("只有<thinking>没闭合") == "只有"
+        assert theater.strip_think_blocks("\n预设助手块\n") == "\n预设助手块\n"
         sanitized = theater._sanitize_messages_for_llm([
             {"role": "assistant", "content": "<think>内心</think>你好"},
+            {"role": "assistant", "content": "\n保留换行\n"},
             {"role": "user", "content": "<think>用户自己写的不动</think>"},
         ])
         assert sanitized[0]["content"] == "你好"
-        assert sanitized[1]["content"] == "<think>用户自己写的不动</think>"
+        assert sanitized[1]["content"] == "\n保留换行\n"
+        assert sanitized[2]["content"] == "<think>用户自己写的不动</think>"
 
         cfg = theater.save_config({
             "use_companion_api": False,
