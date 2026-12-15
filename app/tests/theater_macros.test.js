@@ -53,4 +53,9 @@ const limited = createRuntime({ extensions: { huge: () => 'x'.repeat(2000000) } 
 limited.expand('{{incvar::x}}{{huge}}');
 assert(limited.diagnostics.length);
 assert.equal(limited.expand('{{getvar::x}}'), '');
+// 未支持的 EJS / Handlebars 块模板必须在诊断中明确提示，且按原文保留绝不在主页面执行
+const tplRt = createRuntime(vars);
+assert.equal(tplRt.expand('<% const x = 1; %>{{char}} {{#each items}}a{{/each}}'), '<% const x = 1; %>百合 {{#each items}}a{{/each}}');
+assert(tplRt.diagnostics.some(d => d.includes('EJS')));
+assert(tplRt.diagnostics.some(d => d.includes('Handlebars')));
 console.log('ok theater_macros');

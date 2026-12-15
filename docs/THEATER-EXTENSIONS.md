@@ -8,8 +8,8 @@
 |---|---|---|
 | 已实现 | `getScriptButtons`、`appendInexistentScriptButtons`、`replaceScriptButtons`、`getButtonEvent` | 读取声明、动态增删、同名去重、隐藏、向所属运行帧派发、卸载清理。登记单位为运行帧，同组脚本共享列表。 |
 | 已实现 | `eventOn`、`eventOnce`、`eventOff`、`eventMakeFirst`、`eventClear*`、`eventEmit` | 帧内事件总线、跨帧广播。宿主发出的两个生成前事件支持异步回执。普通广播无完成承诺。 |
-| 部分实现 | `getVariables`、`getAllVariables`、`replaceVariables`、`updateVariablesWith`、`insert*Variables`、`deleteVariable`、`registerVariableSchema` | 快照读写和宿主变量更新。覆盖消息楼层与聊天变量。全局、脚本作用域持久化和 Schema 语义需分开核验。 |
-| 部分实现 | `getChatMessages`、`setChatMessages`、`createChatMessages`、`deleteChatMessages`、`rotateChatMessages`、`refreshOneMessage` | 消息快照和宿主回调。完整分页、重渲染和切换回复行为依赖宿主。 |
+| 已实现 | `getVariables`、`getAllVariables`、`replaceVariables`、`updateVariablesWith`、`insert*Variables`、`deleteVariable`、`registerVariableSchema` | 快照读写和宿主持久化。`message`（含按 `swipe_id` 分槽 `extra.swipeVariables`）、`chat`、`script`（按 `script_id` 隔离）与 `global` 四类作用域分别落盘，不污染请求内临时宏变量。Schema 校验仍属轻量兼容。 |
+| 部分实现 | `getChatMessages`、`setChatMessages`、`createChatMessages`、`deleteChatMessages`、`rotateChatMessages`、`refreshOneMessage` | 消息快照和宿主回调；`refreshOneMessage` 已支持按 `message_id` 单行局部刷新。完整分页依赖宿主。 |
 | 部分实现 | 角色、Persona、预设、正则、世界书的 `get*`、`replace*`、`update*With` | 读取当前快照或调用宿主 RPC。部分变更只更新运行时状态或忽略 RPC 失败，需要另测重载后结果。 |
 | 部分实现 | `injectPrompts`、`uninjectPrompts`、`generate`、`generateRaw`、`getModelList`、`stopGenerationById`、`stopAllGeneration` | 注入由宿主组装，生成能力依赖已注册的 RPC。等待回执的取消与模型传输取消分别处理。 |
 | 部分实现 | `triggerSlash`、`registerMacroLike`、`substituteMacros`、`initializeGlobal`、`waitGlobalInitialized` | 受限命令、局部宏与同一运行帧共享对象。跨帧不共享任意 JS 对象。 |
@@ -44,11 +44,11 @@ const result = await renderer.broadcastToIframesAndWait(event, args, snapshot, {
 
 | 类别 | 可行范围 | 后续验收建议 |
 |---|---|---|
-| 单条命令 | 宿主已处理 `/echo`、`/setinput`、`/send`。`/send` 会进入剧场发送流程。 | 已在 `theater_stscript.test.js` 验证宏替换、原始生成、世界书读取、MVU 保存和事件总线边界。完整命令清单仍未承诺。 |
-| 变量与流程控制 | `/getvar`、`/setvar`、`/if`、`/run`、闭包、管道和引用转义缺少完整解释器。 | 先实现可限制步数和嵌套深度的解析器，再按命令白名单逐项验收。 |
-| 模板 | 剧场宏与局部宏可表达字段、变量和有限条件。依赖完整 EJS、Handlebars、扩展自定义过滤器的模板需单独识别。 | 对未支持的语法提供诊断，不在主页面执行卡片模板代码。 |
-| MVU 与 SPreset | 可用消息变量回写、工具声明和已有请求适配。依赖宿主 DOM 或完整扩展生命周期的脚本仍有局限。 | 分开验收楼层状态、生成中断、工具增量、压合和回复格式化。 |
-| 第三方依赖 | 本地 jQuery、Vue、YAML、Lodash 按可用资源注入。远程模块、跨域资源及离线缓存命中不能保证。 | 区分离线资源缺失和代码错误，避免把外部脚本载入主页面。 |
+| 单条命令与管道 | 已由 `stscript-engine.js` 统一接通沙盒 `onTriggerSlash` 与宿主 `executeSlashCommandsWithOptions`，支持 `/echo`、`/setinput`、`/send`、`/pass`、`/getvar`、`/setvar`、`/addvar`、`/incvar`、`/decvar`（含全局变体）、`/if`、`/run` 与 `|` 管道、`{{pipe}}` 插值。 | 已在 `theater_stscript.test.js` 验证步数上限（64）、嵌套深度上限（8）、单次 `/send` 上限（1）及未实现命令明确诊断。未在白名单的命令（如 `/sysgen`、`/trigger`）明确提示不支持。 |
+| 变量与流程控制 | 上述白名单命令、具名/位置参数与 `{: ... :}` 闭包已支持；更复杂的自定义宏闭包、跨卡全局快捷键仍未承诺。 | 按真实角色卡需求在白名单内增量扩展，保持零 `eval` 与步数深度边界。 |
+| 模板 | 剧场宏与局部宏可表达字段、变量和有限条件；`macro-engine.js` 已对未支持的 EJS（`<% ... %>`）与 Handlebars 块模板（`{{#each/with/unless}}`）输出非执行诊断并保留原文。 | 绝不在主页面执行卡片模板代码；依赖完整 `ST-Prompt-Template 1.17.9` 运行时的卡单独标明。 |
+| MVU 与 SPreset | 支持按候选分槽的消息/聊天/脚本/全局变量持久化、工具声明、`createSPresetToolCallFormatter` 流式增量组装与异常兜底。已对 `JS-Slash-Runner 4.13.0`、`ST-BaiBai-Book 1.3.7`、`ST-Prompt-Template 1.17.9` 记录对照基线。 | 依赖酒馆宿主 DOM 或完整扩展生命周期的第三方插件仍需单独适配。 |
+| 第三方依赖 | 本地 jQuery、Vue、YAML、Lodash 按可用资源注入，缺失时写入 `本地依赖` 警告日志区分离线缺包与脚本运行异常。 | 远程模块、跨域资源及离线缓存命中不能保证，避免把外部脚本载入主页面。 |
 
 新按钮和回执沿用 `postMessage`，默认沙盒 `allow-scripts`。已有的显式可信卡同源开关独立存在，本次未新增权限。默认模式下不向扩展提供主页面、本地文件、伙伴记忆或原生桥接口。
 

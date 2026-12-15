@@ -1148,7 +1148,44 @@
       setExtensionPrompt,
       generateRaw,
       substituteParams,
-      executeSlashCommandsWithOptions: async () => ({ pipe: '' }),
+      executeSlashCommandsWithOptions: async (command, options) => {
+        const engine = (root && root.VeyraTheater && root.VeyraTheater.stscript)
+          || (typeof require === 'function' ? (() => { try { return require('./stscript-engine.js'); } catch (_) { return null; } })() : null);
+        if (!engine || typeof engine.execute !== 'function') return { pipe: '', ok: false, error: '未加载 STscript 引擎' };
+        const opt = options && typeof options === 'object' ? options : {};
+        const getStore = (scope) => {
+          const sess = host.activeSession;
+          if (!sess || typeof sess !== 'object') return {};
+          if (!sess.chat_metadata || typeof sess.chat_metadata !== 'object') sess.chat_metadata = {};
+          const key = scope === 'global' ? 'global_variables' : 'variables';
+          if (!sess.chat_metadata[key] || typeof sess.chat_metadata[key] !== 'object') sess.chat_metadata[key] = {};
+          return sess.chat_metadata[key];
+        };
+        let mutated = false;
+        const res = await engine.execute(command, {
+          initialPipe: opt.pipe,
+          maxSteps: opt.maxSteps,
+          maxDepth: opt.maxDepth,
+          maxSends: opt.maxSends,
+          closures: opt.closures || host.slashClosures || null,
+          substituteParams,
+          getVar: (key, scope) => {
+            const store = getStore(scope);
+            return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : '';
+          },
+          setVar: (key, val, scope) => {
+            const store = getStore(scope);
+            store[key] = val;
+            mutated = true;
+          },
+          onEcho: opt.onEcho || host.onEcho,
+          onSetInput: opt.onSetInput || host.onSetInput,
+          onSend: opt.onSend || host.onSend,
+          onUnsupported: opt.onUnsupported || host.onUnsupportedSlash,
+        });
+        if (mutated) saveMetadataDebounced();
+        return res;
+      },
       getWorldInfoPrompt: async () => {
         const res = evaluateWorldInfo();
         if (!res) {

@@ -116,3 +116,16 @@ test('未完成的监听器受超时和取消约束，切换会话中止旧等�
   manager.destroyAll();
   assert.equal((await wait()).sent,0);
 });
+test('script 与 global 作用域变量互不覆盖聊天 MVU 变量，且不同 script_id 隔离', () => {
+  const { child } = mount();
+  child.replaceVariables({ stat_data: { hp: 100 } }, { type: 'chat' });
+  child.replaceVariables({ cache: 'A' }, { type: 'script', script_id: 'scA' });
+  child.replaceVariables({ cache: 'B' }, { type: 'script', script_id: 'scB' });
+  child.replaceVariables({ theme: 'dark' }, { type: 'global' });
+  const plain = v => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(plain(child.getVariables({ type: 'chat' })), { stat_data: { hp: 100 } });
+  assert.deepEqual(plain(child.getVariables({ type: 'script', script_id: 'scA' })), { cache: 'A' });
+  assert.deepEqual(plain(child.getVariables({ type: 'script', script_id: 'scB' })), { cache: 'B' });
+  assert.deepEqual(plain(child.getVariables({ type: 'global' })), { theme: 'dark' });
+  manager.destroyAll();
+});

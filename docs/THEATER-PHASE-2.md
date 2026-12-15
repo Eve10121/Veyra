@@ -1,6 +1,6 @@
 # Veyra 剧场第二阶段：酒馆兼容实测与收尾计划
 
-**状态：进行中。P0.1、P0.2（6 类样本）与 P0.3（取消、切会话、超时、报错重试、双候选变量/世界书重载与伙伴隔离）已在 PC 活体实测全部通过；剩余 P0.4 Android 打包与真机复测待确认版本号后执行。**
+**状态：进行中。P0.1–P0.3 与 P1 四项扩展能力均已完成本地实现、活体/专项实测与回归固化；P0.4 Android 打包与真机复测暂缓待确认版本号后执行。**
 
 第一阶段已完成本地实现和自动化回归。上次项目门禁为 1072/1072，Ruff 未安装跳过。PC 与 Android 离线脚本在独立 JS 环境通过了 10 个合成场景。酒馆源码对照覆盖四种名称模式、历史顺序和多行示例。以上结果不代表完整酒馆运行时、真实扩展或 Android 真机已通过。
 
@@ -60,10 +60,14 @@
 
 ## P1 · 按样本暴露的问题补扩展
 
-- [ ] **MVU 与变量持久化：** 区分一次请求内的宏变量和需要保存的聊天、消息、脚本变量。验证连续多轮、分支回退、重启、失败回滚与跨卡隔离。避免将临时变量全部写入存档。
-- [ ] **前端卡与 TavernHelper：** 验证动态按钮、异步回执、局部刷新、旧帧销毁、本地依赖和离线降级。记录所测扩展版本及缺失 API。
-- [ ] **STscript：** 先逐条实测 `/echo`、`/setinput`、`/send`，确认输入内容、发送次数与失败反馈。区分沙盒 `triggerSlash` 和当前返回空管道的宿主接口。再按样本需求排期 `/getvar`、`/setvar`、`/if`、管道和 `/run`。未实现命令明确提示，限制执行步数与嵌套深度。
-- [ ] **SPreset 与模板：** 覆盖工具增量、取消、回复格式化及不支持的模板依赖。模型能力由运行时决定，不让预设自行开启专属能力。模板代码不得在主页面执行。
+- [x] **MVU 与变量持久化：** 区分一次请求内的宏变量和需要保存的聊天、消息、脚本变量。验证连续多轮、分支回退、重启、失败回滚与跨卡隔离。避免将临时变量全部写入存档。
+  - 已实现并验证：`macro-engine.js` 请求内临时变量不落盘；`theater-ui.js` 与 `regex-renderer.js` 将 `message`（含 `extra.swipeVariables` 按候选分槽）、`chat`（`chat_metadata.variables`）、`script`（`chat_metadata.script_variables[script_id]`）与 `global`（`chat_metadata.global_variables`）四类持久化作用域严格隔离；`lorebook-engine.js` 阻断跨卡 `[InitVar]` 串卡泄漏。回归见 `theater_bridge.test.js`（6/6）与 P0.3 双候选活体实测。
+- [x] **前端卡与 TavernHelper：** 验证动态按钮、异步回执、局部刷新、旧帧销毁、本地依赖和离线降级。记录所测扩展版本及缺失 API。
+  - 已实现并验证：动态按钮、异步回执与旧帧销毁见 `theater_bridge.test.js` 及白百合/P0.3 活体实测；`refreshOneMessage` 改为按 `message_id` 单行局部刷新（`upsertMessageRow`）；本地 jQuery/Vue/YAML/Lodash 缺失时写入 `本地依赖` 警告日志区分离线资源缺失与脚本异常；已测上游扩展版本（`JS-Slash-Runner 4.13.0`、`ST-BaiBai-Book 1.3.7`、`ST-Prompt-Template 1.17.9`）与兼容边界同步更新至 [扩展兼容边界](THEATER-EXTENSIONS.md)。
+- [x] **STscript：** 先逐条实测 `/echo`、`/setinput`、`/send`，确认输入内容、发送次数与失败反馈。区分沙盒 `triggerSlash` 和当前返回空管道的宿主接口。再按样本需求排期 `/getvar`、`/setvar`、`/if`、管道和 `/run`。未实现命令明确提示，限制执行步数与嵌套深度。
+  - 已实现并验证：新增纯 JS 有界引擎 `app/web/static/theater/stscript-engine.js`（PC 与 Android 离线端共用），支持 `/echo`、`/setinput`、`/send`、`/pass`、`/getvar`、`/setvar`、`/addvar`、`/incvar`、`/decvar` 及全局变体、`/if`、`/run` 与 `|` 管道、`{{pipe}}` 插值；硬性限制 `MAX_STEPS=64`、`MAX_DEPTH=8`、`MAX_SENDS=1`、`MAX_INPUT_CHARS=32768`，未实现命令明确提示并记录日志；同时接通沙盒 `onTriggerSlash` 与宿主 `st-compat-shim.js` `executeSlashCommandsWithOptions`。回归见 `theater_stscript.test.js`。
+- [x] **SPreset 与模板：** 覆盖工具增量、取消、回复格式化及不支持的模板依赖。模型能力由运行时决定，不让预设自行开启专属能力。模板代码不得在主页面执行。
+  - 已实现并验证：`theater_stscript.test.js` 覆盖 `createSPresetToolCallFormatter` 流式 `pushDelta` 增量拼接与异常兜底格式化；`theater_formats.test.js` 与 `theater_cross_end.test.js` 验证预设不能自行声明 `assistantPrefill`/`continuePrefill` 等模型能力；`macro-engine.js` 新增 EJS (`<% ... %>`) 与 Handlebars 块模板 (`{{#each/with/unless}}`) 非执行检测诊断，按原文保留且绝不在主页面执行。回归见 `theater_macros.test.js`。
 
 ## P2 / P3 · 后续独立功能
 

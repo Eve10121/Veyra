@@ -437,6 +437,7 @@
         : Math.max(0, (Array.isArray(snap.messages) ? snap.messages.length : 1) - 1),
       chatVariables: (snap.chatVariables && typeof snap.chatVariables === 'object') ? snap.chatVariables : {},
       globalVariables: (snap.globalVariables && typeof snap.globalVariables === 'object') ? snap.globalVariables : {},
+      scriptVariables: (snap.scriptVariables && typeof snap.scriptVariables === 'object') ? snap.scriptVariables : {},
       charName: String(snap.charName || '角色'),
       userName: String(snap.userName || '你'),
       cardId: String(snap.cardId || ''),
@@ -1090,6 +1091,10 @@
       const opt = option && typeof option === 'object' ? option : {};
       const type = String(opt.type || 'chat').toLowerCase();
       if (type === 'global') return cloneDeep(state.globalVariables);
+      if (type === 'script') {
+        const sid = String(opt.script_id || state.scriptId || 'default');
+        return cloneDeep((state.scriptVariables && state.scriptVariables[sid]) || {});
+      }
       if (type === 'message') {
         const idx = resolveMsgIndex(opt.message_id);
         const msg = state.messages[idx];
@@ -1122,7 +1127,11 @@
       const type = String(opt.type || 'chat').toLowerCase();
       const next = isPlain(vars) ? cloneDeep(vars) : {};
       if (type === 'global') state.globalVariables = next;
-      else if (type === 'message') {
+      else if (type === 'script') {
+        const sid = String(opt.script_id || state.scriptId || 'default');
+        if (!state.scriptVariables || typeof state.scriptVariables !== 'object') state.scriptVariables = {};
+        state.scriptVariables[sid] = next;
+      } else if (type === 'message') {
         const idx = resolveMsgIndex(opt.message_id);
         const target = state.messages[idx];
         if (target) {
@@ -1145,7 +1154,11 @@
       const opt = option && typeof option === 'object' ? option : { type: 'chat' };
       const type = String(opt.type || 'chat').toLowerCase();
       if (type === 'global') state.globalVariables = merged;
-      else if (type === 'message') {
+      else if (type === 'script') {
+        const sid = String(opt.script_id || state.scriptId || 'default');
+        if (!state.scriptVariables || typeof state.scriptVariables !== 'object') state.scriptVariables = {};
+        state.scriptVariables[sid] = merged;
+      } else if (type === 'message') {
         const idx = resolveMsgIndex(opt.message_id);
         const target = state.messages[idx];
         if (target) {
@@ -1816,6 +1829,7 @@
         if (Number.isFinite(Number(nextSnap.lastMessageId))) state.lastMessageId = Number(nextSnap.lastMessageId);
         if (nextSnap.chatVariables && typeof nextSnap.chatVariables === 'object') state.chatVariables = nextSnap.chatVariables;
         if (nextSnap.globalVariables && typeof nextSnap.globalVariables === 'object') state.globalVariables = nextSnap.globalVariables;
+        if (nextSnap.scriptVariables && typeof nextSnap.scriptVariables === 'object') state.scriptVariables = nextSnap.scriptVariables;
         if (nextSnap.worldbooks && typeof nextSnap.worldbooks === 'object') state.worldbooks = normalizeWorldbooks(nextSnap.worldbooks);
       },
     };

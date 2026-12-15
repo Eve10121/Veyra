@@ -31,6 +31,7 @@
       try {
         return await jqueryLoader.ensure();
       } catch (err) {
+        pushHelperLog('warn', '本地依赖', `本地 jQuery 不可用，将降级运行：${err && err.message ? err.message : err}`);
         if (typeof console !== 'undefined' && console.warn) {
           console.warn('[Theater] 本地 jQuery 加载失败（状态栏/扩展可能拿不到 $）：', err);
         }
@@ -50,6 +51,7 @@
       if (!regexRenderer || typeof regexRenderer.loadVueSource !== 'function') return Promise.resolve(null);
       if (theaterVuePromise) return theaterVuePromise;
       theaterVuePromise = regexRenderer.loadVueSource().catch((err) => {
+        pushHelperLog('warn', '本地依赖', `本地 Vue 不可用，前端卡将降级运行：${err && err.message ? err.message : err}`);
         if (typeof console !== 'undefined' && console.warn) {
           console.warn('[Theater] 本地 Vue 加载失败（状态栏可能拿不到 Vue）：', err);
         }
@@ -61,6 +63,7 @@
       if (!regexRenderer || typeof regexRenderer.loadYamlSource !== 'function') return Promise.resolve(null);
       if (theaterYamlPromise) return theaterYamlPromise;
       theaterYamlPromise = regexRenderer.loadYamlSource().catch((err) => {
+        pushHelperLog('warn', '本地依赖', `本地 YAML 不可用，将降级运行：${err && err.message ? err.message : err}`);
         if (typeof console !== 'undefined' && console.warn) {
           console.warn('[Theater] 本地 YAML 加载失败（状态栏可能拿不到 YAML）：', err);
         }
@@ -72,6 +75,7 @@
       if (!regexRenderer || typeof regexRenderer.loadLodashSource !== 'function') return Promise.resolve(null);
       if (theaterLodashPromise) return theaterLodashPromise;
       theaterLodashPromise = regexRenderer.loadLodashSource().catch((err) => {
+        pushHelperLog('warn', '本地依赖', `本地 Lodash 不可用，已回落内置垫片：${err && err.message ? err.message : err}`);
         if (typeof console !== 'undefined' && console.warn) {
           console.warn('[Theater] 本地 Lodash 加载失败（将回落内置垫片）：', err);
         }
@@ -324,6 +328,12 @@
       const chatVars = (session && session.chat_metadata && typeof session.chat_metadata.variables === 'object')
         ? expandVarMacros(session.chat_metadata.variables)
         : {};
+      const globalVars = (session && session.chat_metadata && typeof session.chat_metadata.global_variables === 'object')
+        ? expandVarMacros(session.chat_metadata.global_variables)
+        : {};
+      const scriptVars = (session && session.chat_metadata && typeof session.chat_metadata.script_variables === 'object')
+        ? cloneVarsObj(session.chat_metadata.script_variables)
+        : {};
       const lastId = Math.max(0, messages.length - 1);
       const curId = Number.isFinite(currentIndex) ? Math.max(0, Math.min(lastId, currentIndex)) : lastId;
       const curPreset = activePreset();
@@ -334,7 +344,8 @@
         currentMessageId: curId,
         lastMessageId: lastId,
         chatVariables: chatVars,
-        globalVariables: {},
+        globalVariables: globalVars,
+        scriptVariables: scriptVars,
         charName,
         userName,
         cardId: (card && card.id) || '',
@@ -1732,6 +1743,14 @@
                   session.chat_metadata.variables = cloneVarsObj(nextVars);
                 }
               }
+            } else if (scope === 'global') {
+              session.chat_metadata.global_variables = applyPatch(session.chat_metadata.global_variables);
+            } else if (scope === 'script') {
+              const sid = String(opt.script_id || data.scriptId || 'default');
+              if (!session.chat_metadata.script_variables || typeof session.chat_metadata.script_variables !== 'object') {
+                session.chat_metadata.script_variables = {};
+              }
+              session.chat_metadata.script_variables[sid] = applyPatch(session.chat_metadata.script_variables[sid]);
             } else {
               session.chat_metadata.variables = applyPatch(session.chat_metadata.variables);
             }
@@ -1747,10 +1766,65 @@
           },
           async onTriggerSlash(command) {
             const cmd = String(command || '').trim();
-            if (!cmd) return;
+            if (!cmd || !session || !state.activeSession || state.activeSession.id !== session.id) return;
             const commandText = text => regexRenderer.applySourceRegexScripts(text, collectRegexScripts(card), {
               placement: 3, charName, userName,
             });
+            const engine = T.stscript;
+            if (engine && typeof engine.execute === 'function') {
+              let varsMutated = false;
+              const res = await engine.execute(cmd, {
+                substituteParams: (s) => pipeline.replaceMacros(s, { charName, userName }),
+                getVar: (key, scope) => {
+                  const meta = (session && session.chat_metadata) || {};
+                  const store = scope === 'global' ? (meta.global_variables || {}) : (meta.variables || {});
+                  return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : '';
+                },
+                setVar: (key, val, scope) => {
+                  if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+                  const field = scope === 'global' ? 'global_variables' : 'variables';
+                  if (!session.chat_metadata[field] || typeof session.chat_metadata[field] !== 'object') {
+                    session.chat_metadata[field] = {};
+                  }
+                  session.chat_metadata[field][key] = val;
+                  varsMutated = true;
+                },
+                onEcho: (text) => {
+                  if (statusEl) statusEl.textContent = String(text || '').trim();
+                },
+                onSetInput: (text) => {
+                  inputEl.value = String(text || '');
+                  inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                  inputEl.focus();
+                },
+                onSend: async (text) => {
+                  if (state.streaming) return { ok: false, error: '当前正在生成中，无法通过 /send 重复发送' };
+                  const clean = commandText(text).trim();
+                  if (!clean) return { ok: false, error: '/send 内容为空' };
+                  inputEl.value = clean;
+                  await handleSend();
+                  return { ok: true };
+                },
+                onUnsupported: (name) => {
+                  pushHelperLog('warn', 'STscript', `暂不支持的命令：/${name}`);
+                },
+              });
+              if (varsMutated && state.activeSession && state.activeSession.id === session.id) {
+                state.activeSession = await storage().saveSession(session);
+                session = state.activeSession;
+                syncStContext(card, session, false);
+                regexRenderer.broadcastToIframes(
+                  'variable_updated',
+                  (session.chat_metadata && session.chat_metadata.variables) || {},
+                  buildThSnapshot(card, session, Math.max(0, session.messages.length - 1))
+                );
+              }
+              if (!res.ok && res.error) {
+                pushHelperLog('warn', 'STscript', res.error);
+                if (statusEl) statusEl.textContent = res.error;
+              }
+              return res;
+            }
             const sendMatch = cmd.match(/^\/send\s+([\s\S]+)$/i);
             if (sendMatch) {
               inputEl.value = commandText(sendMatch[1]).trim();
@@ -1896,7 +1970,19 @@
               return true;
             }
             if (action === 'refreshOneMessage') {
-              if (session) renderMessages(card, session, { charName, userName, preserveScroll: true });
+              if (!session) return false;
+              const rawId = p && p.message_id;
+              const n = Number(rawId);
+              const msgs = Array.isArray(session.messages) ? session.messages : [];
+              if (Number.isFinite(n) && msgs.length) {
+                const idx = n < 0 ? Math.max(0, msgs.length + n) : Math.max(0, Math.min(msgs.length - 1, Math.floor(n)));
+                const target = msgs[idx];
+                if (target) {
+                  upsertMessageRow(card, session, target, idx, { charName, userName }, false);
+                  return true;
+                }
+              }
+              renderMessages(card, session, { charName, userName, preserveScroll: true });
               return true;
             }
             if (action === 'generateRaw' || action === 'generate') {
@@ -1947,9 +2033,8 @@
               return [];
             }
             if (action === 'stopGenerationById' || action === 'stopAllGeneration') {
-              if (state.activeRequestId) {
-                await transport().abort(state.activeRequestId).catch(() => {});
-              }
+              abortPendingGeneration();
+              updateSendBtn();
               return true;
             }
             if (action === 'loadPreset') {
