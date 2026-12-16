@@ -5,6 +5,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname,'../..');
 const files = ['macro-engine','preset-types','prompt-pipeline','lorebook-engine','preset-engine','regex-renderer','theater-offline'];
+const mobileDir = path.join(root, 'mobile/www/theater');
+if (!files.every((f) => fs.existsSync(path.join(mobileDir, f + '.js')))) {
+  console.log('skip theater_cross_end: mobile/www/theater build copies not generated in this checkout');
+  process.exit(0);
+}
 function load(dir) {
   const ctx = vm.createContext({console, URL, TextEncoder, TextDecoder});
   for (const f of files) vm.runInContext(fs.readFileSync(path.join(root,dir,f+'.js'),'utf8'), ctx, {filename:f+'.js'});
