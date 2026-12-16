@@ -114,7 +114,8 @@ def check_js(fast_only: bool) -> tuple[bool, str]:
         return True, "Node / JS 检查已跳过（未找到 node）"
     t0 = time.perf_counter()
     js_files = sorted(JS_SCAN_DIR.rglob("*.js")) if JS_SCAN_DIR.exists() else []
-    for test_js in JS_TESTS:
+    theater_js_tests = sorted((APP_DIR / "tests").glob("theater_*.test.js"))
+    for test_js in (*JS_TESTS, *theater_js_tests):
         if test_js.is_file():
             js_files.append(test_js)
     failures: list[str] = []
@@ -134,6 +135,22 @@ def check_js(fast_only: bool) -> tuple[bool, str]:
         return False, f"JS 语法检查失败 ({len(failures)} 个文件, {dt:.2f}s):\n" + "\n".join(failures)
 
     ran_suites: list[str] = []
+    # 所有剧场前端测试（含多卡范式闭环）在全量与 --fast 模式下均强制执行
+    if theater_js_tests:
+        res = subprocess.run(
+            [node, "--test", *[str(p) for p in theater_js_tests]],
+            cwd=str(ROOT),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        if res.returncode != 0:
+            out = ((res.stdout or "") + (res.stderr or "")).strip()
+            dt = time.perf_counter() - t0
+            return False, f"剧场 JS 测试失败 ({dt:.2f}s):\n{out[-3000:]}"
+        ran_suites.append(f"theater_*.test.js({len(theater_js_tests)} 组)")
+
     if fast_only:
         for test_js in JS_TESTS:
             if not test_js.is_file():

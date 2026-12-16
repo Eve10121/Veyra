@@ -278,9 +278,13 @@
 
         let replaced = expandReplacement(replaceTpl, fullMatch, captures, vars, groups, trims);
         if (markHtml && looksLikeHtmlFragment(replaced)) {
-          // 剥离酒馆正则 replaceString 常见的外层 ```html ... ``` 围栏，避免正文多出孤立反引号
-          const fenced = replaced.match(/^\s*```(?:html)?[ \t]*\r?\n([\s\S]*?)\r?\n?```\s*$/i);
-          if (fenced) replaced = fenced[1];
+          // 剥离酒馆正则 replaceString 常见的外层 ```html ... ``` 围栏，
+          // 并把围栏前后的透传内容（如链式多面板状态栏的 <StatusPlaceHolderImpl/>）留在 HTML_START/END 之外，
+          // 既避免正文多出孤立反引号，又让后续正则继续消费链式占位符。
+          const fenced = replaced.match(/^([\s\S]*?)```(?:html)?[ \t]*\r?\n([\s\S]*)\r?\n?```([\s\S]*)$/i);
+          if (fenced && fenced[1].indexOf('```') === -1 && fenced[3].indexOf('```') === -1 && looksLikeHtmlFragment(fenced[2])) {
+            return `${fenced[1]}${HTML_START}${fenced[2]}${HTML_END}${fenced[3]}`;
+          }
           return `${HTML_START}${replaced}${HTML_END}`;
         }
         return replaced;
@@ -2271,6 +2275,16 @@
       if (excludeFrameId && frame.dataset && frame.dataset.frameId === excludeFrameId) return;
       try {
         if (frame.contentWindow) {
+          // 同源脚本/状态栏 iframe 同步刷新快照：确保 await Mvu.replaceMvuData() 后
+          // 紧接着的 G.getChatMessages / G.getVariables 立即读到新状态，不等异步 postMessage。
+          if (snapshot) {
+            try {
+              const th = frame.contentWindow.TavernHelper;
+              if (th && typeof th._syncSnapshot === 'function') {
+                th._syncSnapshot(JSON.parse(JSON.stringify(snapshot)));
+              }
+            } catch (_) { /* 沙盒跨源 iframe 走下方 postMessage */ }
+          }
           frame.contentWindow.postMessage(msg, '*');
         }
       } catch (_) { /* 忽略 */ }
@@ -2611,6 +2625,40 @@
     return applyRegexScripts(text, list, promptCtx);
   }
 
+  const statusPlaceholderProbeCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  /**
+   * 用真实正则试跑判断角色卡是否需要自动补齐 <StatusPlaceHolderImpl/>：
+   * - 若无任何启用的 AI 展示层正则在 findRegex 中涉及 StatusPlaceHolderImpl 且替换非空，直接返回 false。
+   * - 否则用不含占位符与含占位符的短探测文本分别试跑展示层正则：
+   *   只有当补上占位符后确实产出了更多 HTML 面板（或把占位符消费为非空内容）时返回 true；
+   *   若卡片已有自注入兜底正则（如负向前瞻补充规则），两次 HTML 面板数相同，自动返回 false。
+   */
+  function needsStatusPlaceholder(scripts) {
+    if (!Array.isArray(scripts) || !scripts.length) return false;
+    if (statusPlaceholderProbeCache && statusPlaceholderProbeCache.has(scripts)) {
+      return statusPlaceholderProbeCache.get(scripts);
+    }
+    const list = normalizeRegexScripts(scripts);
+    const hasCandidate = list.some((r) => (
+      r && !r.disabled && !r.promptOnly
+      && (!Array.isArray(r.placement) || r.placement.includes(2))
+      && String(r.replaceString || '').trim().length > 0
+      && /StatusPlaceHolderImpl/i.test(String(r.findRegex || ''))
+    ));
+    let needed = false;
+    if (hasCandidate) {
+      const probe = 'veyra_status_probe';
+      const baseOut = applyRegexScripts(probe, list, { placement: 2, depth: 0, markHtml: true });
+      const withOut = applyRegexScripts(`${probe}\n\n<StatusPlaceHolderImpl/>`, list, { placement: 2, depth: 0, markHtml: true });
+      const baseHtml = segmentMixedContent(baseOut).filter((s) => s.type === 'html').length;
+      const withHtml = segmentMixedContent(withOut).filter((s) => s.type === 'html').length;
+      needed = withHtml > baseHtml;
+    }
+    if (statusPlaceholderProbeCache) statusPlaceholderProbeCache.set(scripts, needed);
+    return needed;
+  }
+
   return {
     RESIZE_MSG_TYPE,
     VARS_MSG_TYPE,
@@ -2627,6 +2675,7 @@
     applyRegexScripts,
     applySourceRegexScripts,
     applyPromptRegexScripts,
+    needsStatusPlaceholder,
     segmentMixedContent,
     createTavernHelperRuntime,
     buildTavernHelperInlineScript,

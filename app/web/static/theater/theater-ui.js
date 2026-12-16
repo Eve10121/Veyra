@@ -124,6 +124,41 @@
       try { localStorage.setItem(HELPER_OPTS_KEY, JSON.stringify(opts)); } catch (_) {}
     }
 
+    const QUICK_REPLIES_KEY = 'veyra_theater_quick_replies_v1';
+    function defaultQuickReplies() {
+      return {
+        global: [
+          { id: 'qr_default_cont', label: '继续剧情', action: 'send', text: '继续' },
+          { id: 'qr_default_detail', label: '细致描写', action: 'fill', text: '（请更细致地描写神态与环境）' },
+        ],
+        cards: {},
+      };
+    }
+    function loadQuickReplies() {
+      try {
+        const raw = localStorage.getItem(QUICK_REPLIES_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            return {
+              global: Array.isArray(parsed.global) ? parsed.global : [],
+              cards: (parsed.cards && typeof parsed.cards === 'object') ? parsed.cards : {},
+            };
+          }
+        }
+      } catch (_) { /* 忽略 */ }
+      return defaultQuickReplies();
+    }
+    function saveQuickReplies(data) {
+      try { localStorage.setItem(QUICK_REPLIES_KEY, JSON.stringify(data)); } catch (_) {}
+    }
+    function getQuickRepliesForCard(cardId) {
+      const data = loadQuickReplies();
+      const cardList = cardId && Array.isArray(data.cards[cardId]) ? data.cards[cardId] : [];
+      return data.global.map((q) => Object.assign({ scope: 'global' }, q))
+        .concat(cardList.map((q) => Object.assign({ scope: 'card' }, q)));
+    }
+
     const state = {
       cards: [],
       sessions: [],
@@ -144,6 +179,9 @@
       editingCard: null, // null | card object
       editingMsgId: '',
       rawViewIds: new Set(),
+      expandedHiddenIds: new Set(),
+      continueUndoMap: new Map(),
+      autoScrollPinned: true,
       settingsTab: 'api',
       helperTab: 'render',
       helperOpts: loadHelperOpts(),
@@ -158,10 +196,14 @@
       return varUtils ? varUtils.cloneDeep(v) : JSON.parse(JSON.stringify(v));
     }
 
-    function recordSwipeVariables(msg, vars) {
+    function recordSwipeVariables(msg, vars, session, idx) {
       if (!msg || typeof msg !== 'object') return;
+      if (varUtils && typeof varUtils.writeMessageVariables === 'function') {
+        varUtils.writeMessageVariables(msg, vars, session, idx);
+        return;
+      }
       const cloned = cloneVarsObj(vars);
-      const sKey = String(Number(msg.swipe_id) || 0);
+      const sKey = String(Math.max(0, Number(msg.swipe_id) || 0));
       msg.variables = cloned;
       const prevExtra = (msg.extra && typeof msg.extra === 'object') ? msg.extra : {};
       const prevMap = (prevExtra.swipeVariables && typeof prevExtra.swipeVariables === 'object') ? prevExtra.swipeVariables : {};
@@ -318,9 +360,10 @@
           swipes: sw,
           data: vars,
           swipes_data: sw.map((_, idx) => {
+            if (idx === si) return vars;
             const sv = m.extra && m.extra.swipeVariables && m.extra.swipeVariables[String(idx)];
             if (sv && typeof sv === 'object') return expandVarMacros(sv);
-            return idx === si ? vars : {};
+            return {};
           }),
           swipes_info: sw.map(() => ({})),
         };
@@ -383,6 +426,17 @@
       return (session && session.chat_metadata && session.chat_metadata.variables) || {};
     }
 
+    function cardNeedsStatusPlaceholder(card) {
+      const list = Array.isArray(card && card.data && card.data.extensions && card.data.extensions.regex_scripts)
+        ? card.data.extensions.regex_scripts
+        : [];
+      if (!list.length) return false;
+      if (regexRenderer && typeof regexRenderer.needsStatusPlaceholder === 'function') {
+        return regexRenderer.needsStatusPlaceholder(list);
+      }
+      return false;
+    }
+
     function renderBubbleHtml(expandedText, opts) {
       const { card, session, msg, index, isStreaming } = opts;
       if (msg && state.rawViewIds.has(msg.id)) {
@@ -418,6 +472,12 @@
       const hOpts = state.helperOpts || { enabled: true, renderDepth: 0, streamRender: false };
       const depthBlocked = hOpts.renderDepth > 0 && depth >= hOpts.renderDepth;
       if (hOpts.enabled !== false && !depthBlocked && regexRenderer && typeof regexRenderer.renderMessageWithRegex === 'function') {
+        // 兼容已生成但漏写 <StatusPlaceHolderImpl/> 的历史 AI 楼层（跳过第 0 楼开场/初始化与流式中）
+        if (!isStreaming && msg && msg.role === 'assistant' && Number(index) > 0
+            && displayText && !/<StatusPlaceHolderImpl\s*\/?>/i.test(displayText)
+            && cardNeedsStatusPlaceholder(card)) {
+          displayText = `${displayText.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
+        }
         const charName = (card && card.data && card.data.name) || '';
         const userName = userDisplayName(card, session);
         const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
@@ -495,6 +555,19 @@
             const saved = await storage().saveSession(sess);
             if (!state.streaming) state.activeSession = saved;
             return saved;
+          },
+          onMvuReplaced: (sess) => {
+            if (!sess || !state.activeSession || state.activeSession.id !== sess.id) return;
+            if (!state.streaming) state.activeSession = sess;
+            const c = findCard(state.activeCardId) || state.cards[0];
+            if (c && regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+              const lastIdx = Math.max(0, (sess.messages || []).length - 1);
+              regexRenderer.broadcastToIframes(
+                'variable_updated',
+                (sess.chat_metadata && sess.chat_metadata.variables) || {},
+                buildThSnapshot(c, sess, lastIdx)
+              );
+            }
           },
           reloadChatFn: async () => {
             if (state.activeSession && state.activeSession.id) {
@@ -1090,7 +1163,32 @@
           '<div class="th-sheet-mask" id="thSheetMask"></div>' +
           '<div class="th-log" id="thLog"></div>' +
           '<div class="th-composer-wrap">' +
+            '<button type="button" class="th-scroll-bottom" id="thScrollBottom" aria-label="回到底部" hidden>↓ 回到底部</button>' +
+            '<div class="th-tools-pop" id="thToolsPop" role="dialog" aria-label="剧场工具" hidden>' +
+              '<button type="button" class="th-ctx-bar" id="thCtxBarBtn" title="点击打开实时提示词预览">' +
+                '<div class="th-ctx-bar-head">' +
+                  '<span class="th-ctx-bar-title">实时上下文 · 点此预览</span>' +
+                  '<span class="th-ctx-bar-val" id="thCtxBarVal">计算中…</span>' +
+                '</div>' +
+                '<div class="th-ctx-track"><div class="th-ctx-fill" id="thCtxBarFill"></div></div>' +
+              '</button>' +
+              '<div class="th-tools-actions">' +
+                '<button type="button" class="th-tool-act" id="thActContinue">续写</button>' +
+                '<button type="button" class="th-tool-act" id="thActImpersonate">代写</button>' +
+              '</div>' +
+              '<div class="th-qr-sec">' +
+                '<div class="th-qr-head">' +
+                  '<span class="th-qr-title">快捷回复</span>' +
+                  '<button type="button" class="th-link-btn th-link-soft" id="thQrManage">管理</button>' +
+                '</div>' +
+                '<div class="th-qr-list" id="thQrList"></div>' +
+              '</div>' +
+            '</div>' +
             '<div class="th-composer">' +
+              '<button type="button" class="th-tools-btn" id="thToolsBtn" aria-expanded="false" aria-label="剧场工具" title="剧场工具">' +
+                '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg>' +
+                '<span class="th-tools-badge" id="thToolsBadge" hidden></span>' +
+              '</button>' +
               '<textarea id="send_textarea" rows="1" placeholder="输入台词或动作（*动作*）…"></textarea>' +
               '<button type="button" class="th-send primary" id="thSend">发送</button>' +
             '</div>' +
@@ -1143,6 +1241,22 @@
       const charName = vars.charName;
       const userName = vars.userName;
       const isUser = msg.role === 'user';
+      const isHidden = typeof pipeline.isMessageHidden === 'function' && pipeline.isMessageHidden(msg);
+      const speakerLabel = isUser ? userName : (msg.name || charName);
+      if (isHidden && !state.expandedHiddenIds.has(msg.id)) {
+        return (
+          `<div class="th-row is-hidden-floor" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
+            '<div class="th-hidden-strip">' +
+              `<span class="th-hidden-text">已隐藏 1 条消息 · ${esc(speakerLabel)}（不发送给模型）</span>` +
+              '<span class="th-hidden-actions">' +
+                `<button type="button" data-act="expand-hidden" data-idx="${idx}">展开查看</button>` +
+                `<button type="button" data-act="toggle-hide" data-idx="${idx}">恢复显示</button>` +
+              '</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
       const swipes = Array.isArray(msg.swipes) && msg.swipes.length ? msg.swipes : null;
       const swipeIdx = swipes ? Math.max(0, Math.min(swipes.length - 1, Number(msg.swipe_id) || 0)) : 0;
       const rawText = swipes ? swipes[swipeIdx] : (msg.content || '');
@@ -1167,20 +1281,35 @@
         ? `<span class="th-swipe-ctrl"><button type="button" data-act="swipe-prev" data-idx="${idx}" title="上一版">‹</button><span class="th-swipe-count">${swipeIdx + 1}/${swipes.length}</span><button type="button" data-act="swipe-next" data-idx="${idx}" title="下一版">›</button></span>`
         : '';
 
+      const msgsArr = Array.isArray(session && session.messages) ? session.messages : [];
+      const isLatestAssistant = !isUser && !msg.is_greeting && idx === msgsArr.length - 1;
+      const continueBtn = isLatestAssistant && !isHidden
+        ? `<button type="button" data-act="continue" data-idx="${idx}" title="紧接当前内容末尾无缝续写">续写</button>`
+        : '';
+      const undoContinueBtn = state.continueUndoMap.has(msg.id)
+        ? `<button type="button" data-act="undo-continue" data-idx="${idx}" title="撤回最近一次续写追加">撤回续写</button>`
+        : '';
       const regenBtn = (!isUser && !msg.is_greeting)
         ? `<button type="button" data-act="regen" data-idx="${idx}" title="重新生成并保留原候选">重生成</button>`
         : '';
+      const hideBtn = isHidden
+        ? `<button type="button" data-act="collapse-hidden" data-idx="${idx}">收起</button>` +
+          `<button type="button" data-act="toggle-hide" data-idx="${idx}">恢复显示</button>`
+        : `<button type="button" data-act="toggle-hide" data-idx="${idx}" title="隐藏此楼层（不发送给模型）">隐藏</button>`;
+      const hiddenBadge = isHidden ? '<span class="th-hidden-badge">已隐藏 · 不发送给模型</span>' : '';
 
-      const speakerLabel = isUser ? userName : (msg.name || charName);
       return (
-        `<div class="th-row ${isUser ? 'is-user' : 'is-char'}" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
-          `<div class="th-row-speaker">${esc(speakerLabel)}</div>` +
+        `<div class="th-row ${isUser ? 'is-user' : 'is-char'}${isHidden ? ' is-hidden-expanded' : ''}" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
+          `<div class="th-row-speaker">${esc(speakerLabel)}${hiddenBadge}</div>` +
           `<div class="th-bubble">${bodyHtml}</div>` +
           '<div class="th-msg-bar">' +
             swipeHtml +
             `<button type="button" data-act="toggle-raw" data-idx="${idx}" title="在原文与渲染视图间切换">${isRaw ? '渲染' : '原文'}</button>` +
             `<button type="button" data-act="edit" data-idx="${idx}">编辑</button>` +
+            continueBtn +
+            undoContinueBtn +
             regenBtn +
+            hideBtn +
             `<button type="button" data-act="branch" data-idx="${idx}" title="从这一层分叉出新存档">分支</button>` +
             `<button type="button" data-act="rewind" data-idx="${idx}" title="回溯到此层并删除后续楼层">回溯</button>` +
           '</div>' +
@@ -1267,6 +1396,10 @@
       }
 
       function updateSendBtn() {
+        const contBtn = document.getElementById('thActContinue');
+        const impBtn = document.getElementById('thActImpersonate');
+        if (contBtn) contBtn.disabled = Boolean(state.streaming);
+        if (impBtn) impBtn.disabled = Boolean(state.streaming);
         if (!sendBtn) return;
         if (state.streaming) {
           sendBtn.textContent = '停止';
@@ -1276,6 +1409,371 @@
           sendBtn.classList.remove('is-stop');
         }
       }
+
+      // ── 流式智能防抢滚动（距底 ≤ 48px 才跟随） ─────────────────────────
+      const scrollBottomBtn = document.getElementById('thScrollBottom');
+      const isLogNearBottom = () => {
+        if (!logEl) return true;
+        return (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) <= 48;
+      };
+      const syncScrollBottomBtn = () => {
+        if (!scrollBottomBtn) return;
+        const show = !state.autoScrollPinned && !isLogNearBottom();
+        scrollBottomBtn.hidden = !show;
+        scrollBottomBtn.classList.toggle('is-show', show);
+      };
+      state.autoScrollPinned = true;
+      if (logEl) {
+        logEl.onscroll = () => {
+          const near = isLogNearBottom();
+          if (near) {
+            state.autoScrollPinned = true;
+          } else {
+            state.autoScrollPinned = false;
+          }
+          syncScrollBottomBtn();
+        };
+      }
+      if (scrollBottomBtn) {
+        scrollBottomBtn.onclick = () => {
+          state.autoScrollPinned = true;
+          if (logEl) logEl.scrollTop = logEl.scrollHeight;
+          syncScrollBottomBtn();
+        };
+      }
+
+      // ── 零副作用 Dry-Run 拼装与实时上下文占用条 ──────────────────────────
+      const formatTok = (n) => {
+        const num = Number(n) || 0;
+        return num >= 1000 ? `${(num / 1000).toFixed(1)}k` : String(num);
+      };
+      function runDryRunRequest(draftText) {
+        const baseMsgs = Array.isArray(session.messages) ? session.messages.slice() : [];
+        const draft = String(draftText || '').trim();
+        if (draft) {
+          baseMsgs.push({ id: '_dryrun_draft', role: 'user', content: draft, created_at: Date.now() });
+        }
+        const persona = activePersonaFor(card, session);
+        return pipeline.buildTheaterRequest({
+          dryRun: true,
+          generationType: 'normal',
+          card,
+          session: { ...session, messages: baseMsgs },
+          settings: state.config || {},
+          userPersona: persona ? { name: persona.name, description: persona.description } : undefined,
+          lorebooks: state.lorebooks,
+          preset: activePreset(),
+          regexScripts: collectRegexScripts(card),
+          extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+        });
+      }
+      function refreshContextBar() {
+        const valEl = document.getElementById('thCtxBarVal');
+        const fillEl = document.getElementById('thCtxBarFill');
+        const badgeEl = document.getElementById('thToolsBadge');
+        try {
+          const req = runDryRunRequest(inputEl ? inputEl.value : '');
+          const c = req.context || {};
+          const used = Number(c.estimatedTokens) || 0;
+          const limit = Number(c.limit || (c.budget ? c.budget + (c.reserved || 0) : 0)) || 0;
+          const modeLabel = c.counting === 'exact' ? '精确' : '估算';
+          const ratio = limit > 0 ? (used + (Number(c.reserved) || 0)) / limit : 0;
+          const pct = limit > 0 ? Math.min(100, Math.round(ratio * 100)) : 0;
+          const tone = (c.overBudget || ratio >= 1) ? 'over' : (ratio >= 0.85 ? 'warn' : 'ok');
+          if (valEl) {
+            valEl.textContent = limit > 0
+              ? `${formatTok(used)} / ${formatTok(limit)} · ${modeLabel}`
+              : `${formatTok(used)} Token · ${modeLabel}`;
+            valEl.dataset.tone = tone;
+          }
+          if (fillEl) {
+            fillEl.style.width = `${limit > 0 ? pct : Math.min(100, Math.round(used / 640))}%`;
+            fillEl.dataset.tone = tone;
+          }
+          if (badgeEl) {
+            const showDot = tone === 'warn' || tone === 'over';
+            badgeEl.hidden = !showDot;
+            badgeEl.dataset.tone = tone;
+          }
+          return req;
+        } catch (_) {
+          if (valEl) valEl.textContent = '统计暂不可用';
+          return null;
+        }
+      }
+      let ctxDebounceTimer = 0;
+      const scheduleContextRefresh = () => {
+        clearTimeout(ctxDebounceTimer);
+        ctxDebounceTimer = setTimeout(() => { refreshContextBar(); }, 280);
+      };
+
+      // ── 发送前实时提示词预览弹窗（Dry-Run Preview） ──────────────────────
+      function openDryRunPreviewModal() {
+        const existing = document.getElementById('thDryRunModal');
+        if (existing) existing.remove();
+        const mask = document.createElement('div');
+        mask.id = 'thDryRunModal';
+        mask.className = 'th-modal-mask';
+        const renderContent = () => {
+          const req = runDryRunRequest(inputEl ? inputEl.value : '');
+          const c = req.context || {};
+          const b = c.breakdown || { system: 0, character: 0, lorebook: 0, history: 0, tools: 0, reserved: 0 };
+          const totalUsed = Math.max(1, (b.system || 0) + (b.character || 0) + (b.lorebook || 0) + (b.history || 0) + (b.tools || 0) + (b.reserved || 0));
+          const segDefs = [
+            { key: 'system', label: '系统', cls: 'is-sys' },
+            { key: 'character', label: '角色', cls: 'is-char' },
+            { key: 'lorebook', label: '世界书', cls: 'is-lore' },
+            { key: 'history', label: '历史', cls: 'is-hist' },
+            { key: 'tools', label: '工具', cls: 'is-tools' },
+            { key: 'reserved', label: '预留', cls: 'is-res' },
+          ];
+          const segBars = segDefs
+            .filter((s) => (b[s.key] || 0) > 0)
+            .map((s) => `<span class="th-bd-seg ${s.cls}" style="width:${Math.max(1.5, ((b[s.key] || 0) / totalUsed) * 100).toFixed(2)}%" title="${s.label}: ${b[s.key]}"></span>`)
+            .join('');
+          const segLegend = segDefs.map((s) => (
+            `<span class="th-bd-item"><i class="th-bd-dot ${s.cls}"></i>${s.label} <b>${formatTok(b[s.key] || 0)}</b></span>`
+          )).join('');
+          const modeLabel = c.counting === 'exact' ? '精确计数' : '字符估算';
+          const limitStr = c.limit ? ` / ${formatTok(c.limit)}` : '';
+          const diagHtml = (Array.isArray(c.diagnostics) && c.diagnostics.length)
+            ? `<div class="th-preview-warn">${c.diagnostics.map((d) => esc(d)).join('<br/>')}</div>`
+            : '';
+
+          const loreList = Array.isArray(c.lore) ? c.lore : [];
+          const loreHtml = loreList.length
+            ? loreList.map((e) => {
+                const keys = Array.isArray(e.matchedKeys) && e.matchedKeys.length ? e.matchedKeys.join(', ') : (e.constant ? '常驻' : '策略触发');
+                return `<div class="th-preview-chip"><span class="th-preview-chip-name">${esc(e.comment || e.book || '世界书条目')}</span><span class="th-preview-chip-meta">${esc(keys)}</span></div>`;
+              }).join('')
+            : '<p class="muted">本次未命中世界书条目。</p>';
+
+          const regexList = Array.isArray(c.regex) ? c.regex : [];
+          const regexHtml = regexList.length
+            ? regexList.map((r) => `<div class="th-preview-chip"><span class="th-preview-chip-name">${esc(r.name || '正则规则')}</span><span class="th-preview-chip-meta">${esc(r.mode || 'prompt')} · ${r.hits || 1} 次</span></div>`).join('')
+            : '<p class="muted">本次未命中请求阶段正则规则。</p>';
+
+          const msgsHtml = (req.messages || []).map((m, i) => (
+            '<div class="th-preview-msg">' +
+              `<div class="th-preview-msg-head"><span class="th-preview-role is-${esc(m.role)}">${esc(m.role)}</span><span class="muted">#${i}${m.name ? ' · ' + esc(m.name) : ''} · ${String(m.content || '').length} 字</span></div>` +
+              `<pre class="th-preview-msg-body">${esc(String(m.content || '').slice(0, 6000))}${String(m.content || '').length > 6000 ? '\n…（已截断）' : ''}</pre>` +
+            '</div>'
+          )).join('');
+
+          mask.innerHTML =
+            '<div class="th-modal-card th-preview-card" role="dialog" aria-label="发送前实时提示词预览">' +
+              '<div class="th-modal-head">' +
+                '<div><h3>发送前实时提示词预览</h3><p class="muted">零副作用试算 · 不发请求、不改世界书计时与变量</p></div>' +
+                '<div class="th-modal-head-acts">' +
+                  '<button type="button" class="th-btn-sm" id="thPreviewRefresh">刷新</button>' +
+                  '<button type="button" class="th-btn-sm" id="thPreviewClose">关闭</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="th-modal-body">' +
+                '<section class="th-preview-sec">' +
+                  `<div class="th-preview-sec-head"><h4>Token 分区占用</h4><span class="muted">${formatTok(c.estimatedTokens || 0)}${limitStr} · ${modeLabel}${c.trimmed ? ` · 已裁剪 ${c.dropped} 条历史` : ''}</span></div>` +
+                  `<div class="th-bd-bar">${segBars}</div>` +
+                  `<div class="th-bd-legend">${segLegend}</div>` +
+                  diagHtml +
+                '</section>' +
+                `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>命中世界书（${loreList.length}）</h4></div><div class="th-preview-chips">${loreHtml}</div></section>` +
+                `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>命中正则（${regexList.length}）</h4></div><div class="th-preview-chips">${regexHtml}</div></section>` +
+                `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>完整请求消息（${(req.messages || []).length} 条${req.sampling && req.sampling.tools ? ` + ${req.sampling.tools.length} 工具` : ''}）</h4></div><div class="th-preview-msgs">${msgsHtml}</div></section>` +
+              '</div>' +
+            '</div>';
+          const closeBtn = mask.querySelector('#thPreviewClose');
+          if (closeBtn) closeBtn.onclick = () => closeModal();
+          const refBtn = mask.querySelector('#thPreviewRefresh');
+          if (refBtn) refBtn.onclick = () => renderContent();
+        };
+        const onKey = (ev) => { if (ev.key === 'Escape') closeModal(); };
+        const closeModal = () => {
+          document.removeEventListener('keydown', onKey);
+          mask.remove();
+        };
+        mask.onclick = (ev) => { if (ev.target === mask) closeModal(); };
+        document.addEventListener('keydown', onKey);
+        renderContent();
+        document.body.appendChild(mask);
+      }
+
+      // ── 快捷回复管理弹窗 ─────────────────────────────────────────────────
+      function openQuickReplyManager() {
+        const existing = document.getElementById('thQrModal');
+        if (existing) existing.remove();
+        const mask = document.createElement('div');
+        mask.id = 'thQrModal';
+        mask.className = 'th-modal-mask';
+        const data = loadQuickReplies();
+        let activeScope = 'global';
+        const getList = () => {
+          if (activeScope === 'card') {
+            if (!Array.isArray(data.cards[card.id])) data.cards[card.id] = [];
+            return data.cards[card.id];
+          }
+          return data.global;
+        };
+        const closeModal = () => {
+          document.removeEventListener('keydown', onKey);
+          mask.remove();
+          renderQuickReplies();
+        };
+        const onKey = (ev) => { if (ev.key === 'Escape') closeModal(); };
+        const renderMgr = () => {
+          const list = getList();
+          const rows = list.length
+            ? list.map((item, idx) => (
+                `<div class="th-qr-mgr-row" data-idx="${idx}">` +
+                  `<div class="th-qr-mgr-main"><div class="th-qr-mgr-label">${esc(item.label)} <span class="th-qr-mgr-act">${item.action === 'send' ? '直接发送' : (item.action === 'slash' ? 'STscript' : '填入输入框')}</span></div><div class="th-qr-mgr-text">${esc(item.text)}</div></div>` +
+                  '<div class="th-qr-mgr-ops">' +
+                    `<button type="button" class="th-btn-sm" data-op="up" data-idx="${idx}"${idx === 0 ? ' disabled' : ''}>↑</button>` +
+                    `<button type="button" class="th-btn-sm" data-op="down" data-idx="${idx}"${idx === list.length - 1 ? ' disabled' : ''}>↓</button>` +
+                    `<button type="button" class="th-btn-sm th-danger" data-op="del" data-idx="${idx}">删</button>` +
+                  '</div>' +
+                '</div>'
+              )).join('')
+            : '<p class="muted">当前分组暂无快捷回复，在下方新增一条即可。</p>';
+          mask.innerHTML =
+            '<div class="th-modal-card th-qr-mgr-card" role="dialog" aria-label="快捷回复管理">' +
+              '<div class="th-modal-head">' +
+                '<div><h3>快捷回复管理</h3><p class="muted">支持全局与当前角色卡独立配置</p></div>' +
+                '<button type="button" class="th-btn-sm" id="thQrMgrClose">完成</button>' +
+              '</div>' +
+              '<div class="th-modal-body">' +
+                '<div class="th-qr-tabs">' +
+                  `<button type="button" class="th-btn-sm${activeScope === 'global' ? ' is-active' : ''}" data-scope="global">全局</button>` +
+                  `<button type="button" class="th-btn-sm${activeScope === 'card' ? ' is-active' : ''}" data-scope="card">当前角色 · ${esc(charName)}</button>` +
+                '</div>' +
+                `<div class="th-qr-mgr-list">${rows}</div>` +
+                '<div class="th-qr-mgr-form">' +
+                  '<div class="th-qr-mgr-row2">' +
+                    '<input type="text" id="thQrLabel" placeholder="按钮名称（如：推进剧情）" maxlength="24" />' +
+                    '<select id="thQrAction"><option value="fill">填入输入框</option><option value="send">直接发送</option><option value="slash">执行 STscript</option></select>' +
+                  '</div>' +
+                  '<textarea id="thQrText" rows="2" placeholder="内容或 /echo 提示 等受控命令"></textarea>' +
+                  '<button type="button" class="primary" id="thQrAdd">添加快捷回复</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+          mask.querySelector('#thQrMgrClose').onclick = closeModal;
+          mask.querySelectorAll('button[data-scope]').forEach((b) => {
+            b.onclick = () => { activeScope = b.dataset.scope; renderMgr(); };
+          });
+          mask.querySelectorAll('button[data-op]').forEach((b) => {
+            b.onclick = () => {
+              const i = Number(b.dataset.idx);
+              const arr = getList();
+              if (b.dataset.op === 'del') arr.splice(i, 1);
+              else if (b.dataset.op === 'up' && i > 0) { const t = arr[i - 1]; arr[i - 1] = arr[i]; arr[i] = t; }
+              else if (b.dataset.op === 'down' && i < arr.length - 1) { const t = arr[i + 1]; arr[i + 1] = arr[i]; arr[i] = t; }
+              saveQuickReplies(data);
+              renderMgr();
+            };
+          });
+          mask.querySelector('#thQrAdd').onclick = () => {
+            const label = String(mask.querySelector('#thQrLabel').value || '').trim();
+            const text = String(mask.querySelector('#thQrText').value || '').trim();
+            const action = String(mask.querySelector('#thQrAction').value || 'fill');
+            if (!label || !text) return;
+            getList().push({ id: `qr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, label, action, text });
+            saveQuickReplies(data);
+            renderMgr();
+          };
+        };
+        mask.onclick = (ev) => { if (ev.target === mask) closeModal(); };
+        document.addEventListener('keydown', onKey);
+        renderMgr();
+        document.body.appendChild(mask);
+      }
+
+      // ── 悬浮工具卡片（Popover）与快捷回复渲染 ───────────────────────────
+      const toolsBtn = document.getElementById('thToolsBtn');
+      const toolsPop = document.getElementById('thToolsPop');
+      const setToolsOpen = (open) => {
+        if (!toolsPop || !toolsBtn) return;
+        const next = Boolean(open);
+        toolsPop.hidden = !next;
+        toolsPop.classList.toggle('is-open', next);
+        toolsBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
+        if (next) {
+          refreshContextBar();
+          renderQuickReplies();
+          updateSendBtn();
+        }
+      };
+      function renderQuickReplies() {
+        const listEl = document.getElementById('thQrList');
+        if (!listEl) return;
+        const items = getQuickRepliesForCard(card.id);
+        if (!items.length) {
+          listEl.innerHTML = '<span class="muted th-qr-empty">暂无快捷回复，点右侧管理添加</span>';
+          return;
+        }
+        listEl.innerHTML = items.map((q, i) => (
+          `<button type="button" class="th-qr-chip" data-qr-idx="${i}" title="${esc(q.text)}">${esc(q.label)}</button>`
+        )).join('');
+        listEl.querySelectorAll('.th-qr-chip').forEach((btn) => {
+          btn.onclick = async () => {
+            const item = items[Number(btn.dataset.qrIdx)];
+            if (!item) return;
+            setToolsOpen(false);
+            if (item.action === 'fill') {
+              if (inputEl) {
+                inputEl.value = inputEl.value ? `${inputEl.value}\n${item.text}` : item.text;
+                inputEl.dispatchEvent(new Event('input'));
+                inputEl.focus();
+              }
+            } else if (item.action === 'send') {
+              if (state.streaming) return;
+              if (inputEl) inputEl.value = item.text;
+              await handleSend();
+            } else if (item.action === 'slash') {
+              if (stCompat && typeof stCompat.getContext === 'function') {
+                const ctx = stCompat.getContext();
+                if (ctx && typeof ctx.executeSlashCommandsWithOptions === 'function') {
+                  await ctx.executeSlashCommandsWithOptions(item.text);
+                  renderMessages(card, session, { charName, userName, preserveScroll: true });
+                  refreshContextBar();
+                  return;
+                }
+              }
+              showStageToast('当前脚本引擎暂不可用', 'warning', '快捷回复');
+            }
+          };
+        });
+      }
+      if (toolsBtn) {
+        toolsBtn.onclick = (e) => {
+          e.stopPropagation();
+          setToolsOpen(toolsPop ? toolsPop.hidden : false);
+        };
+      }
+      const ctxBarBtn = document.getElementById('thCtxBarBtn');
+      if (ctxBarBtn) {
+        ctxBarBtn.onclick = () => {
+          setToolsOpen(false);
+          openDryRunPreviewModal();
+        };
+      }
+      const qrManageBtn = document.getElementById('thQrManage');
+      if (qrManageBtn) {
+        qrManageBtn.onclick = () => {
+          setToolsOpen(false);
+          openQuickReplyManager();
+        };
+      }
+      const onDocClickClosePop = (e) => {
+        if (!toolsPop || toolsPop.hidden) return;
+        if (toolsPop.contains(e.target) || (toolsBtn && toolsBtn.contains(e.target))) return;
+        setToolsOpen(false);
+      };
+      const onDocKeyClosePop = (e) => {
+        if (e.key === 'Escape' && toolsPop && !toolsPop.hidden) setToolsOpen(false);
+      };
+      document.addEventListener('click', onDocClickClosePop);
+      document.addEventListener('keydown', onDocKeyClosePop);
+      // 初次进入舞台异步刷一次上下文占用（显示角标与数值）
+      setTimeout(() => { refreshContextBar(); }, 60);
 
       function showStageToast(text, tone, title) {
         const msg = String(text || '').trim();
@@ -1540,7 +2038,9 @@
               index: curIdx >= 0 ? curIdx : session.messages.length - 1,
               isStreaming: true,
             });
-            logEl.scrollTop = logEl.scrollHeight;
+            if (state.autoScrollPinned) {
+              logEl.scrollTop = logEl.scrollHeight;
+            }
           }
         };
 
@@ -1586,17 +2086,8 @@
             if (!storedText && finalReasoning) {
               storedText = '（模型仅输出了思考过程，正文为空；可调大 Max Tokens 或点重生成）';
             }
-            if (storedText && !/<StatusPlaceHolderImpl\s*\/?>/i.test(storedText)) {
-              const firstMsgText = String((session.messages[0] && session.messages[0].content) || '');
-              const cardRxList = Array.isArray(card && card.data && card.data.extensions && card.data.extensions.regex_scripts)
-                ? card.data.extensions.regex_scripts
-                : [];
-              const cardHasStatusPlaceholder = /<StatusPlaceHolderImpl\s*\/?>/i.test(firstMsgText)
-                && cardRxList.some((r) => r && !r.disabled && /StatusPlaceHolderImpl/i.test(String(r.findRegex || '')));
-              const cardAutoInjects = cardRxList.some((r) => r && !r.disabled && /StatusPlaceHolderImpl/i.test(String(r.replaceString || '')));
-              if (cardHasStatusPlaceholder && !cardAutoInjects) {
-                storedText = `${storedText.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
-              }
+            if (storedText && !/<StatusPlaceHolderImpl\s*\/?>/i.test(storedText) && cardNeedsStatusPlaceholder(card)) {
+              storedText = `${storedText.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
             }
             if (isStale()) return;
             if (state.genAbortController === genCtrl) state.genAbortController = null;
@@ -1672,6 +2163,7 @@
             } else if (statusEl) {
               statusEl.textContent = aborted ? '已停止生成' : 'Enter 发送 · Shift+Enter 换行';
             }
+            refreshContextBar();
           },
           async onError(err) {
             if (isStale()) return;
@@ -1786,7 +2278,270 @@
         await runGeneration(null, { abortController: genCtrl, epoch: myEpoch, skipStreamGuard: true });
       }
 
+      // ── 续写（Continue）：无缝追加到当前激活候选末尾并保留可撤回快照 ───────
+      async function runContinue(explicitIdx) {
+        if (state.streaming) return;
+        const msgs = Array.isArray(session.messages) ? session.messages : [];
+        let idx = typeof explicitIdx === 'number' ? explicitIdx : msgs.length - 1;
+        while (idx >= 0 && (!msgs[idx] || msgs[idx].role !== 'assistant' || (pipeline.isMessageHidden && pipeline.isMessageHidden(msgs[idx])))) {
+          if (typeof explicitIdx === 'number') { idx = -1; break; }
+          idx -= 1;
+        }
+        const targetMsg = idx >= 0 ? msgs[idx] : null;
+        if (!targetMsg || targetMsg.role !== 'assistant') {
+          showStageToast('当前没有可续写的角色回复', 'warning', '续写');
+          return;
+        }
+        const myEpoch = state.sessionEpoch;
+        const isStale = () => (myEpoch !== state.sessionEpoch || !state.activeSession || state.activeSession.id !== session.id);
+        const genCtrl = new AbortController();
+        state.genAbortController = genCtrl;
+        state.streaming = true;
+        updateSendBtn();
+        if (statusEl) statusEl.textContent = `${charName} 正在续写…`;
+
+        if (!Array.isArray(targetMsg.swipes) || !targetMsg.swipes.length) {
+          targetMsg.swipes = [targetMsg.content || ''];
+          targetMsg.swipe_id = 0;
+        }
+        const swipeIdx = Math.max(0, Math.min(targetMsg.swipes.length - 1, Number(targetMsg.swipe_id) || 0));
+        const baseText = String(targetMsg.swipes[swipeIdx] || targetMsg.content || '');
+        const undoSnap = { swipeId: swipeIdx, content: baseText, variables: cloneVarsObj(targetMsg.variables) };
+
+        try {
+          const persona = activePersonaFor(card, session);
+          const req = pipeline.buildTheaterRequest({
+            generationType: 'continue',
+            card,
+            session: { ...session, messages: msgs.slice(0, idx + 1) },
+            settings: state.config || {},
+            userPersona: persona ? { name: persona.name, description: persona.description } : undefined,
+            lorebooks: state.lorebooks,
+            preset: activePreset(),
+            regexScripts: collectRegexScripts(card),
+            extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+          });
+          if (genCtrl.signal.aborted || isStale()) return;
+          if (req.context?.overBudget) {
+            const warnMsg = req.context.diagnostics.at(-1) || '必要内容超出上下文预算上限';
+            showStageToast(warnMsg, 'warning', '上下文超限');
+            throw new Error(warnMsg);
+          }
+          state.lastRequest = {
+            time: new Date().toLocaleTimeString(),
+            cardName: charName,
+            presetName: (activePreset() && activePreset().name) || '默认无预设',
+            messages: req.messages,
+            sampling: req.sampling,
+            context: req.context,
+            sessionId: session.id,
+          };
+          targetMsg._streaming = true;
+          const rowEl = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
+          const bubbleBody = rowEl ? rowEl.querySelector('.th-bubble-body') : null;
+          const rid = `th_cont_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          state.activeRequestId = rid;
+
+          const applyCombined = (deltaFull) => {
+            if (isStale()) return;
+            const joined = baseText + String(deltaFull || '');
+            targetMsg.content = joined;
+            targetMsg.swipes[swipeIdx] = joined;
+            if (bubbleBody) {
+              const expanded = pipeline.replaceMacros(joined, { charName, userName });
+              bubbleBody.innerHTML = renderBubbleHtml(expanded, { card, session, msg: targetMsg, index: idx, isStreaming: true });
+              if (state.autoScrollPinned) logEl.scrollTop = logEl.scrollHeight;
+            }
+          };
+
+          await transport().stream({
+            messages: req.messages,
+            sampling: req.sampling,
+            requestId: rid,
+            onDelta(_piece, full) { applyCombined(full); },
+            async onDone(rawFinalText, aborted) {
+              state.streaming = false;
+              state.activeRequestId = '';
+              if (state.genAbortController === genCtrl) state.genAbortController = null;
+              delete targetMsg._streaming;
+              updateSendBtn();
+              if (isStale()) return;
+              const appended = String(rawFinalText || '');
+              if (appended) {
+                const finalJoined = baseText + appended;
+                targetMsg.content = finalJoined;
+                targetMsg.swipes[swipeIdx] = finalJoined;
+                state.continueUndoMap.set(targetMsg.id, undoSnap);
+                if (varUtils) {
+                  const prevVars = getFloorVariablesBefore(session, idx);
+                  const updated = varUtils.applyUpdateVariableBlock(prevVars, finalJoined);
+                  recordSwipeVariables(targetMsg, updated.variables, session, idx);
+                }
+                state.activeSession = await storage().saveSession(session);
+                session = state.activeSession;
+                upsertMessageRow(card, session, session.messages[idx] || targetMsg, idx, { charName, userName }, false);
+                syncStContext(card, session, false);
+                if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+                  const snap = buildThSnapshot(card, session, idx);
+                  regexRenderer.broadcastToIframes('character_message_rendered', idx, snap);
+                  regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
+                  regexRenderer.broadcastToIframes('variable_updated', (session.chat_metadata && session.chat_metadata.variables) || {}, snap);
+                }
+                refreshContextBar();
+              } else {
+                targetMsg.content = baseText;
+                targetMsg.swipes[swipeIdx] = baseText;
+              }
+              if (statusEl) statusEl.textContent = aborted ? '已停止续写' : '续写完成（可点「撤回续写」恢复）';
+            },
+            async onError(err) {
+              if (isStale()) return;
+              state.streaming = false;
+              state.activeRequestId = '';
+              if (state.genAbortController === genCtrl) state.genAbortController = null;
+              delete targetMsg._streaming;
+              targetMsg.content = baseText;
+              targetMsg.swipes[swipeIdx] = baseText;
+              updateSendBtn();
+              const errMsg = `续写失败：${(err && err.message) || err}`;
+              if (statusEl) statusEl.textContent = errMsg;
+              showStageToast(errMsg, 'error', '续写失败');
+            },
+          });
+        } catch (err) {
+          if (!isStale()) {
+            state.streaming = false;
+            state.activeRequestId = '';
+            if (state.genAbortController === genCtrl) state.genAbortController = null;
+            delete targetMsg._streaming;
+            updateSendBtn();
+            if (statusEl) statusEl.textContent = `续写异常：${(err && err.message) || err}`;
+          }
+        }
+      }
+
+      async function undoContinue(idx) {
+        if (state.streaming) return;
+        const msg = session.messages[idx];
+        if (!msg || !state.continueUndoMap.has(msg.id)) return;
+        const snap = state.continueUndoMap.get(msg.id);
+        state.continueUndoMap.delete(msg.id);
+        if (Array.isArray(msg.swipes) && snap.swipeId < msg.swipes.length) {
+          msg.swipe_id = snap.swipeId;
+          msg.swipes[snap.swipeId] = snap.content;
+        }
+        msg.content = snap.content;
+        recordSwipeVariables(msg, snap.variables, session, idx);
+        state.activeSession = await storage().saveSession(session);
+        session = state.activeSession;
+        upsertMessageRow(card, session, session.messages[idx] || msg, idx, { charName, userName }, false);
+        syncStContext(card, session, false);
+        refreshContextBar();
+        if (statusEl) statusEl.textContent = '已撤回最近一次续写';
+      }
+
+      // ── 代写（Impersonate）：以 {{user}} 身份流式填入输入框，不自动发送 ───
+      async function runImpersonate() {
+        if (state.streaming) return;
+        const myEpoch = state.sessionEpoch;
+        const isStale = () => (myEpoch !== state.sessionEpoch || !state.activeSession || state.activeSession.id !== session.id);
+        const genCtrl = new AbortController();
+        state.genAbortController = genCtrl;
+        state.streaming = true;
+        updateSendBtn();
+        if (statusEl) statusEl.textContent = `正在以 ${userName} 身份代写…`;
+        const existingDraft = String((inputEl && inputEl.value) || '').trim();
+        const prefix = existingDraft ? `${existingDraft}\n` : '';
+        try {
+          const persona = activePersonaFor(card, session);
+          const req = pipeline.buildTheaterRequest({
+            generationType: 'impersonate',
+            impersonatePrompt: `请以 ${userName} 的视角与口吻，承接上文写一段自然的行动或对白（1 到 3 句，直接输出正文，不要加名字前缀或解释）。`,
+            card,
+            session,
+            settings: state.config || {},
+            userPersona: persona ? { name: persona.name, description: persona.description } : undefined,
+            lorebooks: state.lorebooks,
+            preset: activePreset(),
+            regexScripts: collectRegexScripts(card),
+            extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+          });
+          if (genCtrl.signal.aborted || isStale()) return;
+          if (req.context?.overBudget) {
+            const warnMsg = req.context.diagnostics.at(-1) || '必要内容超出上下文预算上限';
+            showStageToast(warnMsg, 'warning', '上下文超限');
+            throw new Error(warnMsg);
+          }
+          const rid = `th_imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          state.activeRequestId = rid;
+          await transport().stream({
+            messages: req.messages,
+            sampling: req.sampling,
+            requestId: rid,
+            onDelta(_piece, full) {
+              if (isStale() || !inputEl) return;
+              inputEl.value = prefix + String(full || '');
+              inputEl.style.height = 'auto';
+              inputEl.style.height = `${Math.min(160, inputEl.scrollHeight)}px`;
+            },
+            async onDone(rawFinalText, aborted) {
+              state.streaming = false;
+              state.activeRequestId = '';
+              if (state.genAbortController === genCtrl) state.genAbortController = null;
+              updateSendBtn();
+              if (isStale()) return;
+              if (inputEl && rawFinalText) {
+                inputEl.value = prefix + String(rawFinalText || '').trim();
+                inputEl.style.height = 'auto';
+                inputEl.style.height = `${Math.min(160, inputEl.scrollHeight)}px`;
+                inputEl.focus();
+              }
+              refreshContextBar();
+              if (statusEl) statusEl.textContent = aborted ? '已停止代写' : '代写完成，可微调后发送';
+            },
+            async onError(err) {
+              if (isStale()) return;
+              state.streaming = false;
+              state.activeRequestId = '';
+              if (state.genAbortController === genCtrl) state.genAbortController = null;
+              updateSendBtn();
+              const errMsg = `代写失败：${(err && err.message) || err}`;
+              if (statusEl) statusEl.textContent = errMsg;
+              showStageToast(errMsg, 'error', '代写失败');
+            },
+          });
+        } catch (err) {
+          if (!isStale()) {
+            state.streaming = false;
+            state.activeRequestId = '';
+            if (state.genAbortController === genCtrl) state.genAbortController = null;
+            updateSendBtn();
+            if (statusEl) statusEl.textContent = `代写异常：${(err && err.message) || err}`;
+          }
+        }
+      }
+
+      const actContinueBtn = document.getElementById('thActContinue');
+      if (actContinueBtn) {
+        actContinueBtn.onclick = () => {
+          setToolsOpen(false);
+          runContinue();
+        };
+      }
+      const actImpersonateBtn = document.getElementById('thActImpersonate');
+      if (actImpersonateBtn) {
+        actImpersonateBtn.onclick = () => {
+          setToolsOpen(false);
+          runImpersonate();
+        };
+      }
+
       sendBtn.onclick = handleSend;
+      inputEl.addEventListener('input', () => {
+        inputEl.style.height = 'auto';
+        inputEl.style.height = `${Math.min(160, inputEl.scrollHeight)}px`;
+        scheduleContextRefresh();
+      });
       inputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
@@ -2490,6 +3245,37 @@
         const idx = Number(btn.dataset.idx);
         const msg = session.messages[idx];
 
+        if (act === 'expand-hidden' && msg) {
+          state.expandedHiddenIds.add(msg.id);
+          upsertMessageRow(card, session, msg, idx, { charName, userName }, false);
+          return;
+        }
+        if (act === 'collapse-hidden' && msg) {
+          state.expandedHiddenIds.delete(msg.id);
+          upsertMessageRow(card, session, msg, idx, { charName, userName }, false);
+          return;
+        }
+        if (act === 'toggle-hide' && msg) {
+          const nextHidden = !(typeof pipeline.isMessageHidden === 'function' && pipeline.isMessageHidden(msg));
+          msg.is_hidden = nextHidden;
+          msg.is_system = nextHidden;
+          msg.extra = Object.assign({}, msg.extra || {}, { bbs_hidden: nextHidden, is_hidden: nextHidden });
+          if (!nextHidden) state.expandedHiddenIds.delete(msg.id);
+          state.activeSession = await storage().saveSession(session);
+          session = state.activeSession;
+          syncStContext(card, session, false);
+          upsertMessageRow(card, session, session.messages[idx] || msg, idx, { charName, userName }, false);
+          refreshContextBar();
+          return;
+        }
+        if (act === 'continue' && msg) {
+          await runContinue(idx);
+          return;
+        }
+        if (act === 'undo-continue' && msg) {
+          await undoContinue(idx);
+          return;
+        }
         if (act === 'toggle-raw' && msg) {
           if (state.rawViewIds.has(msg.id)) state.rawViewIds.delete(msg.id);
           else state.rawViewIds.add(msg.id);
@@ -4343,20 +5129,53 @@
         promptBtn.onclick = () => {
           promptBox.hidden = !promptBox.hidden;
           if (!promptBox.hidden) {
-            if (!state.lastRequest || state.lastRequest.sessionId !== state.activeSession?.id) {
-              promptBox.innerHTML = '<p class="muted">本次会话尚未发起过模型请求。发送一条消息后再点查看，即可看到完整发给大模型的 messages 与 tools。</p>';
+            const activeCard = findCard(state.activeCardId) || state.cards[0];
+            const activeSess = state.activeSession;
+            let previewReq = null;
+            if (activeCard && activeSess) {
+              try {
+                const persona = activePersonaFor(activeCard, activeSess);
+                previewReq = pipeline.buildTheaterRequest({
+                  dryRun: true,
+                  generationType: 'normal',
+                  card: activeCard,
+                  session: activeSess,
+                  settings: state.config || {},
+                  userPersona: persona ? { name: persona.name, description: persona.description } : undefined,
+                  lorebooks: state.lorebooks,
+                  preset: activePreset(),
+                  regexScripts: collectRegexScripts(activeCard),
+                  extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+                });
+              } catch (_) { previewReq = null; }
+            }
+            const lr = (state.lastRequest && state.lastRequest.sessionId === activeSess?.id)
+              ? state.lastRequest
+              : (previewReq ? {
+                time: '实时试算 (Dry-Run)',
+                cardName: (activeCard && activeCard.data && activeCard.data.name) || '角色',
+                presetName: (activePreset() && activePreset().name) || '默认无预设',
+                messages: previewReq.messages,
+                sampling: previewReq.sampling,
+                context: previewReq.context,
+              } : null);
+            if (!lr) {
+              promptBox.innerHTML = '<p class="muted">当前未打开剧场会话，请先进入一个角色对话后再预览。</p>';
             } else {
-              const lr = state.lastRequest;
               const ctxInfo = lr.context || {};
               const countTag = ctxInfo.tokenizerLabel || (ctxInfo.counting === 'exact' ? '精确计数' : '估算');
+              const bd = ctxInfo.breakdown || {};
+              const bdPart = ctxInfo.breakdown
+                ? ` · 系统 ${bd.system || 0} / 角色 ${bd.character || 0} / 世界书 ${bd.lorebook || 0} / 历史 ${bd.history || 0} / 工具 ${bd.tools || 0} / 预留 ${bd.reserved || 0}`
+                : '';
               const tokenPart = typeof ctxInfo.estimatedTokens === 'number'
                 ? ` · Token ${ctxInfo.estimatedTokens}${ctxInfo.budget ? '/' + ctxInfo.budget : ''} (${countTag})`
                 : '';
               const trimPart = ctxInfo.trimmed ? ` · 已裁剪 ${ctxInfo.dropped} 条历史` : '';
               const overPart = ctxInfo.overBudget ? ' · 必要内容超限' : '';
-              const summary = `时间 ${lr.time} · 角色 ${lr.cardName} · 预设 ${lr.presetName} · 共 ${lr.messages.length} 条消息` +
+              const summary = `来源 ${lr.time} · 角色 ${lr.cardName} · 预设 ${lr.presetName} · 共 ${lr.messages.length} 条消息` +
                 (lr.sampling && lr.sampling.tools ? ` · ${lr.sampling.tools.length} 个工具` : '') +
-                tokenPart + trimPart + overPart;
+                tokenPart + bdPart + trimPart + overPart;
               const pretty = JSON.stringify({ context: lr.context, sampling: lr.sampling, messages: lr.messages }, null, 2);
               promptBox.innerHTML =
                 `<div class="th-helper-meta">${esc(summary)}</div>` +

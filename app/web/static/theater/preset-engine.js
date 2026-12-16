@@ -398,6 +398,7 @@
             order: Number.isFinite(Number(d && d.order)) ? Number(d.order) : DEFAULT_INJECTION_ORDER,
             role: normalizeRole(d && d.role),
             content: String((d && d.content) || ''),
+            section: 'lorebook',
           });
         }
         for (const ext of extensionPrompts) {
@@ -416,7 +417,9 @@
         for (const item2 of depthItems) {
           if (!String(item2.content || '').trim()) continue;
           const insertAt = Math.max(0, hist.length - item2.depth);
-          hist.splice(insertAt, 0, { role: item2.role, content: item2.content });
+          const injectedMsg = { role: item2.role, content: item2.content };
+          if (item2.section) Object.defineProperty(injectedMsg, '__thSection', { value: item2.section, configurable: true });
+          hist.splice(insertAt, 0, injectedMsg);
         }
         pushMessage('system', substitute(format('new_chat_prompt')), undefined, undefined, undefined, 'newMainChat');
         for (const m of hist) chain.push(m);

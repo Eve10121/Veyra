@@ -779,6 +779,37 @@
     return vars;
   }
 
+  /**
+   * 唯一的消息变量写入入口：同步维护 msg.variables、msg.extra.variables、
+   * msg.extra.swipeVariables[swipe_id]，并在第 0 楼或最新楼层镜像到 session.chat_metadata.variables。
+   * Mvu.replaceMvuData 与 theater-ui.js 所有消息变量写路径共用此函数，避免多套写路径字段脱节。
+   */
+  function writeMessageVariables(msg, vars, session, idx) {
+    if (!msg || typeof msg !== 'object') return {};
+    const next = isPlainObject(vars) ? cloneDeep(vars) : {};
+    const sKey = String(Math.max(0, Number(msg.swipe_id) || 0));
+    msg.variables = next;
+    const prevExtra = (msg.extra && typeof msg.extra === 'object') ? msg.extra : {};
+    const prevMap = (prevExtra.swipeVariables && typeof prevExtra.swipeVariables === 'object')
+      ? prevExtra.swipeVariables
+      : {};
+    msg.extra = Object.assign({}, prevExtra, {
+      variables: cloneDeep(next),
+      swipeVariables: Object.assign({}, prevMap, { [sKey]: cloneDeep(next) }),
+    });
+    if (session && typeof session === 'object') {
+      const msgs = Array.isArray(session.messages) ? session.messages : [];
+      const floorIdx = Number.isFinite(Number(idx)) ? Math.floor(Number(idx)) : msgs.indexOf(msg);
+      if (floorIdx === 0 || (msgs.length > 0 && floorIdx === msgs.length - 1)) {
+        if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+          session.chat_metadata = {};
+        }
+        session.chat_metadata.variables = cloneDeep(next);
+      }
+    }
+    return next;
+  }
+
   const variableUtils = {
     cloneDeep,
     isPlainObject,
@@ -790,6 +821,7 @@
     parseTavernHelperExtension,
     updateCardScriptEnabled,
     extractInitialCardVariables,
+    writeMessageVariables,
   };
 
   function createEventBus() {
@@ -1544,11 +1576,7 @@
             ? (n < 0 ? Math.max(0, msgs.length + n) : Math.max(0, Math.min(msgs.length - 1, Math.floor(n))))
             : Math.max(0, msgs.length - 1);
           if (msgs[idx]) {
-            msgs[idx].variables = next;
-            // 与 iframe 桥接保持一致：extra.variables 同步一份，第 0 楼再镜像聊天级变量
-            if (!msgs[idx].extra || typeof msgs[idx].extra !== 'object') msgs[idx].extra = {};
-            msgs[idx].extra.variables = cloneDeep(next);
-            if (idx === 0 || idx === msgs.length - 1) sess.chat_metadata.variables = cloneDeep(next);
+            writeMessageVariables(msgs[idx], next, sess, idx);
           }
         } else {
           sess.chat_metadata.variables = next;
@@ -1556,6 +1584,9 @@
         if (typeof host.saveSessionFn === 'function') {
           const saved = await host.saveSessionFn(sess);
           if (saved) host.activeSession = saved;
+        }
+        if (typeof host.onMvuReplaced === 'function') {
+          try { host.onMvuReplaced(host.activeSession || sess, opt); } catch (_) { /* 忽略同步异常 */ }
         }
         return true;
       },

@@ -56,8 +56,43 @@
       return cost({ content: JSON.stringify(tools) });
     }
     const priming = (!measure && counter && counter.replyPrimingTokens) ? counter.replyPrimingTokens : 0;
-    const mark = (msg, type, group) => { origins.set(msg, { type, group }); return msg; };
+    const mark = (msg, type, group, section) => { origins.set(msg, { type, group, section }); return msg; };
     const reserve = sampling => sampling.max_tokens > 0 ? Math.max(64, Math.trunc(sampling.max_tokens)) : 0;
+    const CHAR_IDS = new Set(['charDescription', 'charPersonality', 'scenario', 'personaDescription', 'dialogueExamples']);
+    const LORE_IDS = new Set(['worldInfoBefore', 'worldInfoAfter', 'worldInfoDepth']);
+    function classifyMessage(m) {
+      const origin = origins.get(m);
+      if (origin && origin.section) return origin.section;
+      if (m && m.__thSection) return m.__thSection;
+      const id = m && m.__thIdentifier;
+      if (id) {
+        if (CHAR_IDS.has(id)) return 'character';
+        if (LORE_IDS.has(id)) return 'lorebook';
+        if (id === 'chatHistory') return 'history';
+        return 'system';
+      }
+      if (origin && origin.type === 'history') return 'history';
+      if (origin && origin.type === 'example') return 'character';
+      return (m && (m.role === 'user' || m.role === 'assistant')) ? 'history' : 'system';
+    }
+    function computeBreakdown(sourceMessages, sampling, overrides) {
+      const reserved = reserve(sampling);
+      const toolTokens = toolsCost(sampling.tools);
+      const b = { system: 0, character: 0, lorebook: 0, history: 0, tools: toolTokens, reserved };
+      if (overrides && typeof overrides === 'object') {
+        for (const k of ['system', 'character', 'lorebook', 'history']) {
+          if (Number.isFinite(Number(overrides[k]))) b[k] = Math.max(0, Math.round(Number(overrides[k])));
+        }
+        return b;
+      }
+      for (const m of (sourceMessages || [])) {
+        const sec = classifyMessage(m);
+        const n = cost(m);
+        if (Object.prototype.hasOwnProperty.call(b, sec)) b[sec] += n;
+        else b.system += n;
+      }
+      return b;
+    }
     function fit(messages, sampling) {
       if (!(limit > 0)) return messages;
       const chosen = new Set(), groups = new Map(), history = [];
@@ -87,12 +122,15 @@
       }
       return messages.filter(m => chosen.has(m));
     }
-    function finish(request, dropped) {
+    function finish(request, dropped, breakdownInput) {
       const { messages, sampling } = request;
       const reserved = reserve(sampling);
       const budget = limit > 0 ? Math.max(0, limit - reserved) : null;
       const toolTokens = toolsCost(sampling.tools);
       const estimatedTokens = messages.reduce((n, m) => n + cost(m), toolTokens + priming);
+      const breakdown = breakdownInput
+        ? (Array.isArray(breakdownInput) ? computeBreakdown(breakdownInput, sampling) : computeBreakdown(messages, sampling, breakdownInput))
+        : computeBreakdown(messages, sampling);
       const overBudget = budget !== null && estimatedTokens + reserved > limit;
       const counting = measure ? 'provided' : (counter ? counter.mode : 'estimate');
       const tokenizer = measure ? 'custom' : (counter ? counter.tokenizer : 'heuristic');
@@ -110,10 +148,12 @@
       return {
         ...request,
         context: {
+          limit: limit > 0 ? limit : null,
           budget,
           reserved,
           estimatedTokens,
           toolTokens,
+          breakdown,
           counting,
           tokenizer,
           tokenizerLabel,
@@ -125,7 +165,7 @@
         },
       };
     }
-    return { mark, fit, finish, diagnostics };
+    return { mark, fit, finish, cost, diagnostics };
   }
 
   function collectSessionVariables(session) {
@@ -171,12 +211,28 @@
     return String(msg.content || '');
   }
 
+  function isMessageHidden(msg) {
+    if (!msg || typeof msg !== 'object') return false;
+    return Boolean(
+      msg.is_hidden
+      || msg.hidden
+      || msg.is_system
+      || (msg.extra && (msg.extra.bbs_hidden || msg.extra.is_hidden))
+    );
+  }
+
+  function cloneForDryRun(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    try { return JSON.parse(JSON.stringify(obj)); } catch (_) { return obj; }
+  }
+
   /**
-   * 统一输入：(card, session, userPersona, preset, lorebooks, settings)
-   * 输出：{ messages: Array<{role, content}>, sampling: { model?, temperature, top_p, max_tokens } }
+   * 统一输入：(card, session, userPersona, preset, lorebooks, settings, dryRun?)
+   * 输出：{ messages: Array<{role, content}>, sampling: { model?, temperature, top_p, max_tokens }, context }
    */
   function buildTheaterRequest(input) {
     const opts = input || {};
+    const dryRun = Boolean(opts.dryRun);
     const card = opts.card || {};
     const cardData = (card.data && typeof card.data === 'object') ? card.data : card;
     const session = opts.session || {};
@@ -190,7 +246,8 @@
       (opts.userPersona && opts.userPersona.description) || settings.user_persona || ''
     ).trim();
 
-    const sessionMsgs = Array.isArray(session.messages) ? session.messages : [];
+    const rawSessionMsgs = Array.isArray(session.messages) ? session.messages : [];
+    const sessionMsgs = rawSessionMsgs.filter((m) => !isMessageHidden(m));
     let lastUserMessage = '';
     let lastCharMessage = '';
     let lastMessage = '';
@@ -208,8 +265,8 @@
       charName,
       userName,
       personaDescription: userBio,
-      messageVariables: collectSessionVariables(session),
-      lastMessageId: Math.max(0, sessionMsgs.length - 1),
+      messageVariables: dryRun ? cloneForDryRun(collectSessionVariables(session)) : collectSessionVariables(session),
+      lastMessageId: Math.max(0, rawSessionMsgs.length - 1),
       lastUserMessage,
       lastCharMessage,
       lastMessage,
@@ -217,10 +274,14 @@
 
     const budget = requestBudget(opts);
     const outlets = Object.create(null);
+    const macroVarsInput = dryRun ? cloneForDryRun(opts.macroVars) : opts.macroVars;
+    const globalMacroVarsInput = dryRun
+      ? cloneForDryRun(opts.globalMacroVars ?? session.chat_metadata?.global_variables)
+      : (opts.globalMacroVars ?? session.chat_metadata?.global_variables);
     const runtime = macros.createRuntime({ ...vars, outlets, cardData, model: settings.model,
-      maxPrompt: opts.preset?.max_context ?? settings.max_context, lastSwipeId: sessionMsgs.at(-1)?.swipe_id,
+      maxPrompt: opts.preset?.max_context ?? settings.max_context, lastSwipeId: rawSessionMsgs.at(-1)?.swipe_id,
       random: opts.random, now: opts.now, extensions: opts.macroExtensions,
-      macroVars: opts.macroVars, globalMacroVars: opts.globalMacroVars ?? session.chat_metadata?.global_variables });
+      macroVars: macroVarsInput, globalMacroVars: globalMacroVarsInput });
     const macro = s => runtime.expand(s).trim();
 
     // 发给模型前执行的 promptOnly 正则（全局 + 预设 + 角色卡）
@@ -289,6 +350,7 @@
         const tokenBudget = (!budgetValues.length || budgetValues.indexOf(0) >= 0)
           ? 0
           : Math.max(512, ...budgetValues);
+        const rawLoreState = opts.loreState ?? engine?.restoreSwipeTimers?.(rawSessionMsgs, session.chat_metadata?.loreState) ?? session.chat_metadata?.loreState;
         lore = evaluate({
           books,
           card,
@@ -297,15 +359,17 @@
           tokenBudget,
           recursiveScanning: allBooksForMeta.some((b) => !b || b.recursive_scanning !== false),
           random: opts.random,
-          state: opts.loreState ?? engine?.restoreSwipeTimers?.(sessionMsgs, session.chat_metadata?.loreState) ?? session.chat_metadata?.loreState,
+          state: dryRun ? cloneForDryRun(rawLoreState) : rawLoreState,
           substituteParams: text => applyPromptRegex(runtime.expand(text), 'system', 0, null, 5),
         });
       }
     }
     Object.assign(outlets, lore?.outlets || {});
-    function finish(request, dropped) {
-      const result = budget.finish(request, dropped);
-      if (lore?.state) result.loreState = lore.state;
+    function finish(request, dropped, breakdownInput) {
+      const result = budget.finish(request, dropped, breakdownInput);
+      // dryRun 零副作用硬保证：绝不回传可变 loreState，避免上层误写回 chat_metadata
+      if (!dryRun && lore?.state) result.loreState = lore.state;
+      result.context.dryRun = dryRun;
       result.context.macros = runtime.diagnostics;
       result.context.lore = lore?.diagnostics || [];
       result.context.skipped = skipped;
@@ -383,10 +447,17 @@
           substituteParams: runtime.expand,
         });
         const sampling = mergeSampling(built.samplingParams || {});
+        const genTypeLower = String(opts.generationType || 'normal').trim().toLowerCase();
+        if (genTypeLower === 'impersonate') {
+          const impTpl = String((presetObj && presetObj.impersonation_prompt) || opts.impersonatePrompt || '').trim();
+          if (impTpl) {
+            built.messages.push(budget.mark({ role: 'system', content: macro(impTpl) }, 'required', undefined, 'system'));
+          }
+        }
         const fitted = budget.fit(built.messages, sampling);
         const messages = presetEngine.squashSystemMessages(fitted, presetObj);
         const applied = presetEngine.applySPresetRequest(presetObj, { messages, sampling }, { substituteParams: runtime.expand });
-        return finish(applied, built.messages.length - fitted.length);
+        return finish(applied, built.messages.length - fitted.length, fitted);
       }
     }
 
@@ -469,7 +540,7 @@
     }
 
     const fullSystemParts = beforeSys.concat(sysBlocks, inSys);
-    const messages = [budget.mark({ role: 'system', content: fullSystemParts.join('\n\n') }, 'required')];
+    const messages = [budget.mark({ role: 'system', content: fullSystemParts.join('\n\n') }, 'required', undefined, 'system')];
     for (const msg of historyMsgs) messages.push(msg);
 
     // position === 1 (IN_CHAT)：按 depth 从历史末尾往前插入（depth=0 在最末，depth=1 在倒数第一条之前）
@@ -478,14 +549,25 @@
       inChat.sort((a, b) => b.depth - a.depth);
       for (const item of inChat) {
         const insertAt = Math.max(1, messages.length - item.depth);
-        messages.splice(insertAt, 0, budget.mark({ role: item.role, content: item.value }, 'required'));
+        messages.splice(insertAt, 0, budget.mark({ role: item.role, content: item.value }, 'required', undefined, 'system'));
       }
     }
 
     // Card V2/V3 post_history_instructions 放在历史之后作为末尾系统约束
     const postHist = settings.prefer_character_jailbreak === false ? '' : macro(String(cardData.post_history_instructions || '').replace(/{{\s*original\s*}}/gi, ''));
     if (postHist) {
-      messages.push(budget.mark({ role: 'system', content: postHist }, 'required'));
+      messages.push(budget.mark({ role: 'system', content: postHist }, 'required', undefined, 'character'));
+    }
+
+    const genTypeLower = String(opts.generationType || 'normal').trim().toLowerCase();
+    if (genTypeLower === 'impersonate') {
+      const impPrompt = `请以 ${userName} 的视角与口吻，承接上文写一段自然的行动或对白（1 到 3 句，直接输出正文，不要加名字前缀或解释）。`;
+      messages.push(budget.mark({ role: 'system', content: impPrompt }, 'required', undefined, 'system'));
+    } else if (genTypeLower === 'continue' && historyMsgs.at(-1)?.role === 'assistant') {
+      messages.push(budget.mark({
+        role: 'system',
+        content: `请紧接上一条 ${charName} 回复的末尾无缝续写，不要重复已经写过的内容，直接输出续写正文。`,
+      }, 'required', undefined, 'system'));
     }
 
     const preset = opts.preset && typeof opts.preset === 'object' ? opts.preset : {};
@@ -502,7 +584,17 @@
       if (value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value))) sampling[key] = Number(value);
     }
     const fitted = budget.fit(messages, sampling);
-    return finish({ messages: fitted, sampling }, messages.length - fitted.length);
+    // 默认管线把系统/角色/世界书拼在首条 system 里，这里按实际文本段精确拆出各区占比
+    const charSectionText = [cardLines.join('\n\n'), persona ? `[对话者 ${userName} 的设定]\n${macro(persona)}` : `[对话者称呼] ${userName}`, postHist].filter(Boolean).join('\n\n');
+    const loreSectionText = loreBefore.concat(loreAfter, atDepth.map(d => String(d && d.content || '')).filter(Boolean)).join('\n\n');
+    const sysOnlyText = beforeSys.concat([customSys || cardSys || DEFAULT_SYSTEM_HEADER], inSys, inChat.map(i => i.value)).filter(Boolean).join('\n\n');
+    const defaultBreakdown = {
+      system: sysOnlyText ? budget.cost({ role: 'system', content: sysOnlyText }) : 0,
+      character: charSectionText ? budget.cost({ role: 'system', content: charSectionText }) : 0,
+      lorebook: loreSectionText ? budget.cost({ role: 'system', content: loreSectionText }) : 0,
+      history: fitted.filter(m => m.role === 'user' || m.role === 'assistant').reduce((s, m) => s + budget.cost(m), 0),
+    };
+    return finish({ messages: fitted, sampling }, messages.length - fitted.length, defaultBreakdown);
   }
 
   return {
@@ -510,6 +602,7 @@
     replaceMacros,
     stripThinkBlocks,
     activeMessageContent,
+    isMessageHidden,
     buildTheaterRequest,
   };
 });

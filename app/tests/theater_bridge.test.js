@@ -270,3 +270,87 @@ test('流式生成期间柏宝书定时 ctx.saveChat 落盘 bbs_leaf 时，绝�
   assert.equal(sess.messages[0].extra.bbs_leaf.id, 'leaf_0');
   assert.equal(sess.messages[2].content, '完整首轮回复');
 });
+
+test('Mvu.replaceMvuData 同步更新 swipeVariables 并触发 onMvuReplaced，同源 iframe 快照立即可读', async () => {
+  const shim = require('../web/static/theater/st-compat-shim.js');
+  const rxMod = require('../web/static/theater/regex-renderer.js');
+  const compat = shim.createCompatInstance();
+  const card = { id: 'card_bbh', data: { name: '白百合' } };
+  const sess = {
+    id: 'sess_bbh_settle',
+    chat_metadata: { variables: { stat_data: { 亲密关系: { revision: 0, xp: 0 } } } },
+    messages: [
+      { id: 'm0', role: 'assistant', content: '开场白', swipes: ['开场白'], swipe_id: 0, variables: { stat_data: { 亲密关系: { revision: 0, xp: 0 } } } },
+      { id: 'm1', role: 'user', content: '牵手', swipes: ['牵手'], swipe_id: 0, variables: { stat_data: { 亲密关系: { revision: 0, xp: 0 } } } },
+      {
+        id: 'm2',
+        role: 'assistant',
+        content: '第一轮回复',
+        swipes: ['第一轮回复'],
+        swipe_id: 0,
+        variables: { stat_data: { 亲密关系: { revision: 0, xp: 0 } } },
+        extra: {
+          variables: { stat_data: { 亲密关系: { revision: 0, xp: 0 } } },
+          swipeVariables: { '0': { stat_data: { 亲密关系: { revision: 0, xp: 0 } } } },
+        },
+      },
+    ],
+  };
+
+  // 模拟一个同源脚本 iframe，初始快照为未结算 revision=0
+  const syncedSnaps = [];
+  const postedMsgs = [];
+  const fakeDoc = {
+    querySelectorAll(sel) {
+      if (!sel.includes('th-script-runner')) return [];
+      return [{
+        dataset: { frameId: 'f_script' },
+        contentWindow: {
+          TavernHelper: {
+            _syncSnapshot(s) { syncedSnaps.push(s); },
+          },
+          postMessage(m) { postedMsgs.push(m); },
+        },
+      }];
+    },
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = fakeDoc;
+  try {
+    let replacedCalled = 0;
+    compat.configureHost({
+      saveSessionFn: async (s) => JSON.parse(JSON.stringify(s)),
+      onMvuReplaced: (updatedSess) => {
+        replacedCalled += 1;
+        rxMod.broadcastToIframes('variable_updated', updatedSess.chat_metadata.variables || {}, {
+          messages: updatedSess.messages.map((m, i) => ({
+            message_id: i,
+            swipe_id: m.swipe_id || 0,
+            swipes_data: [m.variables],
+          })),
+        });
+      },
+    });
+    compat.syncFromSession(sess, card, [card], { user_name: '玩家' });
+
+    const settled = { stat_data: { 亲密关系: { revision: 1, xp: 160, lastRound: { turnId: 't1' } } } };
+    const ok = await compat.Mvu.replaceMvuData(settled, { type: 'message', message_id: 2 });
+    assert.equal(ok, true);
+    assert.equal(replacedCalled, 1);
+
+    // 持久化与 swipeVariables 均已更新为 revision=1
+    assert.equal(sess.messages[2].variables.stat_data['亲密关系'].revision, 1);
+    assert.equal(sess.messages[2].extra.variables.stat_data['亲密关系'].revision, 1);
+    assert.equal(sess.messages[2].extra.swipeVariables['0'].stat_data['亲密关系'].revision, 1);
+    assert.equal(sess.chat_metadata.variables.stat_data['亲密关系'].revision, 1);
+
+    // 同源脚本 iframe 在 await replaceMvuData 返回前即已同步收到 revision=1 快照
+    assert.equal(syncedSnaps.length, 1);
+    assert.equal(syncedSnaps[0].messages[2].swipes_data[0].stat_data['亲密关系'].revision, 1);
+    assert.equal(postedMsgs.length, 1);
+    assert.equal(postedMsgs[0].event, 'variable_updated');
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});

@@ -76,3 +76,34 @@ test('普通 HTML 状态栏的渲染副本保留沙盒标记，原文和请求�
   assert.match(html, /sandbox="allow-scripts"/);
   assert.doesNotMatch(html, /破坏/);
 });
+
+test('链式多面板状态栏保留围栏外的 <StatusPlaceHolderImpl/>，后续面板全部按序渲染', () => {
+  const rules = [
+    make('', {
+      markdownOnly: true,
+      findRegex: '<StatusPlaceHolderImpl/>',
+      replaceString: '\n\n```\n<head><style>.a{}</style></head><body><div>面板A</div><script>const s="```";</script></body>\n```\n\n<StatusPlaceHolderImpl/>',
+    }),
+    make('', {
+      markdownOnly: true,
+      findRegex: '<StatusPlaceHolderImpl/>',
+      replaceString: '<StatusPlaceHolderImpl/>\n\n```\n<html><body><div>行为选项</div></body></html>\n```\n',
+    }),
+    make('', {
+      markdownOnly: true,
+      findRegex: '<StatusPlaceHolderImpl/>',
+      replaceString: '```\n<head><style>.m{}</style></head><body><div>MVU主状态栏</div></body>\n```',
+    }),
+  ];
+  const out = display('剧情正文\n\n<StatusPlaceHolderImpl/>', rules);
+  const segs = rx.segmentMixedContent(out);
+  const htmlSegs = segs.filter(s => s.type === 'html');
+  assert.equal(htmlSegs.length, 3);
+  assert.match(htmlSegs[0].content, /面板A/);
+  assert.match(htmlSegs[1].content, /MVU主状态栏/);
+  assert.match(htmlSegs[2].content, /行为选项/);
+  for (const seg of htmlSegs) {
+    assert.doesNotMatch(seg.content, /^\s*```/);
+    assert.doesNotMatch(seg.content, /<StatusPlaceHolderImpl\/>/);
+  }
+});
