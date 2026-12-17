@@ -17,17 +17,104 @@
   let runnerSeq = 0;
 
   /**
-   * 检测脚本源码是否需要 <script type="module">（含 import/export 或顶层 await）。
+   * 轻量词法扫描：跳过注释、字符串与模板字面量，检测花括号深度 0 处是否存在顶层 await。
+   * 避免含 async function 的长脚本被误判为普通脚本，同时在无 await 的大脚本（如数 MB 插画库）上零开销快返。
+   */
+  function hasTopLevelAwait(src) {
+    if (!/\bawait\b/.test(src)) return false;
+    const len = src.length;
+    let depth = 0;
+    let i = 0;
+    let prevNonWs = '';
+    while (i < len) {
+      const ch = src[i];
+      const next = i + 1 < len ? src[i + 1] : '';
+      // 单行注释
+      if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < len && src[i] !== '\n') i += 1;
+        continue;
+      }
+      // 多行注释
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i + 1 < len && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+        i += 2;
+        continue;
+      }
+      // 字符串字面量（单引号 / 双引号）
+      if (ch === '\'' || ch === '"') {
+        const quote = ch;
+        i += 1;
+        while (i < len && src[i] !== quote) {
+          if (src[i] === '\\') i += 2;
+          else i += 1;
+        }
+        i += 1;
+        prevNonWs = quote;
+        continue;
+      }
+      // 模板字面量（粗略跳过主体，保留内部 ${} 之外的字面文本）
+      if (ch === '`') {
+        i += 1;
+        while (i < len && src[i] !== '`') {
+          if (src[i] === '\\') i += 2;
+          else i += 1;
+        }
+        i += 1;
+        prevNonWs = '`';
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+        prevNonWs = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '}') {
+        if (depth > 0) depth -= 1;
+        prevNonWs = ch;
+        i += 1;
+        continue;
+      }
+      if (depth === 0 && (ch === 'a') && src.startsWith('await', i)) {
+        const before = i > 0 ? src[i - 1] : '';
+        const after = i + 5 < len ? src[i + 5] : '';
+        const beforeOk = !/[a-zA-Z0-9_$.]/.test(before) && prevNonWs !== '.';
+        const afterOk = !/[a-zA-Z0-9_$]/.test(after);
+        if (beforeOk && afterOk) {
+          // 排除对象字面量键名等 `await:` 形态
+          let j = i + 5;
+          while (j < len && /\s/.test(src[j])) j += 1;
+          if (src[j] !== ':') return true;
+        }
+      }
+      if (!/\s/.test(ch)) prevNonWs = ch;
+      i += 1;
+    }
+    return false;
+  }
+
+  /**
+   * 检测脚本源码是否需要 <script type="module">（含静态 import/export 或顶层 await）。
+   * 兼容压缩写法（如 `import{x}from'...'`、`import'...'`）及同时定义 async function 的顶层 await 脚本。
    */
   function needsModuleScript(code) {
     const src = String(code || '');
     if (!src.trim()) return false;
-    if (/(?:^|\n)\s*(?:import|export)\s+/m.test(src)) return true;
-    // 简单检测疑似顶层 await（排除在 async function 内部常见场景时仍允许安全走 module）
-    if (/(?:^|[;\n])\s*(?:const|let|var)?\s*[a-zA-Z0-9_${}\[\],\s]*=?\s*await\s+/m.test(src) && !/\basync\s+function\b/.test(src)) {
-      return true;
+    if (/(?:^|[;\n])\s*(?:import|export)(?:\s|['"{*])/m.test(src)) return true;
+    if (!/\bawait\b/.test(src)) return false;
+    // 优先借用宿主 JS 引擎做零执行语法预检（只编译不运行），彻底避免正则字面量/大文件导致的手写词法误判
+    try {
+      // eslint-disable-next-line no-new-func
+      new Function(src);
+      return false;
+    } catch (err) {
+      if (err && err.name === 'SyntaxError') {
+        if (/\b(?:await|import|export)\b/i.test(String(err.message || ''))) return true;
+      }
     }
-    return false;
+    return hasTopLevelAwait(src);
   }
 
   function escapeScriptClose(code) {
@@ -324,7 +411,7 @@
       `var sid=${JSON.stringify(snap.scriptId)};` +
       `var sname=${JSON.stringify(snap.scriptName)};` +
       `var type=${JSON.stringify(SCRIPT_ERR_MSG_TYPE)};` +
-      'function report(msg){try{window.parent.postMessage({type:type,id:id,scriptId:sid,scriptName:sname,error:String(msg||"未知脚本错误")},"*");}catch(_){}}' +
+      'function report(msg){try{var curId=window.__veyraScriptId||sid;var curName=window.__veyraScriptName||sname;window.parent.postMessage({type:type,id:id,scriptId:curId,scriptName:curName,error:String(msg||"未知脚本错误")},"*");}catch(_){}}' +
       'window.addEventListener("error",function(e){report(e&&(e.message||(e.error&&e.error.message))||"脚本运行异常");});' +
       'window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;report((r&&r.message)||String(r||"未处理的异步拒绝"));});' +
       '})();' +
@@ -334,7 +421,7 @@
     const bodyTag = scripts.map((sc) => {
       const one = escapeScriptClose((sc && sc.content) || '');
       if (!one.trim()) return '';
-      const label = `<script>try{window.__veyraScriptId=${JSON.stringify(String((sc && sc.id) || ''))};}catch(_){}</script>`;
+      const label = `<script>try{window.__veyraScriptId=${JSON.stringify(String((sc && sc.id) || ''))};window.__veyraScriptName=${JSON.stringify(String((sc && sc.name) || ''))};}catch(_){}</script>`;
       return label + (needsModuleScript(one)
         ? `<script type="module">\n${one}\n</script>`
         : `<script>\n${one}\n</script>`);

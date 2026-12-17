@@ -1447,14 +1447,17 @@
         const num = Number(n) || 0;
         return num >= 1000 ? `${(num / 1000).toFixed(1)}k` : String(num);
       };
-      function runDryRunRequest(draftText) {
+      async function runDryRunRequest(draftText) {
         const baseMsgs = Array.isArray(session.messages) ? session.messages.slice() : [];
         const draft = String(draftText || '').trim();
         if (draft) {
           baseMsgs.push({ id: '_dryrun_draft', role: 'user', content: draft, created_at: Date.now() });
         }
         const persona = activePersonaFor(card, session);
-        return pipeline.buildTheaterRequest({
+        const buildFn = typeof pipeline.buildTheaterRequestAsync === 'function'
+          ? pipeline.buildTheaterRequestAsync
+          : pipeline.buildTheaterRequest;
+        return await buildFn({
           dryRun: true,
           generationType: 'normal',
           card,
@@ -1467,12 +1470,15 @@
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
         });
       }
-      function refreshContextBar() {
+      let ctxRefreshSeq = 0;
+      async function refreshContextBar() {
         const valEl = document.getElementById('thCtxBarVal');
         const fillEl = document.getElementById('thCtxBarFill');
         const badgeEl = document.getElementById('thToolsBadge');
+        const mySeq = ++ctxRefreshSeq;
         try {
-          const req = runDryRunRequest(inputEl ? inputEl.value : '');
+          const req = await runDryRunRequest(inputEl ? inputEl.value : '');
+          if (mySeq !== ctxRefreshSeq) return req;
           const c = req.context || {};
           const used = Number(c.estimatedTokens) || 0;
           const limit = Number(c.limit || (c.budget ? c.budget + (c.reserved || 0) : 0)) || 0;
@@ -1497,7 +1503,7 @@
           }
           return req;
         } catch (_) {
-          if (valEl) valEl.textContent = '统计暂不可用';
+          if (mySeq === ctxRefreshSeq && valEl) valEl.textContent = '统计暂不可用';
           return null;
         }
       }
@@ -1514,8 +1520,8 @@
         const mask = document.createElement('div');
         mask.id = 'thDryRunModal';
         mask.className = 'th-modal-mask';
-        const renderContent = () => {
-          const req = runDryRunRequest(inputEl ? inputEl.value : '');
+        const renderContent = async () => {
+          const req = await runDryRunRequest(inputEl ? inputEl.value : '');
           const c = req.context || {};
           const b = c.breakdown || { system: 0, character: 0, lorebook: 0, history: 0, tools: 0, reserved: 0 };
           const totalUsed = Math.max(1, (b.system || 0) + (b.character || 0) + (b.lorebook || 0) + (b.history || 0) + (b.tools || 0) + (b.reserved || 0));
@@ -1884,19 +1890,26 @@
         if (statusEl) statusEl.textContent = `${charName} 正在演绎…`;
         let targetMsg = null;
         let regenPrevState = null;
+        const findTargetIdx = () => {
+          if (!targetMsg || !Array.isArray(session.messages)) return -1;
+          const byId = session.messages.findIndex((m) => m && m.id === targetMsg.id);
+          return byId >= 0 ? byId : session.messages.indexOf(targetMsg);
+        };
         const rollbackEmptyTarget = () => {
           if (!targetMsg) return;
+          const curIdx = findTargetIdx();
+          const liveMsg = curIdx >= 0 ? session.messages[curIdx] : targetMsg;
           if (typeof targetMsgIndex === 'number' && regenPrevState) {
-            if (!targetMsg.content && Array.isArray(targetMsg.swipes) && targetMsg.swipes.length > regenPrevState.swipesLen) {
-              targetMsg.swipes.pop();
-              targetMsg.swipe_id = regenPrevState.swipeId;
-              targetMsg.content = regenPrevState.content;
+            if (!targetMsg.content && Array.isArray(liveMsg.swipes) && liveMsg.swipes.length > regenPrevState.swipesLen) {
+              liveMsg.swipes.pop();
+              liveMsg.swipe_id = regenPrevState.swipeId;
+              liveMsg.content = regenPrevState.content;
             }
+            delete liveMsg._streaming;
             return;
           }
           if (!targetMsg.content && typeof targetMsgIndex !== 'number') {
-            const idx = session.messages.indexOf(targetMsg);
-            if (idx >= 0) session.messages.splice(idx, 1);
+            if (curIdx >= 0) session.messages.splice(curIdx, 1);
             const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
             if (staleRow) staleRow.remove();
           }
@@ -1952,7 +1965,10 @@
           ? session.messages.slice(0, targetMsgIndex)
           : session.messages.slice();
 
-        const req = pipeline.buildTheaterRequest({
+        const buildReqFn = typeof pipeline.buildTheaterRequestAsync === 'function'
+          ? pipeline.buildTheaterRequestAsync
+          : pipeline.buildTheaterRequest;
+        const req = await buildReqFn({
           generationType: genType,
           card,
           session: { ...session, messages: historyBefore },
@@ -1967,6 +1983,11 @@
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
         });
         if (genCtrl.signal.aborted || isStale()) return;
+        if (req.context && req.context.ejs && req.context.ejs.failed > 0) {
+          const ejsWarn = `有 ${req.context.ejs.failed} 条 EJS 模板执行异常或超时，已安全回退原文并继续生成`;
+          pushHelperLog('warn', 'EJS 模板', ejsWarn);
+          showStageToast(ejsWarn, 'warning', 'EJS 模板降级');
+        }
         state.lastRequest = {
           time: new Date().toLocaleTimeString(),
           cardName: charName,
@@ -2022,16 +2043,27 @@
           ? presetApi.createSPresetToolCallFormatter(activePreset())
           : null;
 
+        const getLiveBubbleBody = () => {
+          if (bubbleBody && bubbleBody.isConnected) return bubbleBody;
+          if (!targetMsg || !logEl) return null;
+          const liveRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
+          return liveRow ? liveRow.querySelector('.th-bubble-body') : null;
+        };
+
         const updateStreamBubble = (full) => {
           if (isStale()) return;
           targetMsg.content = full;
           if (Array.isArray(targetMsg.swipes)) {
             targetMsg.swipes[targetMsg.swipe_id] = full;
           }
-          if (bubbleBody) {
+          const curIdx = findTargetIdx();
+          if (curIdx >= 0 && session.messages[curIdx] !== targetMsg) {
+            session.messages[curIdx] = targetMsg;
+          }
+          const liveBody = getLiveBubbleBody();
+          if (liveBody) {
             const expanded = pipeline.replaceMacros(full, { charName, userName });
-            const curIdx = session.messages.indexOf(targetMsg);
-            bubbleBody.innerHTML = renderBubbleHtml(expanded, {
+            liveBody.innerHTML = renderBubbleHtml(expanded, {
               card,
               session,
               msg: targetMsg,
@@ -2060,10 +2092,11 @@
           onReasoning(_piece, fullReasoning) {
             // 思考过程单独存，气泡里折叠展示，不拼进正文
             targetMsg.reasoning = fullReasoning;
-            if (bubbleBody) {
+            const liveBody = getLiveBubbleBody();
+            if (liveBody) {
               const expanded = pipeline.replaceMacros(targetMsg.content || '', { charName, userName });
-              const curIdx = session.messages.indexOf(targetMsg);
-              bubbleBody.innerHTML = renderBubbleHtml(expanded, {
+              const curIdx = findTargetIdx();
+              liveBody.innerHTML = renderBubbleHtml(expanded, {
                 card,
                 session,
                 msg: targetMsg,
@@ -2099,16 +2132,28 @@
             }
             // 若完全为空且被中断/空回，移除空候选并明确提示原因，绝不静默消失
             const wasEmpty = !storedText;
+            let didApplyMvuVars = false;
             if (wasEmpty) {
               rollbackEmptyTarget();
             } else {
-              if (typeof targetMsgIndex !== 'number' && session.messages.indexOf(targetMsg) < 0) {
+              // 按消息 ID 原地回填（避免流式期间脚本并发 saveSession 克隆替换 session 后
+              // indexOf 失配导致写入重复楼层，同时遗留旧的空白占位气泡）
+              const existingIdx = findTargetIdx();
+              if (existingIdx >= 0) {
+                session.messages[existingIdx] = targetMsg;
+                for (let k = session.messages.length - 1; k > existingIdx; k -= 1) {
+                  if (session.messages[k] && session.messages[k].id === targetMsg.id) {
+                    session.messages.splice(k, 1);
+                  }
+                }
+              } else if (typeof targetMsgIndex !== 'number') {
                 session.messages.push(targetMsg);
               }
               if (varUtils) {
-                const floorIdx = session.messages.indexOf(targetMsg);
+                const floorIdx = findTargetIdx();
                 const prevVars = getFloorVariablesBefore(session, floorIdx >= 0 ? floorIdx : session.messages.length);
                 const updated = varUtils.applyUpdateVariableBlock(prevVars, finalText);
+                didApplyMvuVars = Boolean(updated && updated.applied);
                 recordSwipeVariables(targetMsg, updated.variables);
                 if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
                   session.chat_metadata = {};
@@ -2117,7 +2162,7 @@
               }
             }
             if (!aborted && !wasEmpty && req.loreState) {
-              T.lorebook.recordSwipeTimers(targetMsg, req.loreState, session.messages.indexOf(targetMsg));
+              T.lorebook.recordSwipeTimers(targetMsg, req.loreState, findTargetIdx());
               session.chat_metadata = { ...session.chat_metadata, loreState: req.loreState };
             }
             if (stCompat && typeof stCompat.mergeIntoSession === 'function') {
@@ -2126,30 +2171,53 @@
             state.activeSession = await storage().saveSession(session);
             session = state.activeSession;
             state.sessions = await storage().listSessions(card.id);
+            const doneIdx = wasEmpty ? -1 : session.messages.findIndex((m) => m && m.id === targetMsg.id);
+            const doneMsg = doneIdx >= 0 ? session.messages[doneIdx] : null;
             if (wasEmpty && typeof targetMsgIndex !== 'number') {
               const staleRow = logEl.querySelector(`.th-row[data-msg-id="${targetMsg.id}"]`);
               if (staleRow) staleRow.remove();
+            } else if (doneMsg) {
+              upsertMessageRow(card, session, doneMsg, doneIdx, { charName, userName }, false);
             } else {
-              const doneIdx = session.messages.findIndex((m) => m && m.id === targetMsg.id);
-              const doneMsg = doneIdx >= 0 ? session.messages[doneIdx] : null;
-              if (doneMsg) {
-                upsertMessageRow(card, session, doneMsg, doneIdx, { charName, userName }, false);
-              } else {
-                renderMessages(card, session, { charName, userName, preserveScroll: true });
-              }
+              renderMessages(card, session, { charName, userName, preserveScroll: true });
             }
             syncStContext(card, session, false);
+            if (!aborted && !wasEmpty && doneMsg && varUtils
+              && regexRenderer && typeof regexRenderer.broadcastToIframesAndWait === 'function') {
+              const preSnap = buildThSnapshot(card, session, doneIdx);
+              const curVars = cloneVarsObj((doneMsg.variables && typeof doneMsg.variables === 'object')
+                ? doneMsg.variables
+                : ((session.chat_metadata && session.chat_metadata.variables) || {}));
+              const mvuAck = await regexRenderer.broadcastToIframesAndWait(
+                'mag_variable_update_ended',
+                [curVars, didApplyMvuVars],
+                preSnap,
+                { runnersOnly: true, returnPayload: true, timeoutMs: 2500 }
+              );
+              if (isStale()) return;
+              if (mvuAck && mvuAck.mutated && mvuAck.payload && typeof mvuAck.payload === 'object') {
+                recordSwipeVariables(doneMsg, mvuAck.payload, session, doneIdx);
+                if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+                  session.chat_metadata = {};
+                }
+                if (doneIdx === 0 || doneIdx === session.messages.length - 1) {
+                  session.chat_metadata.variables = cloneVarsObj(mvuAck.payload);
+                }
+                state.activeSession = await storage().saveSession(session);
+                session = state.activeSession;
+                syncStContext(card, session, false);
+              }
+            }
             if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
               const lastIdx = Math.max(0, session.messages.length - 1);
               const snap = buildThSnapshot(card, session, lastIdx);
+              const finalVars = (session.chat_metadata && session.chat_metadata.variables) || {};
               regexRenderer.broadcastToIframes('message_received', lastIdx, snap);
               regexRenderer.broadcastToIframes('character_message_rendered', lastIdx, snap);
               regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
-              regexRenderer.broadcastToIframes(
-                'variable_updated',
-                (session.chat_metadata && session.chat_metadata.variables) || {},
-                snap
-              );
+              regexRenderer.broadcastToIframes('variable_updated', finalVars, snap);
+              // 通知状态栏 HTML 帧变量结算完成，避免再次触发脚本沙盒内的 mag_variable_update_ended
+              regexRenderer.broadcastToIframes('mag_variable_update_ended', [finalVars, didApplyMvuVars], snap, '__runners__');
             }
             if (stCompat) {
               const msgIdx = Math.max(0, session.messages.length - 1);
@@ -2310,7 +2378,10 @@
 
         try {
           const persona = activePersonaFor(card, session);
-          const req = pipeline.buildTheaterRequest({
+          const buildContFn = typeof pipeline.buildTheaterRequestAsync === 'function'
+            ? pipeline.buildTheaterRequestAsync
+            : pipeline.buildTheaterRequest;
+          const req = await buildContFn({
             generationType: 'continue',
             card,
             session: { ...session, messages: msgs.slice(0, idx + 1) },
@@ -2454,7 +2525,10 @@
         const prefix = existingDraft ? `${existingDraft}\n` : '';
         try {
           const persona = activePersonaFor(card, session);
-          const req = pipeline.buildTheaterRequest({
+          const buildImpFn = typeof pipeline.buildTheaterRequestAsync === 'function'
+            ? pipeline.buildTheaterRequestAsync
+            : pipeline.buildTheaterRequest;
+          const req = await buildImpFn({
             generationType: 'impersonate',
             impersonatePrompt: `请以 ${userName} 的视角与口吻，承接上文写一段自然的行动或对白（1 到 3 句，直接输出正文，不要加名字前缀或解释）。`,
             card,
@@ -2690,6 +2764,11 @@
                   if (!clean) return { ok: false, error: '/send 内容为空' };
                   inputEl.value = clean;
                   await handleSend();
+                  return { ok: true };
+                },
+                onTrigger: async () => {
+                  if (state.streaming) return { ok: false, error: '当前正在生成中，无法通过 /trigger 重复触发' };
+                  await runGeneration(null);
                   return { ok: true };
                 },
                 onUnsupported: (name) => {
@@ -4408,6 +4487,12 @@
             '<div class="th-sc-editor" id="thHelpScriptEditor" hidden></div>' +
             '<div class="th-sc-section">' +
               '<div class="th-sc-sec-head">' +
+                '<div><div class="th-helper-label">安全 EJS 模板执行</div><div class="th-helper-desc">在零权限沙盒内求值预设与世界书中的 &lt;% ... %&gt; 模板（单条 200ms 硬超时保护，关闭后按原文发送）</div></div>' +
+                `<input type="checkbox" id="thHelpEjsEnabled"${(state.config && state.config.ejs_enabled === false) ? '' : ' checked'} />` +
+              '</div>' +
+            '</div>' +
+            '<div class="th-sc-section">' +
+              '<div class="th-sc-sec-head">' +
                 '<div><div class="th-helper-label">全局脚本</div><div class="th-helper-desc">剧场全局可用（变量 / MVU / 辅助逻辑脚本）</div></div>' +
                 `<input type="checkbox" id="thHelpGlobalEnabled"${(state.config && state.config.tavern_scripts_enabled === false) ? '' : ' checked'} />` +
               '</div>' +
@@ -4998,6 +5083,17 @@
             }
           };
         }
+        const ejsEnCb = document.getElementById('thHelpEjsEnabled');
+        if (ejsEnCb) {
+          ejsEnCb.onchange = async () => {
+            try {
+              state.config = await storage().saveConfig({ ejs_enabled: Boolean(ejsEnCb.checked) });
+              setScriptStatus(ejsEnCb.checked ? '已开启安全 EJS 模板执行' : '已关闭 EJS 模板执行（退回原文模式）', false);
+            } catch (err) {
+              setScriptStatus(`保存失败：${err.message}`, true);
+            }
+          };
+        }
         if (presetEnCb) {
           presetEnCb.onchange = async () => {
             try {
@@ -5126,7 +5222,7 @@
       const promptBtn = document.getElementById('thHelpOpenPrompt');
       const promptBox = document.getElementById('thHelpPromptBox');
       if (promptBtn && promptBox) {
-        promptBtn.onclick = () => {
+        promptBtn.onclick = async () => {
           promptBox.hidden = !promptBox.hidden;
           if (!promptBox.hidden) {
             const activeCard = findCard(state.activeCardId) || state.cards[0];
@@ -5135,7 +5231,10 @@
             if (activeCard && activeSess) {
               try {
                 const persona = activePersonaFor(activeCard, activeSess);
-                previewReq = pipeline.buildTheaterRequest({
+                const buildPrevFn = typeof pipeline.buildTheaterRequestAsync === 'function'
+                  ? pipeline.buildTheaterRequestAsync
+                  : pipeline.buildTheaterRequest;
+                previewReq = await buildPrevFn({
                   dryRun: true,
                   generationType: 'normal',
                   card: activeCard,

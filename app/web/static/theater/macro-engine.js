@@ -186,7 +186,7 @@
         return raw;
       }
       try {
-        if (/<%[\s\S]*?%>/.test(text)) warn('检测到未支持的 EJS 模板语法（<% ... %>），已按原文保留，不会在主页面执行');
+        if (!vars.suppressEjsWarning && /<%[\s\S]*?%>/.test(text)) warn('检测到未支持的 EJS 模板语法（<% ... %>），已按原文保留，不会在主页面执行');
         if (/\{\{#(?:each|with|unless)\b/i.test(text)) warn('检测到未支持的 Handlebars 块模板，已按原文保留，不会在主页面执行');
         const result = render(parse(text.replace(/<BOT>/gi, '{{char}}').replace(/<CHAR>/gi, '{{char}}').replace(/<USER>/gi, '{{user}}')));
         for (const [store, entries] of writes) for (const [k, v] of entries) store.set(k, v);

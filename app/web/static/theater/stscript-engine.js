@@ -1,7 +1,7 @@
 // 有界 STscript 命令执行器（PC 与手机离线端共用，纯 JS 零依赖）。
 //
 // 安全边界：
-// - 只执行白名单命令：/echo、/setinput、/send、/pass、/getvar、/setvar、/addvar、
+// - 只执行白名单命令：/echo、/setinput、/send、/trigger、/pass、/getvar、/setvar、/addvar、
 //   /incvar、/decvar、/getglobalvar、/setglobalvar、/addglobalvar、/incglobalvar、
 //   /decglobalvar、/if、/run。
 // - 严格限制执行步数、嵌套深度、输入体积与单次 /send 次数；未实现命令返回明确诊断，绝不静默吞掉。
@@ -19,7 +19,7 @@
   const MAX_SENDS = 1;
 
   const SUPPORTED_COMMANDS = Object.freeze([
-    'echo', 'setinput', 'send', 'pass',
+    'echo', 'setinput', 'send', 'trigger', 'pass',
     'getvar', 'setvar', 'addvar', 'incvar', 'decvar',
     'getglobalvar', 'setglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar',
     'if', 'run',
@@ -284,6 +284,20 @@
             const sendRes = await opts.onSend(text);
             if (sendRes && sendRes.ok === false) {
               throw new Error(sendRes.error || '/send 执行失败');
+            }
+          }
+          continue;
+        }
+        if (cmd === 'trigger') {
+          if (state.sends >= maxSends) {
+            throw new Error(`STscript 单次调用超出 /trigger 上限（${maxSends}）`);
+          }
+          const target = parsed.positional ? interpolate(unquote(parsed.positional)).trim() : '';
+          state.sends += 1;
+          if (typeof opts.onTrigger === 'function') {
+            const trigRes = await opts.onTrigger(target, parsed.named);
+            if (trigRes && trigRes.ok === false) {
+              throw new Error(trigRes.error || '/trigger 执行失败');
             }
           }
           continue;

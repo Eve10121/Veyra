@@ -91,6 +91,23 @@ const presetEngine = require('../web/static/theater/preset-engine.js');
   assert.equal(rSteps.ok, false);
   assert.match(rSteps.error, /执行步数超过上限/);
 
+  // 3b. /trigger 触发生成并共享单次触发上限
+  let triggered = 0;
+  const rTrig = await stscript.execute('/trigger', {
+    ...baseOpts(),
+    onTrigger: async () => { triggered += 1; return { ok: true }; },
+  });
+  assert.equal(rTrig.ok, true);
+  assert.equal(triggered, 1);
+  assert.equal(rTrig.sends, 1);
+
+  const rDoubleTrig = await stscript.execute('/trigger | /trigger', {
+    ...baseOpts(),
+    onTrigger: async () => ({ ok: true }),
+  });
+  assert.equal(rDoubleTrig.ok, false);
+  assert.match(rDoubleTrig.error, /超出 \/trigger 上限/);
+
   // 4. 宿主 st-compat-shim 接口与 MVU / 宏 / 世界书 / 原始生成边界
   const saved = [];
   const session = { id: 's1', messages: [{ id: 'm1', role: 'user', content: 'hi' }], chat_metadata: { variables: { score: 1 } } };

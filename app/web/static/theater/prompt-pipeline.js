@@ -26,6 +26,13 @@
     return (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.tokenCounter) || null;
   }
 
+  function getTemplateSandbox() {
+    if (typeof module === 'object' && module.exports) {
+      try { return require('./template-sandbox.js'); } catch (_) { return null; }
+    }
+    return (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.templateSandbox) || null;
+  }
+
   function requestBudget(opts) {
     const origins = new WeakMap();
     const diagnostics = [];
@@ -281,6 +288,7 @@
     const runtime = macros.createRuntime({ ...vars, outlets, cardData, model: settings.model,
       maxPrompt: opts.preset?.max_context ?? settings.max_context, lastSwipeId: rawSessionMsgs.at(-1)?.swipe_id,
       random: opts.random, now: opts.now, extensions: opts.macroExtensions,
+      suppressEjsWarning: Boolean(opts.suppressEjsWarning),
       macroVars: macroVarsInput, globalMacroVars: globalMacroVarsInput });
     const macro = s => runtime.expand(s).trim();
 
@@ -597,6 +605,117 @@
     return finish({ messages: fitted, sampling }, messages.length - fitted.length, defaultBreakdown);
   }
 
+  /**
+   * 异步拼装入口（S2 安全 EJS 模板执行）：
+   * - 当 settings.ejs_enabled !== false 且消息中存在 `<% ... %>` 时，在零权限沙盒（Worker / vm）里执行求值；
+   * - 求值后自动重算 context.usedTokens、context.breakdown 与 overBudget；
+   * - dryRun 模式下严格零副作用；单条模板报错或超时自动降级原文并写入 context.diagnostics。
+   */
+  async function buildTheaterRequestAsync(options) {
+    const opts = options || {};
+    const settings = opts.settings || {};
+    const ejsEnabled = settings.ejs_enabled !== false;
+    const sandbox = ejsEnabled ? getTemplateSandbox() : null;
+    const req = buildTheaterRequest({
+      ...opts,
+      suppressEjsWarning: Boolean(ejsEnabled && sandbox),
+    });
+    if (!ejsEnabled || !sandbox || typeof sandbox.renderMessages !== 'function') {
+      if (req && req.context) req.context.ejs = { enabled: false, rendered: 0, failed: 0, timedOut: 0, savedChars: 0 };
+      return req;
+    }
+    const hasAnyEjs = Array.isArray(req.messages) && req.messages.some(
+      (m) => m && typeof m.content === 'string' && sandbox.hasEjsSyntax(m.content)
+    );
+    if (!hasAnyEjs) {
+      if (req && req.context) req.context.ejs = { enabled: true, rendered: 0, failed: 0, timedOut: 0, savedChars: 0 };
+      return req;
+    }
+
+    const card = opts.card || {};
+    const cardData = card.data || card || {};
+    const session = opts.session || {};
+    const rawMsgs = Array.isArray(session.messages) ? session.messages : [];
+    const visibleMsgs = rawMsgs.filter((m) => !isMessageHidden(m));
+    const personaObj = (opts.userPersona && typeof opts.userPersona === 'object') ? opts.userPersona : null;
+    const charName = String(cardData.name || card.name || '角色').trim() || '角色';
+    const userName = String((personaObj && personaObj.name) || settings.user_name || '玩家').trim() || '玩家';
+
+    let lastUserMessage = '';
+    let lastCharMessage = '';
+    let lastMessage = '';
+    for (let i = visibleMsgs.length - 1; i >= 0; i -= 1) {
+      const m = visibleMsgs[i];
+      if (!m || typeof m !== 'object') continue;
+      const txt = activeMessageContent(m);
+      if (!txt) continue;
+      if (!lastMessage) lastMessage = txt;
+      if (!lastUserMessage && m.role === 'user') lastUserMessage = txt;
+      if (!lastCharMessage && m.role === 'assistant') lastCharMessage = txt;
+      if (lastMessage && lastUserMessage && lastCharMessage) break;
+    }
+    const meta = (session.chat_metadata && typeof session.chat_metadata === 'object') ? session.chat_metadata : {};
+    const msgVars = collectSessionVariables(session);
+    const sandboxCtx = {
+      char: charName,
+      user: userName,
+      lastMessageId: Math.max(0, rawMsgs.length - 1),
+      lastMessage,
+      lastUserMessage,
+      lastCharMessage,
+      is_group: Boolean(opts.isGroup),
+      messages: visibleMsgs.map((m, idx) => ({
+        message_id: idx,
+        role: m.role || 'assistant',
+        name: m.name || (m.role === 'user' ? userName : charName),
+        content: activeMessageContent(m),
+      })),
+      chat_metadata: meta,
+      chatVariables: (meta.variables && typeof meta.variables === 'object') ? meta.variables : {},
+      globalVariables: (meta.global_variables && typeof meta.global_variables === 'object') ? meta.global_variables : {},
+      messageVariables: msgVars,
+    };
+
+    const ejsRes = await sandbox.renderMessages(req.messages, sandboxCtx, {
+      dryRun: Boolean(opts.dryRun),
+      timeoutMs: opts.ejsTimeoutMs || sandbox.DEFAULT_TIMEOUT_MS || 200,
+    });
+    req.messages = ejsRes.messages;
+    if (req.context) {
+      req.context.ejs = { enabled: true, ...ejsRes.stats };
+      if (Array.isArray(ejsRes.diagnostics) && ejsRes.diagnostics.length) {
+        req.context.diagnostics = (req.context.diagnostics || []).concat(ejsRes.diagnostics);
+      }
+      // 重算 EJS 求值后的实际 Token 占用与超限标志（复杂 EJS 卡求值后通常大幅缩减）
+      const tc = getTokenCounter();
+      if (tc && typeof tc.createCounter === 'function') {
+        const model = String((req.sampling && req.sampling.model) || settings.model || '');
+        const counter = tc.createCounter(model);
+        const msgTokens = req.messages.reduce((sum, m) => sum + counter.countMessage(m), 0) + (Number(counter.replyPrimingTokens) || 0);
+        const toolsTokens = Number(req.context.breakdown && req.context.breakdown.tools) || 0;
+        const prevUsed = Number(req.context.estimatedTokens) || 0;
+        const nextUsed = msgTokens + toolsTokens;
+        req.context.estimatedTokens = nextUsed;
+        req.context.usedTokens = nextUsed;
+        if (req.context.breakdown && prevUsed > 0 && msgTokens >= 0) {
+          const histTokens = req.messages
+            .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+            .reduce((sum, m) => sum + counter.countMessage(m), 0);
+          const nonHistBefore = Math.max(1, (req.context.breakdown.system || 0) + (req.context.breakdown.character || 0) + (req.context.breakdown.lorebook || 0));
+          const nonHistAfter = Math.max(0, msgTokens - histTokens);
+          const ratio = nonHistAfter / nonHistBefore;
+          req.context.breakdown.system = Math.round((req.context.breakdown.system || 0) * ratio);
+          req.context.breakdown.character = Math.round((req.context.breakdown.character || 0) * ratio);
+          req.context.breakdown.lorebook = Math.max(0, nonHistAfter - req.context.breakdown.system - req.context.breakdown.character);
+          req.context.breakdown.history = histTokens;
+        }
+        const avail = Number(req.context.budget) || Math.max(0, (Number(req.context.limit) || 0) - (Number(req.context.reserved) || 0));
+        req.context.overBudget = avail > 0 && nextUsed > avail;
+      }
+    }
+    return req;
+  }
+
   return {
     DEFAULT_SYSTEM_HEADER,
     replaceMacros,
@@ -604,5 +723,6 @@
     activeMessageContent,
     isMessageHidden,
     buildTheaterRequest,
+    buildTheaterRequestAsync,
   };
 });

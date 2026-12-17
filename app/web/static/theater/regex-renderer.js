@@ -984,6 +984,15 @@
       arr.unshift(fn);
       return () => eventOff(ev, fn);
     };
+    const eventMakeLast = (ev, fn) => {
+      if (!ev || typeof fn !== 'function') return () => {};
+      if (!bus.has(ev)) bus.set(ev, []);
+      const arr = bus.get(ev);
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+      arr.push(fn);
+      return () => eventOff(ev, fn);
+    };
     const eventOff = (ev, fn) => {
       const arr = bus.get(ev);
       if (!arr) return;
@@ -1012,15 +1021,33 @@
       }
     };
     // 同步启动所有监听器，保持 makeFirst 的调用顺序。单个失败不跳过其他脚本。
+    // 对于 MVU 的 mag_variable_update_ended，按注册顺序串行执行并将脚本原地修改后的 variables 回传父页面落盘。
     async function _dispatchWithAck(data) {
-      let ok = false;
+      let ok = true;
+      let ranCount = 0;
+      let args = [];
       try {
         if (data.snapshot) api._syncSnapshot(data.snapshot);
-        const args = Array.isArray(data.args) ? data.args : data.payload === undefined ? [] : [data.payload];
-        const results = await Promise.allSettled((bus.get(data.event) || []).slice().map(async fn => fn(...args)));
-        ok = results.every(r => r.status === 'fulfilled');
+        args = Array.isArray(data.args) ? data.args : data.payload === undefined ? [] : [data.payload];
+        const listeners = (bus.get(data.event) || []).slice();
+        ranCount = listeners.length;
+        if (data.event === 'mag_variable_update_ended') {
+          for (const fn of listeners) {
+            try { await fn(...args); } catch (_) { ok = false; }
+          }
+        } else {
+          const results = await Promise.allSettled(listeners.map(async fn => fn(...args)));
+          ok = results.every(r => r.status === 'fulfilled');
+        }
       } finally {
-        postFn({ type: 'veyra-th-event-ack', event: data.event, ticket: data.ticket, ok });
+        const ackMsg = { type: 'veyra-th-event-ack', event: data.event, ticket: data.ticket, ok };
+        if (data.returnPayload && ranCount > 0 && args.length > 0 && args[0] && typeof args[0] === 'object') {
+          try {
+            ackMsg.mutated = true;
+            ackMsg.payload = cloneDeep(args[0]);
+          } catch (_) { /* 忽略不可序列化对象 */ }
+        }
+        postFn(ackMsg);
       }
     }
     const buttons = new Map();
@@ -1813,6 +1840,7 @@
       deleteLorebookEntries: deleteWorldbookEntries,
       eventOn,
       eventMakeFirst,
+      eventMakeLast,
       eventOnce,
       eventOff,
       eventClearAll,
@@ -1882,7 +1910,7 @@
       'try{if(typeof window.Mvu==="undefined"&&window.parent&&window.parent.Mvu)window.Mvu=window.parent.Mvu;}catch(_){}' +
       'if(typeof window.Mvu==="undefined"){' +
         'window.Mvu={' +
-          'events:{VARIABLE_UPDATE_ENDED:"variable_updated",VARIABLE_INITIALIZED:"variable_initialized",SINGLE_VARIABLE_UPDATED:"variable_updated"},' +
+          'events:{COMMAND_PARSED:"mag_command_parsed",VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",SINGLE_VARIABLE_UPDATED:"mag_single_variable_updated"},' +
           'getMvuData:function(opt){return rt.getVariables(opt||{type:"message"});},' +
           'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});}' +
         '};' +
@@ -1911,7 +1939,7 @@
           'name1:rt._state?rt._state.userName:"",name2:cName,' +
           'characters:[{name:cName,avatar:cAvatar,data:{extensions:{world:(wb&&wb.primary)||""}}}],' +
           'characterId:0,' +
-          'eventSource:{on:rt.eventOn,once:rt.eventOnce,off:rt.eventOff,emit:rt.eventEmit,makeFirst:rt.eventMakeFirst},' +
+          'eventSource:{on:rt.eventOn,once:rt.eventOnce,off:rt.eventOff,emit:rt.eventEmit,makeFirst:rt.eventMakeFirst,makeLast:rt.eventMakeLast},' +
           'eventTypes:rt.tavern_events,event_types:rt.tavern_events,' +
           'substituteParams:rt.substitudeMacros,substituteMacros:rt.substitudeMacros,' +
           'saveChat:function(){return Promise.resolve();},' +
@@ -1947,7 +1975,7 @@
       '"getTavernHelperVersion","getSillyTavernVersion","getTavernVersion","getTavernHelperExtensionId","getCharAvatarPath",' +
       '"errorCatched","replaceWorldbook","setLorebookEntries","replaceLorebookEntries","updateWorldbookWith","updateLorebookEntriesWith",' +
       '"createWorldbookEntries","createLorebookEntries","deleteWorldbookEntries","deleteLorebookEntries",' +
-      '"eventOn","eventMakeFirst","eventOnce","eventOff","eventClearAll","eventClearEvent","eventClearListener","eventEmit"].forEach(function(k){' +
+      '"eventOn","eventMakeFirst","eventMakeLast","eventOnce","eventOff","eventClearAll","eventClearEvent","eventClearListener","eventEmit"].forEach(function(k){' +
         'if(typeof window[k]==="undefined")window[k]=rt[k];' +
       '});' +
       'window.addEventListener("message",function(ev){' +
@@ -2213,10 +2241,12 @@
     if (registeredButtons.delete(frame)) notifyButtons();
   }
   function broadcastToIframesAndWait(event, payloadOrArgs, snapshot, options = {}) {
-    const { signal, timeoutMs = 1500 } = options;
-    const result = { sent: 0, acked: 0, failed: 0, timedOut: 0, cancelled: !!signal?.aborted };
+    const { signal, timeoutMs = 1500, runnersOnly = false, returnPayload = false } = options;
+    const result = returnPayload
+      ? { sent: 0, acked: 0, failed: 0, timedOut: 0, cancelled: !!signal?.aborted, mutated: false, payload: null }
+      : { sent: 0, acked: 0, failed: 0, timedOut: 0, cancelled: !!signal?.aborted };
     if (result.cancelled || typeof document === 'undefined') return Promise.resolve(result);
-    if (event !== 'generation_started' && event !== 'message_sent') {
+    if (event !== 'generation_started' && event !== 'message_sent' && event !== 'mag_variable_update_ended') {
       broadcastToIframes(event, payloadOrArgs, snapshot);
       return Promise.resolve(result);
     }
@@ -2224,11 +2254,14 @@
     const ticket = ++ticketSeq;
     const frames = new Set(document.querySelectorAll('iframe.th-script-runner'));
     const msg = { type: EVENT_MSG_TYPE, event, snapshot: snapshot || null };
+    if (returnPayload) msg.returnPayload = true;
     if (Array.isArray(payloadOrArgs)) msg.args = payloadOrArgs;
     else if (payloadOrArgs !== undefined) msg.payload = payloadOrArgs;
-    document.querySelectorAll('iframe.th-html-frame').forEach(frame => {
-      try { frame.contentWindow.postMessage(msg, '*'); } catch (_) { /* 展示帧已卸载 */ }
-    });
+    if (!runnersOnly) {
+      document.querySelectorAll('iframe.th-html-frame').forEach(frame => {
+        try { frame.contentWindow.postMessage(msg, '*'); } catch (_) { /* 展示帧已卸载 */ }
+      });
+    }
     if (!frames.size) return Promise.resolve(result);
     return new Promise(resolve => {
       function finish() {
@@ -2238,10 +2271,14 @@
         resolve(result);
       }
       function cancel() { result.cancelled = true; finish(); }
-      function ack(frame, ok) {
+      function ack(frame, ok, ackData) {
         if (!frames.delete(frame)) return;
         if (ok) result.acked++;
         else result.failed++;
+        if (returnPayload && ackData && ackData.mutated && ackData.payload && typeof ackData.payload === 'object') {
+          result.mutated = true;
+          result.payload = ackData.payload;
+        }
         if (!frames.size) finish();
       }
       const timer = setTimeout(() => {
@@ -2249,12 +2286,12 @@
         finish();
       }, Number.isFinite(timeoutMs) ? Math.max(0, Math.min(timeoutMs, 5000)) : 1500);
       const updates = new Map(Array.from(frames, frame => [frame, []]));
-      pendingAcks.set(ticket, { frames, event, cancel, updates, ack(frame, ok) {
+      pendingAcks.set(ticket, { frames, event, cancel, updates, ack(frame, ok, ackData) {
         const writes = updates.get(frame);
         if (!writes) return;
         updates.delete(frame);
         Promise.all(writes).then(status => {
-          if (pendingAcks.has(ticket)) ack(frame, ok && status.every(Boolean));
+          if (pendingAcks.has(ticket)) ack(frame, ok && status.every(Boolean), ackData);
         });
       } });
       signal?.addEventListener('abort', cancel, { once: true });
@@ -2271,8 +2308,11 @@
     const msg = { type: EVENT_MSG_TYPE, event, snapshot: snapshot || null };
     if (Array.isArray(payloadOrArgs)) msg.args = payloadOrArgs;
     else if (payloadOrArgs !== undefined) msg.payload = payloadOrArgs;
-    document.querySelectorAll('iframe.th-html-frame, iframe.th-script-runner').forEach((frame) => {
-      if (excludeFrameId && frame.dataset && frame.dataset.frameId === excludeFrameId) return;
+    const selector = excludeFrameId === '__runners__'
+      ? 'iframe.th-html-frame'
+      : 'iframe.th-html-frame, iframe.th-script-runner';
+    document.querySelectorAll(selector).forEach((frame) => {
+      if (excludeFrameId && excludeFrameId !== '__runners__' && frame.dataset && frame.dataset.frameId === excludeFrameId) return;
       try {
         if (frame.contentWindow) {
           // 同源脚本/状态栏 iframe 同步刷新快照：确保 await Mvu.replaceMvuData() 后
@@ -2445,7 +2485,9 @@
     } else if (op === 'remove' && typeof data.key === 'string') {
       delete current[data.key];
     } else if (op === 'clear') {
-      Object.keys(current).forEach((key) => { delete current[key]; });
+      Object.keys(current).forEach((key) => {
+        if (!key.startsWith('__veyra_idb__:')) delete current[key];
+      });
     } else {
       return false;
     }
@@ -2462,10 +2504,12 @@
       `var CARD_ID=${safeCardIdJson};` +
       `var MSG_TYPE=${JSON.stringify(VIRTUAL_STORAGE_MSG_TYPE)};` +
       `var initialData=${safeSeedJson};` +
+      'var IDB_PREFIX="__veyra_idb__:";' +
+      'function notifyParent(op,key,value){try{window.parent.postMessage({type:MSG_TYPE,cardId:CARD_ID,op:op,key:key,value:value},"*");}catch(_){}}' +
       'function createVirtualStorage(seedData,persistToParent){' +
         'var store=Object.create(null);' +
-        'if(seedData&&typeof seedData==="object"){Object.keys(seedData).forEach(function(k){store[String(k)]=String(seedData[k]);});}' +
-        'function notify(op,key,value){if(!persistToParent)return;try{window.parent.postMessage({type:MSG_TYPE,cardId:CARD_ID,op:op,key:key,value:value},"*");}catch(_){}}' +
+        'if(seedData&&typeof seedData==="object"){Object.keys(seedData).forEach(function(k){if(k.indexOf(IDB_PREFIX)!==0)store[String(k)]=String(seedData[k]);});}' +
+        'function notify(op,key,value){if(!persistToParent)return;notifyParent(op,key,value);}' +
         'var api={' +
           'getItem:function(k){var key=String(k);return Object.prototype.hasOwnProperty.call(store,key)?store[key]:null;},' +
           'setItem:function(k,v){var key=String(k);var val=String(v);store[key]=val;notify("set",key,val);},' +
@@ -2483,6 +2527,94 @@
           'getOwnPropertyDescriptor:function(target,prop){if(typeof prop==="string"&&Object.prototype.hasOwnProperty.call(store,prop)){return {enumerable:true,configurable:true,value:store[prop]};}return Object.getOwnPropertyDescriptor(target,prop);}' +
         '});' +
       '}' +
+      // 虚拟 IndexedDB 垫片：供无 allow-same-origin 的预设/全局/卡片沙盒使用，避免 indexedDB.open 抛 SecurityError，
+      // 并复用 veyra-th-vstorage 通道按卡/预设维度持久化。
+      'function createVirtualIndexedDB(seedData){' +
+        'var dbs=Object.create(null);' +
+        'function ensureDb(name){if(!dbs[name])dbs[name]={version:0,stores:Object.create(null)};return dbs[name];}' +
+        'function ensureStore(dbObj,sName){if(!dbObj.stores[sName])dbObj.stores[sName]=Object.create(null);return dbObj.stores[sName];}' +
+        'function wireKey(dbName,sName,k){return IDB_PREFIX+encodeURIComponent(dbName)+":"+encodeURIComponent(sName)+":"+String(k);}' +
+        'if(seedData&&typeof seedData==="object"){' +
+          'Object.keys(seedData).forEach(function(rawK){' +
+            'if(rawK.indexOf(IDB_PREFIX)!==0)return;' +
+            'var rest=rawK.slice(IDB_PREFIX.length);var p1=rest.indexOf(":");if(p1<0)return;' +
+            'var p2=rest.indexOf(":",p1+1);if(p2<0)return;' +
+            'try{' +
+              'var dName=decodeURIComponent(rest.slice(0,p1));var sName=decodeURIComponent(rest.slice(p1+1,p2));var key=rest.slice(p2+1);' +
+              'var dbObj=ensureDb(dName);if(dbObj.version<1)dbObj.version=1;' +
+              'var st=ensureStore(dbObj,sName);st[key]=JSON.parse(String(seedData[rawK]));' +
+            '}catch(_){}' +
+          '});' +
+        '}' +
+        'function makeReq(){return {result:undefined,error:null,readyState:"pending",onsuccess:null,onerror:null,onupgradeneeded:null,addEventListener:function(t,fn){if(t==="success")this.onsuccess=fn;else if(t==="error")this.onerror=fn;else if(t==="upgradeneeded")this.onupgradeneeded=fn;},removeEventListener:function(){}};}' +
+        'function fire(req,fnName,val){if(val!==undefined)req.result=val;req.readyState="done";var fn=req[fnName];if(typeof fn==="function"){try{fn.call(req,{target:req});}catch(_){}}}' +
+        'function makeDbHandle(dbName,dbObj){' +
+          'function listNames(){var a=Object.keys(dbObj.stores);a.contains=function(x){return a.indexOf(String(x))>=0;};return a;}' +
+          'return {' +
+            'name:dbName,' +
+            'get version(){return dbObj.version;},' +
+            'get objectStoreNames(){return listNames();},' +
+            'createObjectStore:function(sName){ensureStore(dbObj,String(sName));return {name:String(sName)};},' +
+            'deleteObjectStore:function(sName){delete dbObj.stores[String(sName)];},' +
+            'close:function(){},' +
+            'transaction:function(storeNames,mode){' +
+              'var pending=0,done=false,timer=null;' +
+              'var tx={mode:mode||"readonly",oncomplete:null,onerror:null,onabort:null,error:null,' +
+                'abort:function(){done=true;if(timer)clearTimeout(timer);if(typeof tx.onabort==="function")try{tx.onabort({target:tx});}catch(_){}},' +
+                'addEventListener:function(t,fn){if(t==="complete")tx.oncomplete=fn;else if(t==="error")tx.onerror=fn;else if(t==="abort")tx.onabort=fn;},' +
+                'removeEventListener:function(){}' +
+              '};' +
+              'function scheduleComplete(){if(done)return;if(timer)clearTimeout(timer);timer=setTimeout(function(){if(done||pending>0)return;done=true;if(typeof tx.oncomplete==="function")try{tx.oncomplete({target:tx});}catch(_){}},0);}' +
+              'function track(fn){pending+=1;Promise.resolve().then(function(){try{fn();}finally{pending-=1;if(pending<=0)scheduleComplete();}});}' +
+              'tx.objectStore=function(sName){' +
+                'var sn=String(sName);var st=ensureStore(dbObj,sn);' +
+                'return {' +
+                  'name:sn,' +
+                  'get:function(k){var r=makeReq();var ks=String(k);track(function(){fire(r,"onsuccess",Object.prototype.hasOwnProperty.call(st,ks)?st[ks]:undefined);});return r;},' +
+                  'put:function(v,k){var r=makeReq();var ks=String(k!==undefined?k:(v&&v.id!==undefined?v.id:""));track(function(){st[ks]=v;try{notifyParent("set",wireKey(dbName,sn,ks),JSON.stringify(v));}catch(_){}fire(r,"onsuccess",ks);});return r;},' +
+                  'add:function(v,k){return this.put(v,k);},' +
+                  'delete:function(k){var r=makeReq();var ks=String(k);track(function(){delete st[ks];notifyParent("remove",wireKey(dbName,sn,ks),null);fire(r,"onsuccess",undefined);});return r;},' +
+                  'clear:function(){var r=makeReq();track(function(){Object.keys(st).forEach(function(ks){delete st[ks];notifyParent("remove",wireKey(dbName,sn,ks),null);});fire(r,"onsuccess",undefined);});return r;},' +
+                  'getAll:function(){var r=makeReq();track(function(){fire(r,"onsuccess",Object.keys(st).map(function(ks){return st[ks];}));});return r;},' +
+                  'getAllKeys:function(){var r=makeReq();track(function(){fire(r,"onsuccess",Object.keys(st));});return r;},' +
+                  'count:function(){var r=makeReq();track(function(){fire(r,"onsuccess",Object.keys(st).length);});return r;},' +
+                  'openCursor:function(){' +
+                    'var r=makeReq();var keys=Object.keys(st);var idx=0;' +
+                    'function step(){' +
+                      'if(idx>=keys.length){fire(r,"onsuccess",null);return;}' +
+                      'var k=keys[idx];var cur={key:k,primaryKey:k,value:st[k],continue:function(){idx+=1;track(step);}};' +
+                      'fire(r,"onsuccess",cur);' +
+                    '}' +
+                    'track(step);return r;' +
+                  '}' +
+                '};' +
+              '};' +
+              'scheduleComplete();' +
+              'return tx;' +
+            '}' +
+          '};' +
+        '}' +
+        'return {' +
+          'open:function(name,version){' +
+            'var r=makeReq();var dbName=String(name||"default");var ver=Number(version)||1;' +
+            'Promise.resolve().then(function(){' +
+              'var existed=Boolean(dbs[dbName]);var dbObj=ensureDb(dbName);var oldVer=dbObj.version;' +
+              'var handle=makeDbHandle(dbName,dbObj);r.result=handle;' +
+              'if(!existed||ver>oldVer){dbObj.version=ver;if(typeof r.onupgradeneeded==="function"){try{r.onupgradeneeded({target:r,oldVersion:oldVer,newVersion:ver});}catch(_){}}}' +
+              'fire(r,"onsuccess",handle);' +
+            '});' +
+            'return r;' +
+          '},' +
+          'deleteDatabase:function(name){' +
+            'var r=makeReq();var dbName=String(name||"default");' +
+            'Promise.resolve().then(function(){' +
+              'var dbObj=dbs[dbName];if(dbObj){Object.keys(dbObj.stores).forEach(function(sn){Object.keys(dbObj.stores[sn]).forEach(function(ks){notifyParent("remove",wireKey(dbName,sn,ks),null);});});delete dbs[dbName];}' +
+              'fire(r,"onsuccess",undefined);' +
+            '});' +
+            'return r;' +
+          '}' +
+        '};' +
+      '}' +
       // 优先装在 window 实例上；某些 WebView 里 window 上的属性是只读 getter，
       // 退一步装到 Window.prototype 上，保证卡片脚本拿到的 localStorage 一定是垫片
       'var LS=createVirtualStorage(initialData,true),SS=createVirtualStorage({},false);' +
@@ -2491,6 +2623,7 @@
         'try{Object.defineProperty(Window.prototype,k,{get:function(){return v;},configurable:true,enumerable:true});}catch(__){}' +
       '}' +
       'install("localStorage",LS);install("sessionStorage",SS);' +
+      'if(typeof window.indexedDB==="undefined"||String(window.origin||"")==="null"){install("indexedDB",createVirtualIndexedDB(initialData));}' +
       '})();'
     );
   }
@@ -2576,7 +2709,7 @@
         registerButtons(frame, data.buttons);
       } else if (data.type === 'veyra-th-event-ack') {
         const job = pendingAcks.get(data.ticket);
-        if (job && job.event === data.event) job.ack(frame, data.ok === true);
+        if (job && job.event === data.event) job.ack(frame, data.ok === true, data);
       } else if (data.type === RESIZE_MSG_TYPE) {
         const rawH = Number(data.height);
         if (!Number.isFinite(rawH) || rawH <= 0) return;

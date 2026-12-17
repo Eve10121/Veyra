@@ -64,6 +64,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tavern_scripts": [],
     "tavern_scripts_enabled": True,
     "preset_scripts_enabled": True,
+    "ejs_enabled": True,
 }
 
 _ACTIVE_LOCK = threading.Lock()
@@ -536,6 +537,8 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg["tavern_scripts_enabled"] = bool(payload.get("tavern_scripts_enabled"))
     if "preset_scripts_enabled" in payload:
         cfg["preset_scripts_enabled"] = bool(payload.get("preset_scripts_enabled"))
+    if "ejs_enabled" in payload:
+        cfg["ejs_enabled"] = bool(payload.get("ejs_enabled"))
     if "tavern_scripts" in payload:
         raw_ts = payload.get("tavern_scripts")
         if not isinstance(raw_ts, list):

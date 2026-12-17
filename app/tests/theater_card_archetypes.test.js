@@ -233,3 +233,166 @@ test('范式 C（江念/柏宝书型）：流式生成期间扩展并发落盘�
   assert.equal(sess.messages[0].extra.bbs_leaf.summary, '首楼摘要');
   assert.equal(sess.messages[2].content, '完整首轮正文');
 });
+
+test('范式 B 扩展（都市春光脚本与 MVU 结算）：压缩 import、含 async function 的顶层 await、错误归属与 VARIABLE_UPDATE_ENDED 原地写回', async () => {
+  const sr = require('../web/static/theater/tavern-script-runner.js');
+
+  // 1. 压缩 import/export（无空格）必须识别为 module
+  assert.equal(sr.needsModuleScript("import{registerMvuSchema as r}from'https://example.com/mvu.js';"), true);
+  assert.equal(sr.needsModuleScript("import'https://example.com/bundle.js';"), true);
+
+  // 2. 同时定义 async function 且在文件末尾存在顶层 await 的脚本，必须识别为 module
+  const mixedAwaitSrc = [
+    'async function helper() { return await Promise.resolve(1); }',
+    'if (typeof waitGlobalInitialized === "function") await waitGlobalInitialized("Mvu");',
+  ].join('\n');
+  assert.equal(sr.needsModuleScript(mixedAwaitSrc), true);
+
+  // 3. 仅在 async function 内部使用 await 的普通脚本，不误判为 module
+  const classicAsyncSrc = 'async function helper() { const v = await Promise.resolve(1); return v; }';
+  assert.equal(sr.needsModuleScript(classicAsyncSrc), false);
+
+  // 4. 多脚本合帧时错误上报归属当前执行的脚本而非 scripts[0]
+  const html = sr.buildRunnerSrcdoc([
+    { id: 'sc_mvu', name: 'MVU基础脚本', content: "import 'https://example.com/mvu.js';" },
+    { id: 'sc_play', name: '玩法升级', content: mixedAwaitSrc },
+  ], { frameId: 'f_test', vue: false, yaml: false, lodash: false, virtualStorage: false, jquery: false });
+  assert.match(html, /window\.__veyraScriptId="sc_play";window\.__veyraScriptName="玩法升级"/);
+  assert.match(html, /var curId=window\.__veyraScriptId\|\|sid;var curName=window\.__veyraScriptName\|\|sname/);
+
+  // 5. mag_variable_update_ended 串行执行、支持 eventMakeLast，并把脚本原地改写的 stat_data 回传父页面
+  const acks = [];
+  const snap = {
+    cardId: 'card_b',
+    charName: '角色B',
+    userName: '玩家',
+    currentMessageId: 2,
+    lastMessageId: 2,
+    messages: [
+      { message_id: 0, role: 'assistant', message: '开场白', data: {} },
+      { message_id: 1, role: 'user', message: '开始', data: {} },
+      { message_id: 2, role: 'assistant', message: '正文', data: {} },
+    ],
+  };
+  const rt = rx.createTavernHelperRuntime(snap, (msg) => {
+    if (msg && msg.type === 'veyra-th-event-ack') acks.push(msg);
+  });
+  const order = [];
+  rt.eventMakeLast('mag_variable_update_ended', (vars) => {
+    order.push('last');
+    vars.stat_data._后置标记 = Boolean(vars.stat_data._行为选项);
+  });
+  rt.eventOn('mag_variable_update_ended', (vars) => {
+    order.push('options');
+    const m = rt.getChatMessages(-1)[0];
+    const reported = vars.stat_data.本轮上报 && vars.stat_data.本轮上报.行为选项;
+    if (reported) {
+      delete vars.stat_data.本轮上报.行为选项;
+      vars.stat_data._行为选项 = { 楼: Number(m.message_id), ...reported };
+    }
+  });
+  // 将 last 再次挪到队尾，验证 eventMakeLast 语义
+  const lastFn = (vars) => {
+    order.push('final');
+    vars.stat_data._最终确认 = vars.stat_data._行为选项 && vars.stat_data._行为选项.楼;
+  };
+  rt.eventMakeLast('mag_variable_update_ended', lastFn);
+
+  const initialVars = {
+    stat_data: {
+      本轮上报: {
+        行为选项: { 收: '方案1', 顺: '方案2', 进: '方案3', 岔: '方案4' },
+      },
+    },
+  };
+  await rt._dispatchWithAck({
+    event: 'mag_variable_update_ended',
+    ticket: 99,
+    returnPayload: true,
+    snapshot: snap,
+    args: [initialVars, true],
+  });
+
+  assert.equal(acks.length, 1);
+  assert.equal(acks[0].ok, true);
+  assert.equal(acks[0].mutated, true);
+  assert.deepEqual(acks[0].payload.stat_data._行为选项, {
+    楼: 2,
+    收: '方案1',
+    顺: '方案2',
+    进: '方案3',
+    岔: '方案4',
+  });
+  assert.equal(acks[0].payload.stat_data.本轮上报.行为选项, undefined);
+  assert.equal(acks[0].payload.stat_data._最终确认, 2);
+  assert.deepEqual(order, ['last', 'options', 'final']);
+});
+
+test('预设/沙盒虚拟 IndexedDB 垫片：支持 open/put/get/openCursor/delete 与重载回水，且不污染 localStorage', async () => {
+  const vm = require('vm');
+  const persisted = {};
+  function bootSandbox(seed) {
+    const code = rx.buildVirtualStorageShimCode('preset_fox', seed);
+    const win = {
+      origin: 'null',
+      parent: {
+        postMessage(msg) {
+          if (!msg || msg.type !== 'veyra-th-localstorage') return;
+          if (msg.op === 'set') persisted[msg.key] = msg.value;
+          else if (msg.op === 'remove') delete persisted[msg.key];
+        },
+      },
+    };
+    win.window = win;
+    const ctx = vm.createContext({
+      window: win,
+      Window: { prototype: {} },
+      Promise,
+      setTimeout,
+      clearTimeout,
+      encodeURIComponent,
+      decodeURIComponent,
+    });
+    vm.runInContext(code, ctx);
+    return win;
+  }
+
+  const w1 = bootSandbox({});
+  assert.ok(w1.indexedDB && typeof w1.indexedDB.open === 'function');
+  const db1 = await new Promise((resolve, reject) => {
+    const req = w1.indexedDB.open('fox_mem_db', 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('kv'); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  await new Promise((resolve) => {
+    const tx = db1.transaction('kv', 'readwrite');
+    const os = tx.objectStore('kv');
+    os.put('记忆片段A', 'k1');
+    os.put('记忆片段B', 'k2');
+    tx.oncomplete = resolve;
+  });
+  // localStorage 不应看到内部 __veyra_idb__: 键
+  assert.equal(w1.localStorage.length, 0);
+
+  // 模拟页面重载：从 persisted 回水
+  const w2 = bootSandbox({ ...persisted, normal_ls: 'hello' });
+  assert.equal(w2.localStorage.length, 1);
+  assert.equal(w2.localStorage.getItem('normal_ls'), 'hello');
+  const db2 = await new Promise((resolve) => {
+    const req = w2.indexedDB.open('fox_mem_db', 1);
+    req.onsuccess = () => resolve(req.result);
+  });
+  const scanned = {};
+  await new Promise((resolve) => {
+    const os = db2.transaction('kv', 'readonly').objectStore('kv');
+    const cReq = os.openCursor();
+    cReq.onsuccess = () => {
+      const cur = cReq.result;
+      if (!cur) { resolve(); return; }
+      scanned[cur.key] = cur.value;
+      cur.continue();
+    };
+  });
+  assert.deepEqual(scanned, { k1: '记忆片段A', k2: '记忆片段B' });
+});
