@@ -1,5 +1,5 @@
 {
-    "versionCode":  143,
+    "versionCode":  144,
     "versionName":  "0.4.13",
     "notes":  "v0.4.13：酒馆 1.19.1 深度兼容（P0/P1/P2 收口），新增 CharX/V3 安全资源导入、cl100k_base 精确 Token 计数、有界 STscript、双候选变量分槽与柏宝书在线/离线全链路修复"
 }

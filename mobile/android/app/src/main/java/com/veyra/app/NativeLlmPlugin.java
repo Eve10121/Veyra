@@ -120,15 +120,22 @@ public class NativeLlmPlugin extends Plugin {
                 conn.setConnectTimeout(15_000);
                 conn.setReadTimeout(120_000);
                 conn.setDoInput(true);
+                boolean hasUa = false;
                 if (headersObj != null) {
                     Iterator<String> keys = headersObj.keys();
                     while (keys.hasNext()) {
                         String k = keys.next();
                         String v = headersObj.optString(k, "");
                         if (k != null && !k.trim().isEmpty() && v != null && !v.isEmpty()) {
+                            if ("user-agent".equalsIgnoreCase(k.trim())) {
+                                hasUa = true;
+                            }
                             conn.setRequestProperty(k.trim(), v);
                         }
                     }
+                }
+                if (!hasUa) {
+                    conn.setRequestProperty("User-Agent", "Veyra/1.0");
                 }
                 if ("POST".equals(method) || "PUT".equals(method)) {
                     conn.setDoOutput(true);
@@ -157,7 +164,18 @@ public class NativeLlmPlugin extends Plugin {
                 call.resolve(res);
             } catch (Exception exc) {
                 Log.w(TAG, "原生 HTTP 请求异常：" + exc);
-                call.reject("无法连接电脑端：" + exc.getMessage());
+                String targetHost = "";
+                try {
+                    targetHost = new URL(urlStr).getHost();
+                } catch (Exception ignored) {
+                }
+                String detail = exc.getMessage() != null && !exc.getMessage().isEmpty()
+                        ? exc.getMessage()
+                        : exc.getClass().getSimpleName();
+                String prefix = (targetHost != null && !targetHost.isEmpty())
+                        ? ("网络请求失败（" + targetHost + "）：")
+                        : "网络请求失败：";
+                call.reject(prefix + detail);
             } finally {
                 if (conn != null) {
                     try {
@@ -188,15 +206,22 @@ public class NativeLlmPlugin extends Plugin {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "text/event-stream");
 
+            boolean hasUa = false;
             if (headersObj != null) {
                 Iterator<String> keys = headersObj.keys();
                 while (keys.hasNext()) {
                     String k = keys.next();
                     String v = headersObj.optString(k, "");
                     if (k != null && !k.trim().isEmpty() && v != null && !v.isEmpty()) {
+                        if ("user-agent".equalsIgnoreCase(k.trim())) {
+                            hasUa = true;
+                        }
                         conn.setRequestProperty(k.trim(), v);
                     }
                 }
+            }
+            if (!hasUa) {
+                conn.setRequestProperty("User-Agent", "Veyra/1.0");
             }
 
             byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
