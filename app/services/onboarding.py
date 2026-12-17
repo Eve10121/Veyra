@@ -149,6 +149,8 @@ def test(settings, *, request=None) -> dict:
         return {"ok": False, "status": 0, "message": "还没有填模型名"}
     base = (settings.base_url or "").rstrip("/")
     headers = {"Authorization": f"Bearer {key}"}
+    if "opencode.ai" in base.lower():
+        headers["x-opencode-session"] = "veyra"
 
     try:
         response = request("GET", base + BALANCE_PATH, headers=headers)

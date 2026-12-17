@@ -73,6 +73,8 @@ def fetch(
     key = (api_key or "").strip()
     if key:
         headers["Authorization"] = f"Bearer {key}"
+    if "opencode.ai" in base.lower():
+        headers["x-opencode-session"] = "veyra"
     try:
         response = request("GET", url, headers=headers)
     except Exception as exc:  # noqa: BLE001 - 网络/证书问题都变成可读提示

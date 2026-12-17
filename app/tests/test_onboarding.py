@@ -213,3 +213,21 @@ def test_payload_switches_provider_using_profile_or_rejects_missing_key():
         assert bad_res["ok"] is False
         assert "API Key" in bad_res["message"]
         assert empty_calls.calls == []
+
+
+def test_opencode_probe_includes_session_header():
+    seen_headers = []
+
+    def fake(method, url, *, json=None, headers=None):
+        seen_headers.append((method, url, dict(headers or {})))
+        if method == "GET":
+            return FakeResponse(404)
+        return FakeResponse(200, {"choices": [{"message": {"content": "ok"}}]})
+
+    res = onboarding.test(
+        _settings(base_url="https://opencode.ai/inference/go/openai/v1", model="deepseek-v4.1-flash"),
+        request=fake,
+    )
+    assert res["ok"] is True, res
+    assert len(seen_headers) == 2
+    assert seen_headers[1][2].get("x-opencode-session") == "veyra"
