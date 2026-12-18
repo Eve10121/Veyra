@@ -20,6 +20,7 @@
       setActiveTurnLog,
       getPanelEl,
       setPanel,
+      toBottom,
     } = ctx;
 
     const MAX_ATTACH = 4;
@@ -170,6 +171,8 @@
       setBusy(true);
       refreshTurnActions();
       showTyping(true, '');
+      // 用户主动发送新消息：恢复贴底跟随，立刻滚到底部。
+      if (typeof toBottom === 'function') toBottom(true);
       try {
         const resp = await fetch('/api/send', {
           method: 'POST',

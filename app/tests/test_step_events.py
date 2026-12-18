@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections import deque
 
+from agent_core.engine.context import Stimulus
 from agent_core.session import Conversation
 from services import chat_bridge
 from services import session_service
+from tests.support_agent import AgentHarness, FakeLLM
 
 
 def test_step_kind_maps_known_tools():
@@ -66,3 +68,23 @@ def test_conversation_roundtrip_keeps_steps():
     })
     assert conv.turns[0]["steps"][0]["kind"] == "shell"
     assert conv.to_dict()["turns"][0]["steps"][0]["label"] == "运行命令"
+
+
+async def test_post_images_note_reaches_model_but_not_history(make_settings):
+    note = chat_bridge.post_images_note(2)
+    assert "自动附带 2 张任务截图" in note
+    assert "不需要调用截图工具" in note
+    assert chat_bridge.post_images_note(0) == ""
+    llm = FakeLLM("结果和截图都发给你了")
+    harness = AgentHarness(make_settings(), llm)
+    stim = Stimulus(
+        session_key="private:20001",
+        text="（事件·明日方舟日常）日常跑完了",
+        extra_note=note,
+    )
+    reply = await harness.agent.turn(stim, harness.channel, harness.conversation())
+    assert reply.text == "结果和截图都发给你了"
+    prompt = llm.seen[0][-1]["content"]
+    assert isinstance(prompt, str) and "自动附带 2 张任务截图" in prompt
+    # 历史里只保留干净的事件文本，不把内部系统提示露给用户
+    assert "系统提示" not in harness.conversation().turns[0]["content"]

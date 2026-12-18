@@ -15,6 +15,7 @@ from pathlib import Path
 from agent_core.config import Settings
 from agent_core.embeddings import embedding_client
 from agent_core.engine.context import Stimulus
+from agent_core.engine.tool_breaker import ToolCircuitBreaker
 from agent_core.llm import LLMError, reset_stream_sink, set_stream_sink
 from agent_core.session import SessionStore
 
@@ -125,11 +126,40 @@ def step_args(call: dict) -> tuple[str, str]:
 
 def step_failed(note: object) -> bool:
     text = str(note or "").strip()
-    return text.startswith(("出错", "失败", "错误", "拒绝", "找不到", "Unknown tool", "Error"))
+    return text.startswith(
+        (
+            "出错",
+            "失败",
+            "错误",
+            "拒绝",
+            "找不到",
+            "没跑成",
+            "没跑起来",
+            "跑了一半",
+            "超时",
+            "Unknown tool",
+            "Error",
+        )
+    )
 
 
 def step_summary(note: object) -> str:
     return " ".join(str(note or "").split())[:200]
+
+
+def post_images_note(count: int) -> str:
+    """随主动播报附带截图时，给模型的当轮系统提示（不进历史）。"""
+    try:
+        n = int(count or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return ""
+    return (
+        f"（系统提示：这条消息已经自动附带 {n} 张任务截图，会随你的回复一起发给主人。"
+        "你不需要调用截图工具，直接告诉主人结果并说明截图已附上即可，"
+        "不要说自己没有截图工具或无法截屏。）"
+    )
 
 
 class WebChannel:
@@ -501,11 +531,13 @@ class Bridge:
                         ],
                     }
                 )
+            post_shots = [img for img in (post_images or []) if img]
             stim = Stimulus(
                 session_key=self.active_key,
                 text=text,
                 images=list(images or []),
                 channel="web",
+                extra_note=post_images_note(len(post_shots)),
             )
             self.emit({"type": "status", "state": "thinking"})
             self.note_pet_status("think")
@@ -568,6 +600,8 @@ class Bridge:
             original_run = getattr(tools, "run", None)
 
             if callable(original_run):
+                turn_breaker = ToolCircuitBreaker(is_failure=step_failed)
+
                 async def _narrated_run(call, stim, conversation=None):
                     function = call.get("function") if isinstance(call, dict) else {}
                     name = str((function or {}).get("name") or "工具")
@@ -576,6 +610,10 @@ class Bridge:
                         step_kind(name), name=name,
                         detail=brief or name, detail_full=full or brief,
                     )
+                    blocked_note = turn_breaker.check(call)
+                    if blocked_note:
+                        _finish_step(record, "error", step_summary(blocked_note))
+                        return (blocked_note, None, False)
                     try:
                         result = await original_run(call, stim, conversation)
                     except Exception as exc:  # noqa: BLE001 - 记一笔再原样抛给内核
@@ -587,6 +625,7 @@ class Bridge:
                         note = result
                     else:
                         note = ""
+                    turn_breaker.record(call, note)
                     _finish_step(
                         record, "error" if step_failed(note) else "done", step_summary(note)
                     )
@@ -1202,7 +1241,9 @@ class Bridge:
         return True, "", view, 200
 
     # —— 主动开口（扩展事件用）——
-    def proactive(self, text: str, source: str = "扩展") -> bool:
+    def proactive(self, text: str, source: str = "扩展", post_images: list[bytes] | None = None) -> bool:
+        if post_images:
+            return self._proactive.trigger(text, source=source, post_images=list(post_images))
         return self._proactive.trigger(text, source=source)
 
     # —— 首次引导（实现见 services/onboarding.py）——

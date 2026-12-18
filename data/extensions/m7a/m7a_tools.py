@@ -30,9 +30,11 @@ _APP = HERE.parents[2] / "app"
 if str(_APP) not in sys.path:
     sys.path.insert(0, str(_APP))
 
+from services import bg_tasks  # noqa: E402
 from services import chat_media  # noqa: E402
 from services.child_events import run_json_events  # noqa: E402
 from services.game_lock import (  # noqa: E402
+    cancel_run,
     claim,
     current,
     finish_run,
@@ -794,6 +796,11 @@ def _share_shot(ctx, conf: dict, record: dict) -> str:
     except Exception:  # noqa: BLE001
         logger.debug("截图存不进去", exc_info=True)
         return ""
+    capture = getattr(ctx, "_bg_capture", None)
+    if isinstance(capture, list):
+        # 后台任务：截图随最终摘要一起由 bg_tasks 主动播报并挂进会话
+        capture.append(bytes(data))
+        return url
     try:
         bridge.emit({"type": "image", "url": url})
     except Exception:  # noqa: BLE001
@@ -1012,8 +1019,12 @@ def _anti_retry_note() -> str:
     return "（不要自动重试或改走游戏队列，请直接把以上步骤结果告诉用户，由用户决定是否重跑。）"
 
 
-def m7a_daily(tasks: str = "", ctx=None) -> str:
-    """跑星铁日常（走 m7a.exe，按退出码判定成败）。"""
+def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
+    """跑星铁日常（走 m7a.exe，按退出码判定成败）。
+
+    交互聊天场景（ctx 带 bridge 且未传 sync=True）会把真正执行交给后台任务，
+    同步入口完成全部前置校验并立即返回；单测/非交互场景仍走原同步路径。
+    """
     conf = _cfg(ctx)
     # 同回合硬拦截：本回合已经真实跑过一次星铁日常，绝不再拉起第二次进程
     blocked = reentry_block(GAME, "m7a_daily")
@@ -1049,139 +1060,172 @@ def m7a_daily(tasks: str = "", ctx=None) -> str:
     if not ok:
         return why
 
-    try:
-        timeout_min = float(conf.get("timeout_min") or 60)
-        if updates:
-            # 更新要下载/替换文件（游戏补丁可能有几个 G），别套用日常那 60 分钟
-            timeout_min = max(timeout_min, 120.0)
-        timeout = timeout_min * 60
-        names = "、".join(TASK_NAMES.get(item, item) for item in wanted)
-        elevation = str(status.get("elevation") or "")
-        warn = "（会弹一次 UAC，需要点「是」）" if elevation == "uac" else ""
-        kind = "（更新类，可能要下载较大的文件）" if updates else ""
-        bridge = getattr(ctx, "bridge", None)
-        if bridge is not None:
-            try:
-                bridge.emit(
-                    {
-                        "type": "event",
-                        "source": "m7a",
-                        "text": f"开始跑星铁：{names}{kind}{warn}，跑完我把结果告诉你",
-                    }
+    timeout_min = float(conf.get("timeout_min") or 60)
+    if updates:
+        # 更新要下载/替换文件（游戏补丁可能有几个 G），别套用日常那 60 分钟
+        timeout_min = max(timeout_min, 120.0)
+    timeout = timeout_min * 60
+    names = "、".join(TASK_NAMES.get(item, item) for item in wanted)
+    elevation = str(status.get("elevation") or "")
+    warn = "（会弹一次 UAC，需要点「是」）" if elevation == "uac" else ""
+    kind = "（更新类，可能要下载较大的文件）" if updates else ""
+    bridge = getattr(ctx, "bridge", None)
+
+    def _worker(run_ctx, update_stage=None):
+        try:
+            if bridge is not None:
+                try:
+                    bridge.emit(
+                        {
+                            "type": "event",
+                            "source": "m7a",
+                            "text": f"开始跑星铁：{names}{kind}{warn}，跑完我把结果告诉你",
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            if callable(update_stage):
+                update_stage("正在运行 m7a.exe…")
+            started = time.time()
+            record: dict = {}
+
+            def on_event(ev: dict) -> None:
+                # 它的最后一行是「完整运行记录」；把带 status / run_id 的那条记下来
+                if "status" in ev or "run_id" in ev:
+                    record.clear()
+                    record.update(ev)
+
+            result = run_json_events(
+                [str(exe), *wanted, "--after-finish", "None", "--non-interactive", "--json"],
+                timeout=timeout,
+                on_event=on_event,
+                on_start=lambda pid: set_pid(GAME, pid),
+                cwd=str(exe.parent),
+                tail_lines=200,
+            )
+            elapsed_s = max(0.0, time.time() - started)
+            minutes = elapsed_s / 60
+
+            if result.timed_out:
+                _call(conf, ["--control", "current", "stop"], timeout=30)
+                timeout_note = (
+                    f"等了 {minutes:.0f} 分钟还没结束，已经让它停手（--control current stop）。"
+                    f"\n想跑更久就把「单次最长等待」调大（这次用的是 {timeout_min:.0f} 分钟"
+                    + ("，更新类下限 120 分钟）" if updates else "）")
                 )
-            except Exception:  # noqa: BLE001
-                pass
+                finish_run(
+                    GAME,
+                    exit_code=result.returncode if result.returncode is not None else -1,
+                    summary=timeout_note,
+                    elapsed_s=elapsed_s,
+                    status="timeout",
+                    tool="m7a_daily",
+                )
+                return {"text": timeout_note, "ok": False}
 
-        started = time.time()
-        record: dict = {}
+            if not record:
+                record = _newest_run(conf, started)
+            record_status = str(record.get("status") or "").strip()
+            record_completed = _record_marks_completed(record)
+            shot = _share_shot(run_ctx, conf, record)
+            shot_note = "\n（截图已经发到聊天里了）" if shot else ""
 
-        def on_event(ev: dict) -> None:
-            # 它的最后一行是「完整运行记录」；把带 status / run_id 的那条记下来
-            if "status" in ev or "run_id" in ev:
-                record.clear()
-                record.update(ev)
+            code = result.returncode
+            what = EXIT_TEXT.get(code, f"未知退出码 {code}")
+            if code == 0:
+                done = record.get("task") or names
+                status_note = ""
+                if record_status and not record_completed:
+                    status_note = (
+                        f"\n它的运行记录状态：{record_status}（与退出码 0 不一致，请一并告诉用户）。"
+                    )
+                text = (
+                    f"星铁日常跑完了，用时 {minutes:.1f} 分钟（退出码 0）。任务：{done}。"
+                    + status_note
+                    + (f"\n它的记录：{_finished_at(record)}" if _finished_at(record) else "")
+                    + shot_note
+                )
+                finish_run(
+                    GAME,
+                    exit_code=0,
+                    summary=text,
+                    elapsed_s=elapsed_s,
+                    status=record_status or "success",
+                    tool="m7a_daily",
+                )
+                return {"text": text, "ok": True}
 
-        result = run_json_events(
-            [str(exe), *wanted, "--after-finish", "None", "--non-interactive", "--json"],
-            timeout=timeout,
-            on_event=on_event,
-            on_start=lambda pid: set_pid(GAME, pid),
-            cwd=str(exe.parent),
-            tail_lines=200,
-        )
-        elapsed_s = max(0.0, time.time() - started)
-        minutes = elapsed_s / 60
-
-        if result.timed_out:
-            _call(conf, ["--control", "current", "stop"], timeout=30)
-            timeout_note = (
-                f"等了 {minutes:.0f} 分钟还没结束，已经让它停手（--control current stop）。"
-                f"\n想跑更久就把「单次最长等待」调大（这次用的是 {timeout_min:.0f} 分钟"
-                + ("，更新类下限 120 分钟）" if updates else "）")
-            )
-            finish_run(
-                GAME,
-                exit_code=result.returncode if result.returncode is not None else -1,
-                summary=timeout_note,
-                elapsed_s=elapsed_s,
-                status="timeout",
-                tool="m7a_daily",
-            )
-            return timeout_note
-
-        if not record:
-            record = _newest_run(conf, started)
-        record_status = str(record.get("status") or "").strip()
-        record_completed = _record_marks_completed(record)
-        shot = _share_shot(ctx, conf, record)
-        shot_note = "\n（截图已经发到聊天里了）" if shot else ""
-
-        code = result.returncode
-        what = EXIT_TEXT.get(code, f"未知退出码 {code}")
-        if code == 0:
-            done = record.get("task") or names
-            status_note = ""
-            if record_status and not record_completed:
-                status_note = (
-                    f"\n它的运行记录状态：{record_status}（与退出码 0 不一致，请一并告诉用户）。"
+            detail = str(record.get("error") or record.get("reason") or "").strip()
+            steps_note = _record_steps_note(record)
+            tail = result.tail[-3:] if result.tail else []
+            if record_completed:
+                # 退出码非 0，但运行记录明确标记核心任务已完成（多半是收尾/非致命警告）
+                head = (
+                    f"星铁日常核心任务已经跑完，但进程退出码非 0"
+                    f"（退出码 {code}：{what}，运行记录状态：{record_status}），"
+                    f"用时 {minutes:.1f} 分钟。"
+                )
+                status_line = (
+                    f"\n它的运行记录状态：{record_status}（与退出码 {code} 不一致，"
+                    "可能只是收尾或非致命警告导致，别把它笼统说成任务失败）。"
+                )
+            else:
+                head = f"没跑成（退出码 {code}：{what}），用时 {minutes:.1f} 分钟。"
+                status_line = (
+                    f"\n它的运行记录状态：{record_status}。" if record_status else ""
                 )
             text = (
-                f"星铁日常跑完了，用时 {minutes:.1f} 分钟（退出码 0）。任务：{done}。"
-                + status_note
-                + (f"\n它的记录：{_finished_at(record)}" if _finished_at(record) else "")
+                head
+                + status_line
+                + (f"\n它给的原因：{detail}" if detail else "")
+                + (f"\n步骤结果：{steps_note}" if steps_note else "")
+                + (f"\n最后几行：{' / '.join(item.strip() for item in tail if item.strip())[:300]}" if tail else "")
                 + shot_note
             )
+            # 真跑起来了（超过数十秒，或已有步骤结果）时，明确禁止模型自动重试/绕道队列
+            if elapsed_s >= _LONG_RUN_SECONDS or steps_note or record_completed:
+                text += "\n" + _anti_retry_note()
             finish_run(
                 GAME,
-                exit_code=0,
+                exit_code=code,
                 summary=text,
                 elapsed_s=elapsed_s,
-                status=record_status or "success",
+                status=record_status or ("completed" if record_completed else "failed"),
                 tool="m7a_daily",
             )
-            return text
+            return {"text": text, "ok": False}
+        finally:
+            release(GAME)
 
-        detail = str(record.get("error") or record.get("reason") or "").strip()
-        steps_note = _record_steps_note(record)
-        tail = result.tail[-3:] if result.tail else []
-        if record_completed:
-            # 退出码非 0，但运行记录明确标记核心任务已完成（多半是收尾/非致命警告）
-            head = (
-                f"星铁日常核心任务已经跑完，但进程退出码非 0"
-                f"（退出码 {code}：{what}，运行记录状态：{record_status}），"
-                f"用时 {minutes:.1f} 分钟。"
+    if bg_tasks.should_defer(ctx, sync):
+        images: list[bytes] = []
+        worker_ctx = bg_tasks.background_ctx(ctx, images)
+
+        def _bg_worker(update_stage):
+            result = _worker(worker_ctx, update_stage)
+            result["images"] = images
+            return result
+
+        try:
+            task = bg_tasks.start(
+                "game_daily",
+                "星铁日常",
+                _bg_worker,
+                game=GAME,
+                cancel_fn=lambda: m7a_stop(ctx),
+                bridge=bridge,
             )
-            status_line = (
-                f"\n它的运行记录状态：{record_status}（与退出码 {code} 不一致，"
-                "可能只是收尾或非致命警告导致，别把它笼统说成任务失败）。"
-            )
-        else:
-            head = f"没跑成（退出码 {code}：{what}），用时 {minutes:.1f} 分钟。"
-            status_line = (
-                f"\n它的运行记录状态：{record_status}。" if record_status else ""
-            )
-        text = (
-            head
-            + status_line
-            + (f"\n它给的原因：{detail}" if detail else "")
-            + (f"\n步骤结果：{steps_note}" if steps_note else "")
-            + (f"\n最后几行：{' / '.join(item.strip() for item in tail if item.strip())[:300]}" if tail else "")
-            + shot_note
+        except Exception as exc:  # noqa: BLE001 - 后台线程起不来要把锁还回去
+            cancel_run(GAME)
+            release(GAME)
+            return f"后台启动星铁日常失败：{exc}"
+        return (
+            f"已在后台启动星铁日常（任务编号 #{task['task_id']}），跑完后会自动把结果和截图发到聊天里；"
+            "这期间可以正常聊别的，不需要等待或重复调用。"
         )
-        # 真跑起来了（超过数十秒，或已有步骤结果）时，明确禁止模型自动重试/绕道队列
-        if elapsed_s >= _LONG_RUN_SECONDS or steps_note or record_completed:
-            text += "\n" + _anti_retry_note()
-        finish_run(
-            GAME,
-            exit_code=code,
-            summary=text,
-            elapsed_s=elapsed_s,
-            status=record_status or ("completed" if record_completed else "failed"),
-            tool="m7a_daily",
-        )
-        return text
-    finally:
-        release(GAME)
+
+    result = _worker(ctx, None)
+    return str(result.get("text") or "")
 
 
 def m7a_stop(ctx=None) -> str:

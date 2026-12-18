@@ -27,6 +27,7 @@ logger = logging.getLogger("ext.maa")
 # 公共游戏锁在 app\services\game_lock.py。宿主进程里 app\ 本来就在 sys.path 上；
 # 单独跑这个文件（调试/自测）时把仓库根的 app\ 补进去。
 try:
+    from services import bg_tasks  # noqa: E402
     from services.game_lock import (  # noqa: E402
         alive,
         cancel_run,
@@ -41,6 +42,7 @@ try:
     )
 except ImportError:  # pragma: no cover - 只在脱离宿主单独跑时走这里
     sys.path.insert(0, str(HERE.parents[2] / "app"))
+    from services import bg_tasks  # noqa: E402
     from services.game_lock import (  # noqa: E402
         alive,
         cancel_run,
@@ -585,6 +587,10 @@ def _share_shot(ctx, conf: dict) -> str:
     except Exception:  # noqa: BLE001
         logger.debug("保存截图失败", exc_info=True)
         return ""
+    capture = getattr(ctx, "_bg_capture", None) if ctx is not None else None
+    if isinstance(capture, list):
+        capture.append(bytes(png))
+        return url
     bridge = getattr(ctx, "bridge", None) if ctx is not None else None
     if bridge is not None:
         try:
@@ -659,7 +665,7 @@ def _sync_connect(conf: dict, maa_dir: str) -> None:
         pass
 
 
-def maa_daily(tasks: str = "", ctx=None) -> str:
+def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
     conf = _cfg(ctx)
     # 同回合硬拦截：本回合已经真实跑过明日方舟日常，绝不再拉起第二次进程
     blocked = reentry_block(GAME, "maa_daily")
@@ -736,167 +742,205 @@ def maa_daily(tasks: str = "", ctx=None) -> str:
     user_dir = str((ctx.path("core") if ctx is not None else HERE / "data" / "core"))
 
     cmd = _build_cmd(conf, status=False, tasks=tasks or "", user_dir=user_dir)
-    started = time.time()
+    bridge = getattr(ctx, "bridge", None) if ctx is not None else None
 
-    env = dict(os.environ)
-    env["PYTHONIOENCODING"] = "utf-8"
-    try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", env=env, creationflags=CREATE_NO_WINDOW,
-        )
-    except Exception as exc:  # noqa: BLE001
-        cancel_run(GAME)
-        release(GAME)
-        return f"起不了 MAA 子进程：{exc}"
-    set_pid(GAME, proc.pid)
-
-    # 立刻在对话里留一句"开跑了"：maa_daily 是同步阻塞的，一轮要跑十几分钟，
-    # 不先说一声，页面上就是十几分钟的"正在输入"（2026-11-18 用户反馈）。
-    try:
-        bridge = getattr(ctx, "bridge", None) if ctx is not None else None
-        if bridge is not None:
-            names = step_names([part for part in (tasks or "").split(",") if part])
-            bridge.emit(
-                {
-                    "type": "event",
-                    "source": "maa",
-                    "text": (
-                        f"开始跑明日方舟日常（{names or '全部'}），大概十几分钟，"
-                        "跑完我把结果告诉你"
-                    ),
-                }
-            )
-    except Exception:  # noqa: BLE001 - 通知失败不能影响跑日常
-        pass
-
-    log_tail: list[str] = []
-    lines: "queue.Queue[str]" = queue.Queue()
-
-    def _pump():
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            lines.put(line)
-        lines.put("")
-
-    pump = threading.Thread(target=_pump, daemon=True)
-    pump.start()
-
-    added: list[str] = []
-    resolved: dict[str, dict] = {}
-    completed = False
-    fatal = ""
-    last_event = ""
-    battles = 0
-
-    def _apply(ev: dict) -> bool:
-        """处理 runner 的一行事件。返回 True = 该停了（fatal）。"""
-        nonlocal completed, fatal, last_event, battles
-        kind = ev.get("t")
-        if kind == "task_added":
-            added.append(str(ev.get("name")))
-        elif kind == "params":
-            # runner 回传的最终参数（含从 MAA App 读到的）——用来回答"到底跟没跟 MAA 一致"
-            name = str(ev.get("name") or "")
-            if name:
-                resolved[name] = ev.get("params") or {}
-        elif kind == "done":
-            # 只升不降：cb 里已经看到完成信号时，别被一条说 false 的 done 覆盖回去
-            completed = completed or bool(ev.get("completed"))
-            seen = ev.get("battles")
-            try:
-                if seen:
-                    battles = int(seen)
-            except (TypeError, ValueError):
-                pass
-        elif kind == "fatal":
-            fatal = str(ev.get("msg") or "")
-        elif kind == "cb":
-            data = ev.get("data") or {}
-            if isinstance(data, dict):
-                what = str(data.get("what") or "")
-                chain = str(data.get("taskchain") or "")
-                # 兜底信号：核心宣布全部完成（code 3 / 带 finished_tasks）。
-                # 2026-11-21 之前这里判的是 what == "AllTasksCompleted"，那个字段不存在（见上方常量）。
-                if _all_tasks_completed(ev.get("code"), data):
-                    completed = True
-                won = _finished_battles(data)
-                if won:
-                    battles = won
-                if chain and what:
-                    last_event = f"{chain}:{what}"
-        if len(log_tail) < 40:
-            log_tail.append(json.dumps(ev, ensure_ascii=False)[:400])
-        return bool(fatal)
-
-    timed_out = _collect_events(proc, lines, pump, timeout, _apply)
-
-    if timed_out:
+    def _worker(run_ctx, update_stage=None):
+        started = time.time()
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
         try:
-            proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        proc.wait(timeout=15)
-    except Exception:  # noqa: BLE001
-        pass
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    encoding="utf-8", errors="replace", env=env, creationflags=CREATE_NO_WINDOW,
+                )
+            except Exception as exc:  # noqa: BLE001
+                cancel_run(GAME)
+                return {"text": f"起不了 MAA 子进程：{exc}", "ok": False}
+            set_pid(GAME, proc.pid)
 
-    minutes = (time.time() - started) / 60
-    elapsed_s = minutes * 60
-    if fatal:
-        run_exit, run_status, run_summary = 1, "failed", f"没跑起来：{fatal}"
-    elif timed_out:
-        run_exit, run_status, run_summary = -1, "timeout", f"跑了 {minutes:.1f} 分钟还没结束"
-    elif completed:
-        run_exit, run_status, run_summary = 0, "success", f"日常跑完了，用时 {minutes:.1f} 分钟。"
-    else:
-        run_exit, run_status, run_summary = 1, "failed", f"跑了一半就停了，用时 {minutes:.1f} 分钟。"
-    finish_run(
-        GAME,
-        exit_code=run_exit,
-        summary=run_summary,
-        elapsed_s=elapsed_s,
-        status=run_status,
-        tool="maa_daily",
-    )
-    release(GAME)
+            # 立刻在对话里留一句"开跑了"：一轮要跑十几分钟，
+            # 不先说一声，页面上就是十几分钟的"正在输入"（2026-11-18 用户反馈）。
+            try:
+                if bridge is not None:
+                    names = step_names([part for part in (tasks or "").split(",") if part])
+                    bridge.emit(
+                        {
+                            "type": "event",
+                            "source": "maa",
+                            "text": (
+                                f"开始跑明日方舟日常（{names or '全部'}），大概十几分钟，"
+                                "跑完我把结果告诉你"
+                            ),
+                        }
+                    )
+            except Exception:  # noqa: BLE001 - 通知失败不能影响跑日常
+                pass
+            if callable(update_stage):
+                update_stage("正在运行 MAA…")
 
-    # 跑完/失败都截一张（2026-11-20 用户要求："像 MAA App 那样截个图给我"）
-    shot = _share_shot(ctx, conf)
-    shot_note = "\n（截图已经发到聊天里了）" if shot else ""
+            log_tail: list[str] = []
+            lines: "queue.Queue[str]" = queue.Queue()
 
-    params_note = _params_note(resolved)
-    if fatal:
+            def _pump():
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    lines.put(line)
+                lines.put("")
+
+            pump = threading.Thread(target=_pump, daemon=True)
+            pump.start()
+
+            added: list[str] = []
+            resolved: dict[str, dict] = {}
+            completed = False
+            fatal = ""
+            last_event = ""
+            battles = 0
+
+            def _apply(ev: dict) -> bool:
+                """处理 runner 的一行事件。返回 True = 该停了（fatal）。"""
+                nonlocal completed, fatal, last_event, battles
+                kind = ev.get("t")
+                if kind == "task_added":
+                    added.append(str(ev.get("name")))
+                elif kind == "params":
+                    # runner 回传的最终参数（含从 MAA App 读到的）——用来回答"到底跟没跟 MAA 一致"
+                    name = str(ev.get("name") or "")
+                    if name:
+                        resolved[name] = ev.get("params") or {}
+                elif kind == "done":
+                    # 只升不降：cb 里已经看到完成信号时，别被一条说 false 的 done 覆盖回去
+                    completed = completed or bool(ev.get("completed"))
+                    seen = ev.get("battles")
+                    try:
+                        if seen:
+                            battles = int(seen)
+                    except (TypeError, ValueError):
+                        pass
+                elif kind == "fatal":
+                    fatal = str(ev.get("msg") or "")
+                elif kind == "cb":
+                    data = ev.get("data") or {}
+                    if isinstance(data, dict):
+                        what = str(data.get("what") or "")
+                        chain = str(data.get("taskchain") or "")
+                        # 兜底信号：核心宣布全部完成（code 3 / 带 finished_tasks）。
+                        # 2026-11-21 之前这里判的是 what == "AllTasksCompleted"，那个字段不存在（见上方常量）。
+                        if _all_tasks_completed(ev.get("code"), data):
+                            completed = True
+                        won = _finished_battles(data)
+                        if won:
+                            battles = won
+                        if chain and what:
+                            last_event = f"{chain}:{what}"
+                if len(log_tail) < 40:
+                    log_tail.append(json.dumps(ev, ensure_ascii=False)[:400])
+                return bool(fatal)
+
+            timed_out = _collect_events(proc, lines, pump, timeout, _apply)
+
+            if timed_out:
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                proc.wait(timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
+
+            minutes = (time.time() - started) / 60
+            elapsed_s = minutes * 60
+            if fatal:
+                run_exit, run_status, run_summary = 1, "failed", f"没跑起来：{fatal}"
+            elif timed_out:
+                run_exit, run_status, run_summary = -1, "timeout", f"跑了 {minutes:.1f} 分钟还没结束"
+            elif completed:
+                run_exit, run_status, run_summary = 0, "success", f"日常跑完了，用时 {minutes:.1f} 分钟。"
+            else:
+                run_exit, run_status, run_summary = 1, "failed", f"跑了一半就停了，用时 {minutes:.1f} 分钟。"
+            finish_run(
+                GAME,
+                exit_code=run_exit,
+                summary=run_summary,
+                elapsed_s=elapsed_s,
+                status=run_status,
+                tool="maa_daily",
+            )
+
+            # 跑完/失败都截一张（2026-11-20 用户要求："像 MAA App 那样截个图给我"）
+            shot = _share_shot(run_ctx, conf)
+            shot_note = "\n（截图已经发到聊天里了）" if shot else ""
+
+            params_note = _params_note(resolved)
+            if fatal:
+                text = (
+                    f"没跑起来：{fatal}\n（用时 {minutes:.1f} 分钟，一步都没做）" + shot_note
+                )
+                return {"text": text, "ok": False}
+            if timed_out:
+                text = (
+                    f"跑了 {minutes:.1f} 分钟还没结束，已按超时停手（配置 timeout_min={timeout_min}）。"
+                    f"已加上：{step_names(added)}。最后状态：{event_text(last_event)}{skipped_note}"
+                    + (f"\n{params_note}" if params_note else "")
+                    + shot_note
+                )
+                return {"text": text, "ok": False}
+            if completed:
+                won = f"，刷了 {battles} 场" if battles else ""
+                text = (
+                    f"日常跑完了，用时 {minutes:.1f} 分钟。"
+                    f"执行的步骤：{step_names(added)}{won}。{skipped_note}"
+                    + "要更细的日志我可以去 core 目录翻。"
+                    # 参数放最后并另起一行：以前排在「要更细的…」前面，两条都没换行，
+                    # 拼出来是「…本次参数：刷图 TL-9要更细的日志…」（2026-11-21 实测）
+                    + (f"\n{params_note}" if params_note else "")
+                    + shot_note
+                )
+                return {"text": text, "ok": True}
+            # 进程自己退了但没收到 AllTasksCompleted
+            detail = "；".join(log_tail[-3:]) if log_tail else ""
+            won = f"，刷了 {battles} 场" if battles else ""
+            text = (
+                f"跑了一半就停了，用时 {minutes:.1f} 分钟。已加上：{step_names(added)}{won}；"
+                f"最后状态：{event_text(last_event)}。底层最后几行：{detail[:400]}"
+                + (f"\n{params_note}" if params_note else "")
+                + shot_note
+            )
+            return {"text": text, "ok": False}
+        finally:
+            release(GAME)
+
+    if bg_tasks.should_defer(ctx, sync):
+        images: list[bytes] = []
+        worker_ctx = bg_tasks.background_ctx(ctx, images)
+
+        def _bg_worker(update_stage):
+            result = _worker(worker_ctx, update_stage)
+            result["images"] = images
+            return result
+
+        try:
+            task = bg_tasks.start(
+                "game_daily",
+                "明日方舟日常",
+                _bg_worker,
+                game=GAME,
+                cancel_fn=lambda: maa_stop(ctx),
+                bridge=bridge,
+            )
+        except Exception as exc:  # noqa: BLE001 - 后台线程起不来要把锁还回去
+            cancel_run(GAME)
+            release(GAME)
+            return f"后台启动明日方舟日常失败：{exc}"
         return (
-            f"没跑起来：{fatal}\n（用时 {minutes:.1f} 分钟，一步都没做）" + shot_note
+            f"已在后台启动明日方舟日常（任务编号 #{task['task_id']}），跑完后会自动把结果和截图发到聊天里；"
+            "这期间可以正常聊别的，不需要等待或重复调用。"
         )
-    if timed_out:
-        return (
-            f"跑了 {minutes:.1f} 分钟还没结束，已按超时停手（配置 timeout_min={timeout_min}）。"
-            f"已加上：{step_names(added)}。最后状态：{event_text(last_event)}{skipped_note}"
-            + (f"\n{params_note}" if params_note else "")
-            + shot_note
-        )
-    if completed:
-        won = f"，刷了 {battles} 场" if battles else ""
-        return (
-            f"日常跑完了，用时 {minutes:.1f} 分钟。"
-            f"执行的步骤：{step_names(added)}{won}。{skipped_note}"
-            + "要更细的日志我可以去 core 目录翻。"
-            # 参数放最后并另起一行：以前排在「要更细的…」前面，两条都没换行，
-            # 拼出来是「…本次参数：刷图 TL-9要更细的日志…」（2026-11-21 实测）
-            + (f"\n{params_note}" if params_note else "")
-            + shot_note
-        )
-    # 进程自己退了但没收到 AllTasksCompleted
-    detail = "；".join(log_tail[-3:]) if log_tail else ""
-    won = f"，刷了 {battles} 场" if battles else ""
-    return (
-        f"跑了一半就停了，用时 {minutes:.1f} 分钟。已加上：{step_names(added)}{won}；"
-        f"最后状态：{event_text(last_event)}。底层最后几行：{detail[:400]}"
-        + (f"\n{params_note}" if params_note else "")
-        + shot_note
-    )
+
+    result = _worker(ctx, None)
+    return str(result.get("text") or "")
 
 
 def maa_stop(ctx=None) -> str:

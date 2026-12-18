@@ -36,6 +36,8 @@
       setSkipSessionReload,
       getTtsMode,
       clearTypingRow,
+      handleBgTask,
+      loadBgTasks,
     } = ctx;
 
     function handle(ev) {
@@ -79,6 +81,10 @@
       if (ev.type === 'event') {
         // 扩展事件（到点提醒等）：单独一行，再等她用自己的口吻回
         addSystemNote(ev.source || '扩展', ev.text || '');
+        return;
+      }
+      if (ev.type === 'bg_task') {
+        if (typeof handleBgTask === 'function') handleBgTask(ev);
         return;
       }
       if (ev.type === 'session') {
@@ -128,13 +134,21 @@
       }
       if (ev.type === 'tool') {
         clearStreamRow();
-        pushTurnStep({
-          kind: 'tool',
-          label: '工具调用',
-          name: ev.name || '',
-          detail: ev.name || '',
-          status: 'running',
-        });
+        const name = ev.name || '';
+        const active = getActiveTurnLog();
+        const already = active.some(
+          (entry) => entry && entry.name === name && entry.status === 'running'
+        );
+        if (!already) {
+          pushTurnStep({
+            kind: 'tool',
+            label: '工具调用',
+            name,
+            detail: name,
+            status: 'running',
+            at: Date.now() / 1000,
+          });
+        }
         showTyping(true);
         return;
       }
@@ -160,7 +174,7 @@
         if (touchLike()) {
           // 手机端别 focus：会重新拉起软键盘，把刚到的回复顶到屏幕外
           input.blur();
-          setTimeout(() => toBottom(true), 120);  // 等键盘收完再滚到底
+          setTimeout(() => toBottom(), 120);  // 等键盘收完再按跟随状态贴底
         } else {
           input.focus();
         }
@@ -227,7 +241,10 @@
       dropEvents();
       const mine = new EventSource('/api/events');
       es = mine;
-      mine.onopen = () => { banner.classList.remove('show'); };
+      mine.onopen = () => {
+        banner.classList.remove('show');
+        if (typeof loadBgTasks === 'function') void loadBgTasks();
+      };
       mine.onmessage = (e) => {
         if (mine !== es) return; // 旧连接残留的帧别往里灌
         try { handle(JSON.parse(e.data)); } catch (_) { /* 忽略坏帧 */ }
@@ -275,6 +292,7 @@
         banner.classList.remove('show');
         await loadHistory();
         await refreshMeta();
+        if (typeof loadBgTasks === 'function') await loadBgTasks();
         // 后台那一轮要是已经说完了，「正在输入」和发送键的禁用得跟着松开
         try {
           const d = await (await fetch('/api/sessions')).json();

@@ -420,6 +420,8 @@ main::-webkit-scrollbar-thumb:hover,
   align-items: center;
   gap: 10px;
   padding: 12px 18px;
+  max-width: calc(100% - 56px);
+  min-width: 0;
 }
 .dots {
   display: inline-flex;
@@ -556,14 +558,45 @@ main::-webkit-scrollbar-thumb:hover,
 
 .live-progress {
   margin: 0;
+  flex: 1 1 auto;
+  max-width: 100%;
+  min-width: 0;
 }
 .live-progress summary {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
   cursor: pointer;
   list-style: none;
   user-select: none;
+}
+.live-progress summary .dots {
+  flex: none;
+}
+.live-progress summary .doing {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-progress summary .live-count {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.live-progress .proc-head {
+  flex-wrap: wrap;
+}
+.live-progress .proc-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .live-progress summary::-webkit-details-marker {
   display: none;
@@ -1193,5 +1226,197 @@ footer.drop-target .composer {
 }
 .modal.update-modal .actions button[hidden] {
   display: none;
+}
+
+/* ── 伙伴模式：后台任务顶部运行条（2026-12-18）────────────────── */
+.bg-task-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: calc(100% - 32px);
+  max-width: 920px;
+  margin: 10px auto 0;
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--card-bg) 88%, transparent);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  --enter-y: -8px;
+  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+  z-index: 8;
+}
+.bg-task-bar[hidden] {
+  display: none !important;
+}
+.bg-task-bar.is-leaving {
+  animation: veyra-fade-in var(--duration-fast) var(--ease-smooth) reverse both;
+  pointer-events: none;
+}
+.app:has(#log[hidden]) .bg-task-bar {
+  display: none;
+}
+.bg-task-icon {
+  flex: none;
+  width: 18px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1;
+}
+.bg-task-title {
+  flex: none;
+  max-width: 32%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text);
+}
+.bg-task-stage {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.bg-task-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.bg-task-stop {
+  flex: none;
+  height: 26px;
+  min-height: 0;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    border-color var(--duration-fast) var(--ease-smooth),
+    color var(--duration-fast) var(--ease-smooth);
+}
+.bg-task-stop:active {
+  transform: scale(0.96);
+}
+@media (hover: hover) {
+  .bg-task-stop:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+/* ── 伙伴模式：流式防抢滚动的「回到底部」悬浮胶囊（2026-12-18）── */
+.chat-scroll-bottom {
+  position: absolute;
+  right: clamp(20px, 5vw, 64px);
+  bottom: 112px;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-height: 0;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--card-bg) 92%, transparent);
+  backdrop-filter: blur(12px);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  --enter-y: 8px;
+  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+  transition:
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    border-color var(--duration-fast) var(--ease-smooth),
+    color var(--duration-fast) var(--ease-smooth);
+}
+.chat-scroll-bottom[hidden] {
+  display: none !important;
+}
+.chat-scroll-bottom:active {
+  transform: scale(0.96);
+}
+@media (hover: hover) {
+  .chat-scroll-bottom:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    transform: translateY(-1px);
+  }
+}
+@media (max-width: 600px) {
+  .bg-task-bar {
+    width: calc(100% - 20px);
+    margin-top: 8px;
+    padding: 6px 9px;
+    gap: 6px;
+  }
+  .bg-task-title {
+    max-width: 38%;
+  }
+  .chat-scroll-bottom {
+    right: 16px;
+    bottom: 98px;
+  }
+}
+
+/* ── 过程栏：执行中步骤呼吸点、实时秒表与状态图标（2026-12-18）── */
+.proc-state {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+}
+.proc-step.is-done .proc-state {
+  color: var(--good);
+}
+.proc-step.is-error .proc-state {
+  color: #d9534f;
+}
+.proc-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-bright);
+  animation: procDotBreath 1.2s ease-in-out infinite;
+}
+@keyframes procDotBreath {
+  0%, 100% {
+    opacity: 0.32;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+.proc-step.is-running .proc-meta {
+  color: var(--accent);
+}
+.live-count {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.live-progress summary .live-count {
+  min-width: 0;
 }
 

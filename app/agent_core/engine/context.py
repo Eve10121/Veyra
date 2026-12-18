@@ -27,6 +27,8 @@ class Stimulus:
     # 渠道层根据「/think on」算出来的：这一轮要不要常开思考
     think: bool = False
     raw: Any = None  # 渠道原始事件，给工具用
+    # 只给模型看的当轮附注（不写进历史/不改变页面展示），例如「系统已自动附带截图」
+    extra_note: str = ""
 
 
 @dataclass

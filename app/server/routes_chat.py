@@ -10,9 +10,10 @@ import json
 import logging
 import queue
 import threading
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from paths import WEB_DIR
+from services import bg_tasks
 from services import chat_media
 from services import usage as usage_service
 
@@ -53,6 +54,8 @@ def register(router) -> None:
     router.get("/api/usage")(usage_view)
     router.get("/api/tools")(tools)
     router.get("/api/events")(events)
+    router.get("/api/bg-tasks")(bg_task_list)
+    router.prefix("/api/bg-tasks/")(bg_task_action)
     router.post("/api/send")(send)
     router.post("/api/regenerate")(regenerate)
     router.post("/api/cancel")(cancel)
@@ -175,6 +178,35 @@ def events(handler) -> None:
         pass
     finally:
         bridge.unlisten(channel)
+
+
+# —— 后台任务（长耗时工具运行条）——
+
+
+def bg_task_list(handler) -> None:
+    json_reply(handler, {"ok": True, "tasks": bg_tasks.list_active()})
+
+
+def bg_task_action(handler) -> None:
+    path = handler.path.split("?", 1)[0]
+    prefix = "/api/bg-tasks/"
+    suffix = "/stop"
+    if handler.command.upper() != "POST" or not path.startswith(prefix) or not path.endswith(suffix):
+        handler.send_error(404)
+        return
+    task_id = unquote(path[len(prefix) : -len(suffix)].strip("/"))
+    ok, message = bg_tasks.stop(task_id)
+    if ok:
+        status = 200
+    elif "没有这个" in message or "缺少" in message:
+        status = 404
+    else:
+        status = 409
+    json_reply(
+        handler,
+        {"ok": ok, "message": message, "tasks": bg_tasks.list_active()},
+        status,
+    )
 
 
 # —— POST ——

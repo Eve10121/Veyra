@@ -29,6 +29,7 @@ from .context import (
 from .persona import Persona
 from .pre_actions import PreActions
 from .memory import Memory
+from .tool_breaker import ToolCircuitBreaker
 from .tools import ToolRegistry
 
 logger = logging.getLogger("veyra.agent")
@@ -83,6 +84,9 @@ class Agent:
 
         # 2. 拼这一轮的 user content
         content = ctx.with_time(text, settings)
+        extra_note = str(getattr(stim, "extra_note", "") or "").strip()
+        if extra_note:
+            content = f"{content}\n{extra_note}"
         # 这一轮做过的事（自动执行 + 工具调用），只活在这一次 turn 里
         actions: list[tuple[str, str]] = []
         auto_note = await self.pre.auto_power(stim, text, conversation, actions)
@@ -316,6 +320,18 @@ class Agent:
         shots = 0
         nudged = False
         acted = False
+
+        def _tool_failed(note):
+            try:
+                from services.chat_bridge import step_failed
+
+                return bool(step_failed(note))
+            except Exception:  # noqa: BLE001 - 脱离宿主时用内置判据兜底
+                from .tool_breaker import _default_failed
+
+                return bool(_default_failed(note))
+
+        breaker = ToolCircuitBreaker(is_failure=_tool_failed)
         for _ in range(max(1, settings.tool_rounds)):
             message = await client.chat_raw(
                 convo,
@@ -389,7 +405,12 @@ class Agent:
             convo.append(assistant_turn)
 
             for call in calls:
-                note, png, want_send = await self.tools.run(call, stim, conversation)
+                blocked_note = breaker.check(call)
+                if blocked_note:
+                    note, png, want_send = blocked_note, None, False
+                else:
+                    note, png, want_send = await self.tools.run(call, stim, conversation)
+                    breaker.record(call, note)
                 acted = True
                 actions.append(
                     (

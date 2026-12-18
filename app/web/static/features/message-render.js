@@ -33,13 +33,196 @@
     const replyGroups = new Map();
     let replyGroupSeq = 0;
     let activeTurnLog = [];
+    // 流式防抢滚动：用户向上翻看时不再强行拉回底部，只保留「回到底部」按钮。
+    const FOLLOW_THRESHOLD = 48;
+    let autoFollow = true;
+    const scrollBottomBtn = document.getElementById('chatScrollBottom');
+    // 过程栏展开状态记忆与实时秒表（不跨回合丢失用户手动展开）。
+    let liveProgressOpen = true;
+    let liveProgressTimer = 0;
+    const stepStartedAt = new Map();
+    // 后台长任务顶部运行条。
+    const bgTaskBar = document.getElementById('bgTaskBar');
+    const bgTasks = new Map();
+    let bgTaskTimer = 0;
+    let bgTaskLeaveTimer = 0;
+
+    function distanceFromBottom() {
+      return Math.max(0, log.scrollHeight - log.scrollTop - log.clientHeight);
+    }
 
     function nearBottom() {
-      return UIT.isNearBottom(log.scrollHeight, log.scrollTop, log.clientHeight, 140);
+      return distanceFromBottom() <= FOLLOW_THRESHOLD;
+    }
+
+    function syncScrollBottomBtn() {
+      if (!scrollBottomBtn) return;
+      const show = !autoFollow && log.scrollHeight > log.clientHeight + 1;
+      scrollBottomBtn.hidden = !show;
+      scrollBottomBtn.classList.toggle('is-show', show);
+    }
+
+    function syncAutoFollow() {
+      autoFollow = nearBottom();
+      syncScrollBottomBtn();
     }
 
     function toBottom(force = false) {
-      if (force || nearBottom()) log.scrollTop = log.scrollHeight;
+      if (!force && !autoFollow) return;
+      if (force) autoFollow = true;
+      log.scrollTop = log.scrollHeight;
+      syncScrollBottomBtn();
+    }
+
+    log.addEventListener('scroll', syncAutoFollow, { passive: true });
+    log.addEventListener('wheel', () => {
+      window.requestAnimationFrame(syncAutoFollow);
+    }, { passive: true });
+    log.addEventListener('touchmove', () => {
+      window.requestAnimationFrame(syncAutoFollow);
+    }, { passive: true });
+    if (scrollBottomBtn) {
+      scrollBottomBtn.addEventListener('click', () => {
+        autoFollow = true;
+        log.scrollTop = log.scrollHeight;
+        syncScrollBottomBtn();
+      });
+    }
+    syncScrollBottomBtn();
+
+    // —— 后台任务运行条 ——
+    function formatBgElapsed(startedAt, fallbackSeconds) {
+      let secs = Number(fallbackSeconds) || 0;
+      const started = Number(startedAt);
+      if (Number.isFinite(started) && started > 0) {
+        secs = Math.max(secs, Date.now() / 1000 - started);
+      }
+      const total = Math.max(0, Math.floor(secs));
+      const mm = String(Math.floor(total / 60)).padStart(2, '0');
+      const ss = String(total % 60).padStart(2, '0');
+      return `${mm}:${ss}`;
+    }
+
+    function activeBgTask() {
+      return Array.from(bgTasks.values())
+        .filter((task) => task && task.status === 'running')
+        .sort((a, b) => Number(a.started_at || 0) - Number(b.started_at || 0))[0] || null;
+    }
+
+    function syncBgTaskTimer() {
+      if (activeBgTask()) {
+        if (!bgTaskTimer) bgTaskTimer = setInterval(renderBgTaskBar, 1000);
+      } else if (bgTaskTimer) {
+        clearInterval(bgTaskTimer);
+        bgTaskTimer = 0;
+      }
+    }
+
+    function renderBgTaskBar() {
+      if (!bgTaskBar) return;
+      const task = activeBgTask();
+      if (!task) {
+        if (!bgTaskBar.hidden) {
+          if (bgTaskLeaveTimer) clearTimeout(bgTaskLeaveTimer);
+          bgTaskBar.classList.add('is-leaving');
+          bgTaskLeaveTimer = setTimeout(() => {
+            bgTaskLeaveTimer = 0;
+            bgTaskBar.hidden = true;
+            bgTaskBar.classList.remove('is-leaving');
+            bgTaskBar.innerHTML = '';
+            delete bgTaskBar.dataset.taskId;
+          }, 160);
+        }
+        return;
+      }
+      if (bgTaskLeaveTimer) {
+        clearTimeout(bgTaskLeaveTimer);
+        bgTaskLeaveTimer = 0;
+      }
+      bgTaskBar.classList.remove('is-leaving');
+      const id = String(task.task_id || '');
+      if (bgTaskBar.dataset.taskId !== id) {
+        bgTaskBar.dataset.taskId = id;
+        bgTaskBar.innerHTML =
+          '<span class="bg-task-icon" aria-hidden="true">⏳</span>' +
+          '<span class="bg-task-title"></span>' +
+          '<span class="bg-task-stage"></span>' +
+          '<span class="bg-task-time"></span>' +
+          '<button type="button" class="bg-task-stop">停止</button>';
+        const stop = bgTaskBar.querySelector('.bg-task-stop');
+        if (stop) {
+          stop.dataset.taskId = id;
+          stop.title = `停止${task.title || '后台任务'}`;
+        }
+      }
+      const titleEl = bgTaskBar.querySelector('.bg-task-title');
+      const stageEl = bgTaskBar.querySelector('.bg-task-stage');
+      const timeEl = bgTaskBar.querySelector('.bg-task-time');
+      if (titleEl) titleEl.textContent = task.title || '后台任务';
+      if (stageEl) stageEl.textContent = task.stage || '执行中…';
+      if (timeEl) timeEl.textContent = formatBgElapsed(task.started_at, task.elapsed_s);
+      const stop = bgTaskBar.querySelector('.bg-task-stop');
+      if (stop && stop.dataset.taskId !== id) stop.dataset.taskId = id;
+      bgTaskBar.hidden = false;
+    }
+
+    function syncBgTasks(tasks) {
+      bgTasks.clear();
+      for (const task of Array.isArray(tasks) ? tasks : []) {
+        if (task && task.task_id && task.status === 'running') {
+          bgTasks.set(String(task.task_id), task);
+        }
+      }
+      renderBgTaskBar();
+      syncBgTaskTimer();
+    }
+
+    async function loadBgTasks() {
+      try {
+        const resp = await fetch('/api/bg-tasks');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data && Array.isArray(data.tasks)) syncBgTasks(data.tasks);
+      } catch (_) { /* 拿不到就等 SSE 事件，不打扰聊天 */ }
+    }
+
+    function handleBgTaskEvent(ev) {
+      if (!ev || !ev.task) return;
+      const action = String(ev.action || '');
+      const task = ev.task;
+      const id = String(task.task_id || '');
+      if (!id) return;
+      if (action === 'started' || action === 'progress') {
+        bgTasks.set(id, { ...task, status: 'running' });
+      } else if (action === 'finished' || action === 'stopped') {
+        bgTasks.delete(id);
+      }
+      renderBgTaskBar();
+      syncBgTaskTimer();
+    }
+
+    if (bgTaskBar) {
+      bgTaskBar.addEventListener('click', async (event) => {
+        const btn = event.target && event.target.closest
+          ? event.target.closest('.bg-task-stop')
+          : null;
+        if (!btn) return;
+        const id = String(btn.dataset.taskId || '');
+        if (!id) return;
+        btn.disabled = true;
+        try {
+          const resp = await fetch(`/api/bg-tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+          const data = await resp.json().catch(() => ({}));
+          if (data && Array.isArray(data.tasks)) syncBgTasks(data.tasks);
+          else {
+            bgTasks.delete(id);
+            renderBgTaskBar();
+            syncBgTaskTimer();
+          }
+        } catch (_) {
+          btn.disabled = false;
+        }
+      });
     }
 
     // 触屏设备（手机/平板）：软键盘会盖住刚到的回复。
@@ -55,6 +238,8 @@
     // 空会话什么都不显示（以前是一张大图 + 「在这里」，用户嫌多余，2026-11-16 去掉）
     function emptyState() {
       log.innerHTML = '';
+      autoFollow = true;
+      syncScrollBottomBtn();
     }
 
     function addSystemNote(source, text) {
@@ -65,7 +250,7 @@
       note.innerHTML =
         `<span class="sysnote-tag">${esc(source)}</span>` + `<span>${esc(body)}</span>`;
       log.append(note);
-      if (!bulkLoading) log.scrollTop = log.scrollHeight;
+      if (!bulkLoading) toBottom();
       return note;
     }
 
@@ -81,10 +266,70 @@
       return step && typeof step === 'object' ? step : {};
     }
 
+    function stepStartSeconds(item) {
+      const nowMs = Date.now();
+      const id = item && item.id !== undefined && item.id !== null ? String(item.id) : '';
+      if (id && stepStartedAt.has(id)) return stepStartedAt.get(id);
+      const at = Number(item && item.at);
+      const value = Number.isFinite(at) && at > 0 ? at : nowMs / 1000;
+      if (id) stepStartedAt.set(id, value);
+      return value;
+    }
+
+    function stepElapsedSeconds(item, nowMs = Date.now()) {
+      if (!item) return 0;
+      if (item.elapsed !== undefined && item.elapsed !== null && item.elapsed !== '') {
+        const done = Number(item.elapsed);
+        if (Number.isFinite(done)) return Math.max(0, done);
+      }
+      if (item.status === 'running') {
+        return Math.max(0, nowMs / 1000 - stepStartSeconds(item));
+      }
+      return 0;
+    }
+
+    function turnElapsedSeconds(stepsList, nowMs = Date.now()) {
+      const list = Array.isArray(stepsList) ? stepsList : [];
+      let earliest = Infinity;
+      let maxDone = 0;
+      let running = false;
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const at = Number(item.at);
+        if (Number.isFinite(at) && at > 0 && at < earliest) earliest = at;
+        if (item.status === 'running') running = true;
+        else if (item.elapsed !== undefined && item.elapsed !== null && item.elapsed !== '') {
+          const done = Number(item.elapsed);
+          if (Number.isFinite(done)) maxDone = Math.max(maxDone, done);
+        }
+      }
+      if (running && Number.isFinite(earliest)) {
+        return Math.max(0, nowMs / 1000 - earliest);
+      }
+      return maxDone;
+    }
+
+    function stepMetaText(item, nowMs = Date.now()) {
+      if (!item) return '';
+      if (item.status === 'running') {
+        const who = item.name || item.label || '工具';
+        return `正在执行 ${who} · ${stepElapsedSeconds(item, nowMs).toFixed(1)}s`;
+      }
+      if (item.elapsed !== undefined && item.elapsed !== null && item.elapsed !== '') {
+        const secs = Number(item.elapsed);
+        if (Number.isFinite(secs)) return `${secs.toFixed(1)}s`;
+      }
+      if (item.status === 'error') return '失败';
+      if (item.status === 'done') return '完成';
+      return '';
+    }
+
     function makeStepRow(step, index) {
       const item = normalizeStep(step, index);
       const row = document.createElement('div');
       row.className = 'proc-step' + (item.status ? ` is-${item.status}` : '');
+      row.dataset.stepIndex = String(index);
+      if (item.id !== undefined && item.id !== null) row.dataset.stepId = String(item.id);
       const icon = document.createElement('span');
       icon.className = 'proc-icon';
       icon.textContent = STEP_ICONS[item.kind] || STEP_ICONS.tool;
@@ -92,6 +337,21 @@
       body.className = 'proc-body';
       const head = document.createElement('div');
       head.className = 'proc-head';
+      const state = document.createElement('span');
+      state.className = 'proc-state';
+      if (item.status === 'running') {
+        const dot = document.createElement('span');
+        dot.className = 'proc-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        state.appendChild(dot);
+      } else if (item.status === 'error') {
+        state.textContent = '✗';
+        state.setAttribute('aria-label', '失败');
+      } else if (item.status === 'done') {
+        state.textContent = '✓';
+        state.setAttribute('aria-label', '完成');
+      }
+      head.appendChild(state);
       const label = document.createElement('span');
       label.className = 'proc-label';
       label.textContent = item.label || '过程';
@@ -104,9 +364,7 @@
       }
       const meta = document.createElement('span');
       meta.className = 'proc-meta';
-      if (item.status === 'running') meta.textContent = '进行中…';
-      else if (item.elapsed) meta.textContent = `${item.elapsed}s`;
-      else if (item.status === 'error') meta.textContent = '失败';
+      meta.textContent = stepMetaText(item);
       head.appendChild(meta);
       body.appendChild(head);
       if (item.detail) {
@@ -134,6 +392,15 @@
       return row;
     }
 
+    function stepsSummaryText(stepsList, elapsed) {
+      const list = Array.isArray(stepsList) ? stepsList : [];
+      const runningIndex = list.findIndex((item) => item && item.status === 'running');
+      if (runningIndex >= 0) {
+        return `过程 · 第 ${runningIndex + 1} 步进行中 · ${turnElapsedSeconds(list).toFixed(1)}s`;
+      }
+      return `过程 · ${list.length} 步` + (elapsed ? ` · ${elapsed}s` : '');
+    }
+
     function syncTurnStepsBlock(box, stepsList, elapsed) {
       if (!box || !stepsList || !stepsList.length) return;
       let det = box.querySelector('details.steps');
@@ -147,7 +414,7 @@
       const wasOpen = Boolean(det.open);
       det.innerHTML = '';
       const sum = document.createElement('summary');
-      sum.textContent = `过程 · ${stepsList.length} 步` + (elapsed ? ` · ${elapsed}s` : '');
+      sum.textContent = stepsSummaryText(stepsList, elapsed);
       det.appendChild(sum);
       stepsList.forEach((step, index) => det.appendChild(makeStepRow(step, index)));
       det.open = wasOpen;
@@ -358,12 +625,91 @@
       }
     }
 
+    function refreshLiveProgress(det, label) {
+      if (!det) return;
+      // 已存在的 details 以用户当前展开状态为准（手动展开后绝不再折叠回去）
+      liveProgressOpen = Boolean(det.open);
+      if (det.open !== liveProgressOpen) det.open = liveProgressOpen;
+      const doingEl = det.querySelector('.doing');
+      const countEl = det.querySelector('.live-count');
+      const stepsEl = det.querySelector('.live-steps');
+      if (doingEl) doingEl.textContent = label || '处理中…';
+      if (countEl) {
+        const runningIdx = activeTurnLog.findIndex((item) => item && item.status === 'running');
+        countEl.textContent =
+          `过程 · 第 ${Math.max(1, runningIdx >= 0 ? runningIdx + 1 : activeTurnLog.length)} 步进行中 · ` +
+          `${turnElapsedSeconds(activeTurnLog).toFixed(1)}s`;
+      }
+      if (stepsEl) {
+        stepsEl.innerHTML = '';
+        activeTurnLog.forEach((entry, idx) => {
+          stepsEl.appendChild(makeStepRow(entry, idx));
+        });
+      }
+    }
+
+    function tickLiveProgress() {
+      const hasRunning = activeTurnLog.some((item) => item && item.status === 'running');
+      if (!hasRunning) {
+        stopLiveTimer();
+        return;
+      }
+      const nowMs = Date.now();
+      if (typingRow) {
+        const det = typingRow.querySelector('details.live-progress');
+        if (det) {
+          const countEl = det.querySelector('.live-count');
+          if (countEl) {
+            const runningIdx = activeTurnLog.findIndex((item) => item && item.status === 'running');
+            countEl.textContent =
+              `过程 · 第 ${Math.max(1, runningIdx + 1)} 步进行中 · ` +
+              `${turnElapsedSeconds(activeTurnLog, nowMs).toFixed(1)}s`;
+          }
+          const rows = det.querySelectorAll('.live-steps .proc-step');
+          activeTurnLog.forEach((item, idx) => {
+            const row = rows[idx];
+            if (!row || !item || item.status !== 'running') return;
+            const meta = row.querySelector('.proc-meta');
+            if (meta) meta.textContent = stepMetaText(item, nowMs);
+          });
+        }
+      }
+      document.querySelectorAll('#log > .row.streaming details.steps').forEach((det) => {
+        const summary = det.querySelector('summary');
+        if (summary) summary.textContent = stepsSummaryText(activeTurnLog, 0);
+      });
+      document.querySelectorAll('#log details.steps .proc-step.is-running').forEach((row) => {
+        const id = row.dataset.stepId;
+        const idx = Number(row.dataset.stepIndex);
+        const item = id !== undefined
+          ? activeTurnLog.find((entry) => entry && String(entry.id) === id)
+          : activeTurnLog[idx];
+        if (!item || item.status !== 'running') return;
+        const meta = row.querySelector('.proc-meta');
+        if (meta) meta.textContent = stepMetaText(item, nowMs);
+      });
+    }
+
+    function startLiveTimer() {
+      if (liveProgressTimer) return;
+      liveProgressTimer = setInterval(tickLiveProgress, 1000);
+    }
+
+    function stopLiveTimer() {
+      if (!liveProgressTimer) return;
+      clearInterval(liveProgressTimer);
+      liveProgressTimer = 0;
+    }
+
     function showTyping(on, doing = '') {
       if (!on) {
         // 之前的写法只删「当前这一个」，SSE 重连/多轮会把旧的占位行留在列表里，
         // 表现就是对话里每条消息之间夹着一条空白（2026-11-10 实测）。
+        const liveDet = document.querySelector('#log > .row.typing details.live-progress');
+        if (liveDet) liveProgressOpen = Boolean(liveDet.open);
         document.querySelectorAll('#log > .row.typing').forEach((el) => el.remove());
         typingRow = null;
+        stopLiveTimer();
         return;
       }
       if (!typingRow) {
@@ -384,7 +730,6 @@
       if (bubble) {
         if (activeTurnLog.length > 0) {
           let det = bubble.querySelector('details.live-progress');
-          const wasOpen = det ? Boolean(det.open) : true;
           if (!det) {
             bubble.innerHTML =
               '<details class="live-progress">' +
@@ -396,19 +741,12 @@
                 '<div class="live-steps"></div>' +
               '</details>';
             det = bubble.querySelector('details.live-progress');
-          }
-          det.open = wasOpen;
-          const doingEl = det.querySelector('.doing');
-          const countEl = det.querySelector('.live-count');
-          const stepsEl = det.querySelector('.live-steps');
-          if (doingEl) doingEl.textContent = label || '处理中…';
-          if (countEl) countEl.textContent = `第 ${activeTurnLog.length} 步`;
-          if (stepsEl) {
-            stepsEl.innerHTML = '';
-            activeTurnLog.forEach((entry, idx) => {
-              stepsEl.appendChild(makeStepRow(entry, idx));
+            det.open = liveProgressOpen;
+            det.addEventListener('toggle', () => {
+              liveProgressOpen = Boolean(det.open);
             });
           }
+          refreshLiveProgress(det, label);
         } else {
           let doingEl = bubble.querySelector('.doing');
           if (!doingEl) {
@@ -418,7 +756,10 @@
           if (doingEl) doingEl.textContent = label || '';
         }
       }
-      toBottom(true);
+      if (activeTurnLog.some((item) => item && item.status === 'running')) {
+        startLiveTimer();
+      }
+      toBottom();
     }
 
     function pushTurnStep(step) {
@@ -431,12 +772,17 @@
       if (id !== undefined && id !== null) {
         const idx = activeTurnLog.findIndex((entry) => entry && entry.id === id);
         if (idx >= 0) activeTurnLog[idx] = { ...activeTurnLog[idx], ...item };
-        else activeTurnLog.push(item);
+        else {
+          activeTurnLog.push(item);
+          if (item.status === 'running') stepStartSeconds(item);
+        }
       } else if (!activeTurnLog.some(
         (entry) => entry && entry.detail === item.detail && entry.label === item.label
       )) {
         activeTurnLog.push(item);
       }
+      if (item.status === 'running') startLiveTimer();
+      else if (!activeTurnLog.some((entry) => entry && entry.status === 'running')) stopLiveTimer();
     }
 
     function pushTurnProgress(label) {
@@ -645,6 +991,11 @@
       log.innerHTML = '';
       replyGroups.clear();   // 消息行重建了，旧分组号作废（2026-12-01）
       typingRow = null;
+      autoFollow = true;
+      liveProgressOpen = true;
+      stepStartedAt.clear();
+      stopLiveTimer();
+      syncScrollBottomBtn();
       if (!items.length) {
         bulkLoading = false;
         log.classList.remove('bulk');
@@ -731,8 +1082,19 @@
       regenerateLast,
       renderHistoryItems,
       loadHistory,
+      handleBgTaskEvent,
+      syncBgTasks,
+      loadBgTasks,
+      syncScrollBottomBtn,
+      isAutoFollow: () => autoFollow,
       getActiveTurnLog: () => activeTurnLog,
-      setActiveTurnLog: (v) => { activeTurnLog = v; },
+      setActiveTurnLog: (v) => {
+        activeTurnLog = Array.isArray(v) ? v : [];
+        if (!activeTurnLog.length) {
+          stepStartedAt.clear();
+          stopLiveTimer();
+        }
+      },
       clearTypingRow: () => { typingRow = null; },
     };
   };

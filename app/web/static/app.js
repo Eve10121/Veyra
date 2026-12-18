@@ -500,6 +500,10 @@ if ('serviceWorker' in navigator) {
     regenerateLast,
     renderHistoryItems,
     loadHistory,
+    handleBgTaskEvent,
+    syncBgTasks,
+    loadBgTasks,
+    syncScrollBottomBtn,
     getActiveTurnLog,
     setActiveTurnLog,
     clearTypingRow,
@@ -567,6 +571,7 @@ if ('serviceWorker' in navigator) {
     refreshTurnActions,
     touchLike,
     setActiveTurnLog,
+    toBottom: (force) => toBottom(force),
     getPanelEl: () => panelEl,
     setPanel: (name) => setPanel(name),
   });
@@ -647,6 +652,8 @@ if ('serviceWorker' in navigator) {
       setSkipSessionReload,
       getTtsMode: () => ttsMode,
       clearTypingRow,
+      handleBgTask: (ev) => handleBgTaskEvent(ev),
+      loadBgTasks: () => loadBgTasks(),
     });
 
   // —— 朗读（源码拆分在 static/features/tts-player.js） ——
@@ -1127,6 +1134,7 @@ if ('serviceWorker' in navigator) {
         }
         setPanel('chat');
       }
+      if (mode === 'companion' && typeof loadBgTasks === 'function') void loadBgTasks();
     }
   }
 
@@ -1168,6 +1176,8 @@ if ('serviceWorker' in navigator) {
         });
       }
       input.focus();
+      if (typeof loadBgTasks === 'function') void loadBgTasks();
+      if (typeof syncScrollBottomBtn === 'function') syncScrollBottomBtn();
       return;
     }
     panelEl.classList.remove('is-entering');

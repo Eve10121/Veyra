@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from services import bg_tasks
 from services import game_lock
 
 logger = logging.getLogger("ext.okww")
@@ -291,6 +292,10 @@ def _share_shot(ctx: Any, conf: dict[str, Any]) -> str:
 
         ref = chat_media.save(png, "image/png")
         url = chat_media.url(ref)
+        capture = getattr(ctx, "_bg_capture", None)
+        if isinstance(capture, list):
+            capture.append(bytes(png))
+            return url
         bridge.emit({"type": "image", "url": url})
         return url
     except Exception:  # noqa: BLE001
@@ -571,7 +576,7 @@ def _run_elevated_windows(
         kernel32.CloseHandle(hproc)
 
 
-def okww_daily(task: str = "daily", ctx: Any = None) -> str:
+def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
     conf = _conf(ctx)
     # 同回合硬拦截：本回合已经真实跑过鸣潮日常，绝不再拉起第二次进程
     blocked = game_lock.reentry_block(LOCK_GAME, "okww_daily")
@@ -607,112 +612,146 @@ def okww_daily(task: str = "daily", ctx: Any = None) -> str:
         mode_note = "兼容模式"
 
     bridge = getattr(ctx, "bridge", None) if ctx is not None else None
-    if bridge is not None:
-        try:
-            bridge.emit({"type": "event", "source": "okww", "text": f"开始跑鸣潮·{label}（{mode_note}），跑完发结果和截图"})
-        except Exception:  # noqa: BLE001
-            pass
-
     timeout_s = max(5, int(conf.get("timeout_min") or 45)) * 60
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    started = time.monotonic()
-    out_lines: list[str] = []
-    proc: subprocess.Popen | None = None
-    try:
-        if not _is_admin():
-            if bridge is not None:
-                try:
-                    bridge.emit({"type": "event", "source": "okww", "text": "需要管理员权限拉起鸣潮，请在 UAC 弹窗里点「是」"})
-                except Exception:  # noqa: BLE001
-                    pass
-            code, timed_out, elev_err = _run_elevated_windows(py_exe, cmd[1:], working, timeout_s)
-            if elev_err:
-                game_lock.cancel_run(LOCK_GAME)
-                return f"鸣潮「{label}」没跑成：{elev_err}。"
-            if timed_out:
-                elapsed_s = max(0.0, time.monotonic() - started)
-                timeout_text = f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟）。"
-                game_lock.finish_run(
-                    LOCK_GAME,
-                    exit_code=-1,
-                    summary=timeout_text,
-                    elapsed_s=elapsed_s,
-                    status="timeout",
-                    tool="okww_daily",
-                )
-                _share_shot(ctx, conf)
-                return timeout_text
-        else:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(working),
-                env=_prepare_env(root),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=creationflags,
-            )
-            game_lock.set_pid(LOCK_GAME, proc.pid)
+
+    def _worker(run_ctx, update_stage=None):
+        if bridge is not None:
             try:
-                stdout_bytes, _ = proc.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                game_lock.kill(proc.pid)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                elapsed_s = max(0.0, time.monotonic() - started)
-                timeout_text = (
-                    f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟），已强制停止。"
+                bridge.emit({"type": "event", "source": "okww", "text": f"开始跑鸣潮·{label}（{mode_note}），跑完发结果和截图"})
+            except Exception:  # noqa: BLE001
+                pass
+        if callable(update_stage):
+            update_stage("正在运行 OK-WW…")
+        started = time.monotonic()
+        out_lines: list[str] = []
+        proc: subprocess.Popen | None = None
+        try:
+            if not _is_admin():
+                if bridge is not None:
+                    try:
+                        bridge.emit({"type": "event", "source": "okww", "text": "需要管理员权限拉起鸣潮，请在 UAC 弹窗里点「是」"})
+                    except Exception:  # noqa: BLE001
+                        pass
+                code, timed_out, elev_err = _run_elevated_windows(py_exe, cmd[1:], working, timeout_s)
+                if elev_err:
+                    game_lock.cancel_run(LOCK_GAME)
+                    return {"text": f"鸣潮「{label}」没跑成：{elev_err}。", "ok": False}
+                if timed_out:
+                    elapsed_s = max(0.0, time.monotonic() - started)
+                    timeout_text = f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟）。"
+                    game_lock.finish_run(
+                        LOCK_GAME,
+                        exit_code=-1,
+                        summary=timeout_text,
+                        elapsed_s=elapsed_s,
+                        status="timeout",
+                        tool="okww_daily",
+                    )
+                    _share_shot(run_ctx, conf)
+                    return {"text": timeout_text, "ok": False}
+            else:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(working),
+                    env=_prepare_env(root),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    creationflags=creationflags,
                 )
+                game_lock.set_pid(LOCK_GAME, proc.pid)
+                try:
+                    stdout_bytes, _ = proc.communicate(timeout=timeout_s)
+                except subprocess.TimeoutExpired:
+                    game_lock.kill(proc.pid)
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    elapsed_s = max(0.0, time.monotonic() - started)
+                    timeout_text = (
+                        f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟），已强制停止。"
+                    )
+                    game_lock.finish_run(
+                        LOCK_GAME,
+                        exit_code=-1,
+                        summary=timeout_text,
+                        elapsed_s=elapsed_s,
+                        status="timeout",
+                        tool="okww_daily",
+                    )
+                    _share_shot(run_ctx, conf)
+                    return {"text": timeout_text, "ok": False}
+
+                text_out = (stdout_bytes or b"").decode("utf-8", errors="replace")
+                out_lines = [line.strip() for line in text_out.splitlines() if line.strip()][-30:]
+                code = int(proc.returncode or 0)
+
+            elapsed_s = max(0.0, time.monotonic() - started)
+            elapsed_min = round(elapsed_s / 60.0, 1)
+
+            shot = _share_shot(run_ctx, conf)
+            shot_note = "\n（截图已经发到聊天里了）" if shot else ""
+
+            if code == 0:
+                result_text = f"鸣潮日常跑完了，用时 {elapsed_min} 分钟（退出码 0）。任务：{label}（{cls_name}）。{shot_note}"
                 game_lock.finish_run(
                     LOCK_GAME,
-                    exit_code=-1,
-                    summary=timeout_text,
+                    exit_code=0,
+                    summary=result_text,
                     elapsed_s=elapsed_s,
-                    status="timeout",
+                    status="success",
                     tool="okww_daily",
                 )
-                _share_shot(ctx, conf)
-                return timeout_text
+                return {"text": result_text, "ok": True}
 
-            text_out = (stdout_bytes or b"").decode("utf-8", errors="replace")
-            out_lines = [line.strip() for line in text_out.splitlines() if line.strip()][-30:]
-            code = int(proc.returncode or 0)
-
-        elapsed_s = max(0.0, time.monotonic() - started)
-        elapsed_min = round(elapsed_s / 60.0, 1)
-
-        shot = _share_shot(ctx, conf)
-        shot_note = "\n（截图已经发到聊天里了）" if shot else ""
-
-        if code == 0:
-            result_text = f"鸣潮日常跑完了，用时 {elapsed_min} 分钟（退出码 0）。任务：{label}（{cls_name}）。{shot_note}"
+            log_tail = _tail_log_lines(_log_file(root), max_lines=20)
+            hint = _extract_error_hint(out_lines) or _extract_error_hint(log_tail) or "未知错误"
+            result_text = f"鸣潮「{label}」没跑成（退出码 {code}，用时 {elapsed_min} 分钟）：{hint}{shot_note}"
             game_lock.finish_run(
                 LOCK_GAME,
-                exit_code=0,
+                exit_code=code,
                 summary=result_text,
                 elapsed_s=elapsed_s,
-                status="success",
+                status="failed",
                 tool="okww_daily",
             )
-            return result_text
+            return {"text": result_text, "ok": False}
+        except Exception as exc:  # noqa: BLE001
+            return {"text": f"启动 OK-WW 出错：{exc}", "ok": False}
+        finally:
+            game_lock.release(LOCK_GAME)
 
-        log_tail = _tail_log_lines(_log_file(root), max_lines=20)
-        hint = _extract_error_hint(out_lines) or _extract_error_hint(log_tail) or "未知错误"
-        result_text = f"鸣潮「{label}」没跑成（退出码 {code}，用时 {elapsed_min} 分钟）：{hint}{shot_note}"
-        game_lock.finish_run(
-            LOCK_GAME,
-            exit_code=code,
-            summary=result_text,
-            elapsed_s=elapsed_s,
-            status="failed",
-            tool="okww_daily",
+    if bg_tasks.should_defer(ctx, sync):
+        images: list[bytes] = []
+        worker_ctx = bg_tasks.background_ctx(ctx, images)
+        title = f"鸣潮·{label}"
+
+        def _bg_worker(update_stage):
+            result = _worker(worker_ctx, update_stage)
+            result["images"] = images
+            return result
+
+        try:
+            task = bg_tasks.start(
+                "game_daily",
+                title,
+                _bg_worker,
+                game=LOCK_GAME,
+                cancel_fn=lambda: okww_stop(ctx),
+                bridge=bridge,
+            )
+        except Exception as exc:  # noqa: BLE001 - 后台线程起不来要把锁还回去
+            game_lock.cancel_run(LOCK_GAME)
+            game_lock.release(LOCK_GAME)
+            return f"后台启动{title}失败：{exc}"
+        return (
+            f"已在后台启动{title}（任务编号 #{task['task_id']}），跑完后会自动把结果和截图发到聊天里；"
+            "这期间可以正常聊别的，不需要等待或重复调用。"
         )
-        return result_text
-    except Exception as exc:  # noqa: BLE001
-        return f"启动 OK-WW 出错：{exc}"
-    finally:
-        game_lock.release(LOCK_GAME)
+
+    result = _worker(ctx, None)
+    return str(result.get("text") or "")
 
 
 def okww_stop(ctx: Any = None) -> str:
