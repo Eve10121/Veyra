@@ -24,7 +24,6 @@ from .http import (
     serve_html,
     static_asset_version,
 )
-from .routes_media import favicon  # noqa: F401 - 兼容现有导入测试
 
 logger = logging.getLogger("routes.chat")
 

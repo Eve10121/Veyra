@@ -21,7 +21,6 @@ import json
 import os
 import time
 from datetime import datetime
-from pathlib import Path
 
 from paths import CONFIG_DIR
 

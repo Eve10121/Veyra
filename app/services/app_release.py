@@ -9,7 +9,6 @@ r"""手机端壳的发版信息：读 `mobile\dist\version.json` + 那个 APK。
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from paths import WORKSPACE
 

@@ -283,12 +283,12 @@ body.mode-theater .app > header {
   transition: color var(--duration-fast) var(--ease-smooth);
 }
 
-.vp-subtabs button:hover,
-.vp-subtabs button.active {
+.vp-subtabs button:hover {
   color: var(--text);
 }
 
 .vp-subtabs button.active {
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -1048,7 +1048,9 @@ body.mode-theater .app > header {
   flex: 0 0 34px;
   width: 34px;
   height: 34px;
-  padding: 0;
+  min-width: 34px;
+  min-height: 34px !important;
+  padding: 0 !important;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1067,8 +1069,7 @@ body.mode-theater .app > header {
 
 /* PC 端 `.panel button` 的左右 padding（0,1,1）会盖掉这里的 padding:0（0,1,0），
    把 34px 的图标按钮内部挤成 6px —— 提权并把尺寸锁死，图标也不会被压扁 */
-.panel .th-card-icon-btn,
-.th-card-icon-btn {
+.panel .th-card-icon-btn {
   padding: 0 !important;
   min-width: 34px;
   width: 34px;
@@ -1404,6 +1405,8 @@ body.mode-theater .app > header {
   overflow-y: auto;
   padding-right: 8px;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) var(--line-subtle);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1428,11 +1431,6 @@ body.mode-theater .app > header {
 
 .th-lb-entries-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--muted);
-}
-
-.th-lb-entries-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) var(--line-subtle);
 }
 
 .th-lb-book-check {
@@ -1550,8 +1548,7 @@ body.mode-theater .app > header {
   display: none !important;
 }
 
-.th-lb-entry-body input[type="text"],
-.th-lb-entry-body textarea {
+.th-lb-entry-body input[type="text"] {
   width: 100%;
   padding: 7px 9px;
   border-radius: 8px;
@@ -1563,6 +1560,14 @@ body.mode-theater .app > header {
 }
 
 .th-lb-entry-body textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: var(--font-mono);
   resize: vertical;
   min-height: 64px;
 }
@@ -2627,14 +2632,16 @@ body:not(.mode-theater) #extensionsMenu {
   transition: background var(--duration-fast) var(--ease-smooth), color var(--duration-fast) var(--ease-smooth), box-shadow var(--duration-fast) var(--ease-smooth);
 }
 
-.th-set-tabs button.th-set-tab:hover,
-.th-set-tabs button.th-set-tab.active {
+.th-set-tabs button.th-set-tab:hover {
   background: transparent;
   color: var(--text, #141821);
   box-shadow: none;
 }
 
 .th-set-tabs button.th-set-tab.active {
+  background: transparent;
+  color: var(--text, #141821);
+  box-shadow: none;
   font-weight: 600;
 }
 

@@ -80,16 +80,9 @@ def current_turn_id() -> str:
     return _turn_id.get()
 
 
-# 兼容更短的叫法
-current_turn = current_turn_id
-
-
 def set_turn_id(turn_id: str | None) -> Token:
     """设置当前对话回合 ID（返回 token，配合 reset_turn_id 还原）。"""
     return _turn_id.set(str(turn_id or "").strip())
-
-
-set_turn = set_turn_id
 
 
 def reset_turn_id(token: Token | None) -> None:
@@ -101,9 +94,6 @@ def reset_turn_id(token: Token | None) -> None:
         _turn_id.set("")
 
 
-reset_turn = reset_turn_id
-
-
 def begin_turn(turn_id: str = "", *, prefix: str = "turn") -> Token:
     """开始一个对话回合；turn_id 留空时自动生成。"""
     return set_turn_id(turn_id or new_turn_id(prefix))
@@ -111,14 +101,6 @@ def begin_turn(turn_id: str = "", *, prefix: str = "turn") -> Token:
 
 def end_turn(token: Token | None) -> None:
     reset_turn_id(token)
-
-
-def start_new_turn(prefix: str = "turn") -> Token:
-    """切到一个全新的对话回合（旧的防重入记录不会拦新回合）。"""
-    return begin_turn(new_turn_id(prefix))
-
-
-next_turn = start_new_turn
 
 
 @contextmanager
@@ -212,10 +194,6 @@ def reset_runs() -> None:
     with _runs_lock:
         _RUNS.clear()
         _ACTIVE.clear()
-
-
-clear_runs = reset_runs
-reset_reentry = reset_runs
 
 
 def _append_run_record(game: str, tool: str, *, turn_id: str = "") -> dict:

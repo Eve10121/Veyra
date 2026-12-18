@@ -12,7 +12,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
-from server import routes_chat
+from server import routes_media
 
 APP = Path(__file__).resolve().parents[1]
 ICO_MAGIC = b"\x00\x00\x01\x00"
@@ -41,7 +41,7 @@ class _FakeHandler:
 
 def test_favicon_serves_the_app_icon():
     handler = _FakeHandler()
-    routes_chat.favicon(handler)
+    routes_media.favicon(handler)
 
     assert handler.status == 200
     header = dict(handler.headers)
