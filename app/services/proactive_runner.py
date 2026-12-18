@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from agent_core.engine.context import Stimulus
+from services import game_lock
 from services import memory_recall
 from services import proactive_web
 from services import push_relay
@@ -153,6 +154,7 @@ class ProactiveRunner:
         trigger = proactive_web.compose_prompt(kind, idle_hours, fact)
         logger.info("主动开口（%s @ %s）：%s", kind, key, trigger[:40])
         token = session_mode.set_current(mode)
+        game_turn_token = game_lock.begin_turn(prefix="proactive")
         reply = None
         try:
             async with conversation.lock:
@@ -182,6 +184,7 @@ class ProactiveRunner:
                 conversation.save()
         finally:
             session_mode.reset(token)
+            game_lock.end_turn(game_turn_token)
 
         text = (getattr(reply, "text", "") or "").strip() if reply else ""
         if not text:
@@ -270,6 +273,7 @@ class ProactiveRunner:
         agent = self._get_agent()
         mode = session_mode.WORK if allow_work_tools else session_mode.CHAT
         token = session_mode.set_current(mode)
+        game_turn_token = game_lock.begin_turn(prefix="scheduled")
         reply = None
         try:
             async with conversation.lock:
@@ -299,6 +303,7 @@ class ProactiveRunner:
                 conversation.save()
         finally:
             session_mode.reset(token)
+            game_lock.end_turn(game_turn_token)
 
         text = (getattr(reply, "text", "") or "").strip() if reply else ""
         if not text:

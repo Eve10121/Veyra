@@ -691,10 +691,11 @@ def test_generic_runner_calls_emulator_boot_and_skips_for_pc_games():
             assert boot_calls == [("m9a", "mumu")]
             assert res_ok.ok is True
 
-            # 2) emulator_boot 返回错误时直接失败，不启动子进程
+            # 2) emulator_boot 返回错误时直接失败，不启动子进程（新一轮回合允许再次尝试）
             with (
                 mock.patch.object(game_queue.emulator_boot, "ensure", return_value="模拟器没起来：测试失败"),
                 mock.patch.object(game_queue.subprocess, "Popen") as mock_popen,
+                game_lock.turn_scope("emu-boot-fail"),
             ):
                 res_fail = runner.run(mumu_manifest, tmp_path, cancel_event=threading.Event(), timeout_s=10)
             assert res_fail.ok is False

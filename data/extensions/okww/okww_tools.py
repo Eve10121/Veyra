@@ -573,6 +573,10 @@ def _run_elevated_windows(
 
 def okww_daily(task: str = "daily", ctx: Any = None) -> str:
     conf = _conf(ctx)
+    # 同回合硬拦截：本回合已经真实跑过鸣潮日常，绝不再拉起第二次进程
+    blocked = game_lock.reentry_block(LOCK_GAME, "okww_daily")
+    if blocked:
+        return blocked
     resolved = _resolve_task(task)
     if resolved is None:
         valid = "、".join(TASKS.keys())
@@ -623,10 +627,21 @@ def okww_daily(task: str = "daily", ctx: Any = None) -> str:
                     pass
             code, timed_out, elev_err = _run_elevated_windows(py_exe, cmd[1:], working, timeout_s)
             if elev_err:
+                game_lock.cancel_run(LOCK_GAME)
                 return f"鸣潮「{label}」没跑成：{elev_err}。"
             if timed_out:
+                elapsed_s = max(0.0, time.monotonic() - started)
+                timeout_text = f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟）。"
+                game_lock.finish_run(
+                    LOCK_GAME,
+                    exit_code=-1,
+                    summary=timeout_text,
+                    elapsed_s=elapsed_s,
+                    status="timeout",
+                    tool="okww_daily",
+                )
                 _share_shot(ctx, conf)
-                return f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟）。"
+                return timeout_text
         else:
             proc = subprocess.Popen(
                 cmd,
@@ -645,24 +660,55 @@ def okww_daily(task: str = "daily", ctx: Any = None) -> str:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                elapsed_s = max(0.0, time.monotonic() - started)
+                timeout_text = (
+                    f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟），已强制停止。"
+                )
+                game_lock.finish_run(
+                    LOCK_GAME,
+                    exit_code=-1,
+                    summary=timeout_text,
+                    elapsed_s=elapsed_s,
+                    status="timeout",
+                    tool="okww_daily",
+                )
                 _share_shot(ctx, conf)
-                return f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟），已强制停止。"
+                return timeout_text
 
             text_out = (stdout_bytes or b"").decode("utf-8", errors="replace")
             out_lines = [line.strip() for line in text_out.splitlines() if line.strip()][-30:]
             code = int(proc.returncode or 0)
 
-        elapsed_min = round((time.monotonic() - started) / 60.0, 1)
+        elapsed_s = max(0.0, time.monotonic() - started)
+        elapsed_min = round(elapsed_s / 60.0, 1)
 
         shot = _share_shot(ctx, conf)
         shot_note = "\n（截图已经发到聊天里了）" if shot else ""
 
         if code == 0:
-            return f"鸣潮日常跑完了，用时 {elapsed_min} 分钟（退出码 0）。任务：{label}（{cls_name}）。{shot_note}"
+            result_text = f"鸣潮日常跑完了，用时 {elapsed_min} 分钟（退出码 0）。任务：{label}（{cls_name}）。{shot_note}"
+            game_lock.finish_run(
+                LOCK_GAME,
+                exit_code=0,
+                summary=result_text,
+                elapsed_s=elapsed_s,
+                status="success",
+                tool="okww_daily",
+            )
+            return result_text
 
         log_tail = _tail_log_lines(_log_file(root), max_lines=20)
         hint = _extract_error_hint(out_lines) or _extract_error_hint(log_tail) or "未知错误"
-        return f"鸣潮「{label}」没跑成（退出码 {code}，用时 {elapsed_min} 分钟）：{hint}{shot_note}"
+        result_text = f"鸣潮「{label}」没跑成（退出码 {code}，用时 {elapsed_min} 分钟）：{hint}{shot_note}"
+        game_lock.finish_run(
+            LOCK_GAME,
+            exit_code=code,
+            summary=result_text,
+            elapsed_s=elapsed_s,
+            status="failed",
+            tool="okww_daily",
+        )
+        return result_text
     except Exception as exc:  # noqa: BLE001
         return f"启动 OK-WW 出错：{exc}"
     finally:

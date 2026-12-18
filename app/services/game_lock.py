@@ -27,7 +27,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from pathlib import Path
 
 from paths import CONFIG_DIR
@@ -38,6 +42,273 @@ _STILL_ACTIVE = 259
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _SYNCHRONIZE = 0x00100000
 _PROCESS_TERMINATE = 0x0001
+
+# —— 同回合 / 短窗口防重入护栏 ——
+# 背景：游戏日常返回非 0 时，模型会在同一个回合里连续重试，甚至绕道
+# game_queue_run 再拉起一遍。这里在锁模块统一记录「每次真实启动的游戏日常」，
+# 同一个对话回合（turn/request ID）内同款游戏只允许真正执行一次。
+REENTRY_WINDOW_SECONDS = 300.0
+_GAME_LABELS = {
+    "starrail": "星铁",
+    "arknights": "明日方舟",
+    "wuthering_waves": "鸣潮",
+}
+
+_turn_id: ContextVar[str] = ContextVar("veyra_game_turn_id", default="")
+_runs_lock = threading.RLock()
+# {锁文件路径: [执行记录, ...]}，按启动顺序追加，新记录在末尾
+_RUNS: dict[str, list[dict]] = {}
+# {(锁文件路径, game): 正在执行的记录}
+_ACTIVE: dict[tuple[str, str], dict] = {}
+
+
+def _lock_key() -> str:
+    """当前锁文件对应的记录桶；测试里 monkeypatch LOCK_FILE 时天然隔离。"""
+    try:
+        return str(Path(LOCK_FILE))
+    except Exception:  # noqa: BLE001
+        return str(LOCK_FILE)
+
+
+def new_turn_id(prefix: str = "turn") -> str:
+    """生成一个回合/请求 ID。"""
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def current_turn_id() -> str:
+    """当前对话回合/请求 ID；不在对话回合内时为空串。"""
+    return _turn_id.get()
+
+
+# 兼容更短的叫法
+current_turn = current_turn_id
+
+
+def set_turn_id(turn_id: str | None) -> Token:
+    """设置当前对话回合 ID（返回 token，配合 reset_turn_id 还原）。"""
+    return _turn_id.set(str(turn_id or "").strip())
+
+
+set_turn = set_turn_id
+
+
+def reset_turn_id(token: Token | None) -> None:
+    if token is None:
+        return
+    try:
+        _turn_id.reset(token)
+    except ValueError:  # 跨上下文 reset，退回空串，别让护栏误伤下一轮
+        _turn_id.set("")
+
+
+reset_turn = reset_turn_id
+
+
+def begin_turn(turn_id: str = "", *, prefix: str = "turn") -> Token:
+    """开始一个对话回合；turn_id 留空时自动生成。"""
+    return set_turn_id(turn_id or new_turn_id(prefix))
+
+
+def end_turn(token: Token | None) -> None:
+    reset_turn_id(token)
+
+
+def start_new_turn(prefix: str = "turn") -> Token:
+    """切到一个全新的对话回合（旧的防重入记录不会拦新回合）。"""
+    return begin_turn(new_turn_id(prefix))
+
+
+next_turn = start_new_turn
+
+
+@contextmanager
+def turn_scope(turn_id: str = "", *, prefix: str = "turn"):
+    """with game_lock.turn_scope("t1"): ...；退出时恢复上一层回合。"""
+    token = begin_turn(turn_id, prefix=prefix)
+    try:
+        yield current_turn_id()
+    finally:
+        end_turn(token)
+
+
+def game_label(game: str) -> str:
+    key = str(game or "").strip()
+    return _GAME_LABELS.get(key.lower(), key or "游戏")
+
+
+def _recent_record_locked(game: str) -> dict | None:
+    rows = _RUNS.get(_lock_key()) or []
+    for record in reversed(rows):
+        if str(record.get("game") or "") == game:
+            return record
+    return None
+
+
+def reentry_block(game: str, tool: str = "") -> str:
+    """检查同款游戏本回合/短窗口是否已经真实执行过日常。
+
+    返回空串 = 放行；非空 = 要原样返回给模型的拦截文案。
+    """
+    game = str(game or "").strip()
+    if not game:
+        return ""
+    now = time.time()
+    with _runs_lock:
+        record = _recent_record_locked(game)
+        if record is None:
+            return ""
+        record = dict(record)
+    turn = current_turn_id()
+    record_turn = str(record.get("turn_id") or "")
+    same_turn = bool(turn and record_turn and turn == record_turn)
+    # 没有回合上下文时，用短窗口兜底，防止连续拉起进程；
+    # 有明确回合 ID 时只认「同一个回合」，新回合允许正常重跑。
+    recent = False
+    if not same_turn and not turn:
+        anchor = float(record.get("finished_at") or 0.0) or float(
+            record.get("started_at") or 0.0
+        )
+        if anchor and (now - anchor) <= REENTRY_WINDOW_SECONDS:
+            recent = True
+    if not same_turn and not recent:
+        return ""
+    elapsed = float(record.get("elapsed_s") or 0.0)
+    if elapsed <= 0:
+        started = float(record.get("started_at") or 0.0)
+        if started:
+            end = float(record.get("finished_at") or 0.0) or now
+            elapsed = max(0.0, end - started)
+    minutes = elapsed / 60.0
+    label = game_label(game)
+    prefix = "本轮对话已经执行过" if same_turn else "刚刚已经执行过"
+    return (
+        f"{prefix}{label}日常（用时 {minutes:.1f} 分钟，结果已在上一步返回），"
+        "已阻止重复启动；请直接向用户如实汇报上次的执行结果与失败步骤，"
+        "不要重试，也不要改用游戏队列启动。"
+    )
+
+
+def recent_runs(limit: int = 20) -> list[dict]:
+    """当前锁文件对应的最近执行记录（自检/测试用）。"""
+    with _runs_lock:
+        rows = list(_RUNS.get(_lock_key()) or [])
+    try:
+        cap = max(1, int(limit))
+    except (TypeError, ValueError):
+        cap = 20
+    return [dict(item) for item in rows[-cap:]]
+
+
+def last_run(game: str) -> dict:
+    """某款游戏最近一次真实执行记录；没有返回 {}。"""
+    game = str(game or "").strip()
+    with _runs_lock:
+        record = _recent_record_locked(game)
+        return dict(record) if record else {}
+
+
+def reset_runs() -> None:
+    """清空执行记录（测试/诊断用）。"""
+    with _runs_lock:
+        _RUNS.clear()
+        _ACTIVE.clear()
+
+
+clear_runs = reset_runs
+reset_reentry = reset_runs
+
+
+def _append_run_record(game: str, tool: str, *, turn_id: str = "") -> dict:
+    now = time.time()
+    turn = str(turn_id or current_turn_id() or "").strip()
+    record = {
+        "game": str(game),
+        "tool": str(tool or ""),
+        "turn_id": turn,
+        "request_id": turn,
+        "started_at": now,
+        "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+        "elapsed_s": 0.0,
+        "exit_code": None,
+        "status": "running",
+        "summary": "",
+        "finished_at": None,
+    }
+    key = _lock_key()
+    with _runs_lock:
+        rows = _RUNS.setdefault(key, [])
+        rows.append(record)
+        if len(rows) > 200:
+            del rows[:-200]
+        _ACTIVE[(key, str(game))] = record
+    return record
+
+
+def cancel_run(game: str) -> None:
+    """进程还没真正启动就失败时撤销本次记录，避免误拦同回合重试。"""
+    game = str(game or "").strip()
+    if not game:
+        return
+    key = _lock_key()
+    with _runs_lock:
+        record = _ACTIVE.pop((key, game), None)
+        if record is None:
+            return
+        rows = _RUNS.get(key) or []
+        try:
+            rows.remove(record)
+        except ValueError:
+            pass
+
+
+def finish_run(
+    game: str,
+    *,
+    exit_code: int | None = None,
+    summary: str = "",
+    elapsed_s: float | None = None,
+    status: str = "",
+    tool: str = "",
+) -> None:
+    """记录一次真实执行的收尾信息（退出码、耗时、摘要、状态）。
+
+    如果 claim 被测试替身绕过（没有正在执行的记录），这里也会补一条完整记录，
+    确保同一回合的第二次调用依然会被硬拦截。
+    """
+    game = str(game or "").strip()
+    if not game:
+        return
+    now = time.time()
+    key = _lock_key()
+    with _runs_lock:
+        record = _ACTIVE.pop((key, game), None)
+        if record is None:
+            record = _append_run_record(game, tool or "daily")
+            # _append_run_record 会写入 _ACTIVE，这里已收尾，立刻移除
+            _ACTIVE.pop((key, game), None)
+        started = float(record.get("started_at") or now)
+        if elapsed_s is None:
+            elapsed = max(0.0, now - started)
+        else:
+            try:
+                elapsed = max(0.0, float(elapsed_s))
+            except (TypeError, ValueError):
+                elapsed = max(0.0, now - started)
+        record["elapsed_s"] = round(elapsed, 3)
+        record["finished_at"] = now
+        record["exit_code"] = exit_code
+        record["summary"] = str(summary or "")[:600]
+        if status:
+            record["status"] = str(status)
+        elif exit_code == 0:
+            record["status"] = "success"
+        else:
+            record["status"] = "failed"
+        if tool:
+            record["tool"] = str(tool)
+        record["finished"] = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(now)
+        )
 
 
 def path() -> Path:
@@ -111,6 +382,7 @@ def claim(game: str, tool: str) -> tuple[bool, str]:
     """抢锁。返回 (能不能跑, 不能跑的原因)。
 
     先写自己的 pid 占位（不是 0）——这样即便抢完就崩，别人也不会立刻以为锁是空的。
+    同一回合/短窗口内同款游戏已经真实执行过日常时，直接返回防重入拦截文案。
     """
     info = current()
     pid = int(info.get("pid") or 0)
@@ -123,10 +395,15 @@ def claim(game: str, tool: str) -> tuple[bool, str]:
             f"「{other}」正在跑（pid={pid}，{who}）。"
             "两个游戏脚本同时驱动模拟器会互相抢输入，先等它结束。"
         )
+    blocked = reentry_block(game, tool)
+    if blocked:
+        return False, blocked
+    turn = current_turn_id()
     payload = {
         "game": str(game),
         "pid": os.getpid(),
         "tool": str(tool),
+        "turn_id": turn,
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     try:
@@ -136,6 +413,7 @@ def claim(game: str, tool: str) -> tuple[bool, str]:
         )
     except OSError as exc:
         return False, f"写不了游戏锁（{exc}）——为了不跟别的脚本抢，这次不跑。"
+    _append_run_record(game, tool, turn_id=turn)
     return True, ""
 
 
@@ -149,6 +427,10 @@ def set_pid(game: str, pid: int) -> None:
         LOCK_FILE.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
+    with _runs_lock:
+        record = _ACTIVE.get((_lock_key(), str(game)))
+        if record is not None:
+            record["pid"] = int(pid)
 
 
 def release(game: str) -> None:
@@ -156,6 +438,24 @@ def release(game: str) -> None:
     info = current()
     if str(info.get("game")) != str(game):
         return
+    # 还在执行的记录：即使工具异常退出/被停止，也算真的跑过了，补记收尾。
+    key = _lock_key()
+    with _runs_lock:
+        record = _ACTIVE.pop((key, str(game)), None)
+        if record is not None:
+            now = time.time()
+            started = float(record.get("started_at") or now)
+            if record.get("elapsed_s") in (None, 0, 0.0):
+                record["elapsed_s"] = round(max(0.0, now - started), 3)
+            if record.get("finished_at") is None:
+                record["finished_at"] = now
+            if record.get("exit_code") is None:
+                record["exit_code"] = -1
+            if str(record.get("status") or "") in ("", "running"):
+                record["status"] = "released"
+            record["finished"] = time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(now)
+            )
     try:
         LOCK_FILE.unlink()
     except OSError:

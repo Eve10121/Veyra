@@ -24,6 +24,7 @@ from paths import DATA_DIR
 from services import cache_service
 from services import chat_media
 from services import extensions as ext_assets
+from services import game_lock
 from services import memory_profile
 from services import memory_recall
 from services import model_catalog
@@ -432,6 +433,8 @@ class Bridge:
         stream_token = None
         tools = None
         original_run = None
+        # 这一轮对话的回合 ID：游戏日常护栏据此判定「同回合防重入」。
+        game_turn_token = game_lock.begin_turn(prefix="chat")
         with self._turn_lock:
             self._current_task = asyncio.current_task()
             self._stream_buf = stream_buf
@@ -656,6 +659,7 @@ class Bridge:
                 narration.reset_sink(narration_token)
             if mode_token is not None:
                 session_mode.reset(mode_token)
+            game_lock.end_turn(game_turn_token)
             with self._turn_lock:
                 self._stream_buf = None
                 if self._current_task is asyncio.current_task():

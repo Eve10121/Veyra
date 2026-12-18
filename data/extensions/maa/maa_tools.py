@@ -29,10 +29,13 @@ logger = logging.getLogger("ext.maa")
 try:
     from services.game_lock import (  # noqa: E402
         alive,
+        cancel_run,
         claim,
         current,
         describe,
+        finish_run,
         kill,
+        reentry_block,
         release,
         set_pid,
     )
@@ -40,10 +43,13 @@ except ImportError:  # pragma: no cover - 只在脱离宿主单独跑时走这�
     sys.path.insert(0, str(HERE.parents[2] / "app"))
     from services.game_lock import (  # noqa: E402
         alive,
+        cancel_run,
         claim,
         current,
         describe,
+        finish_run,
         kill,
+        reentry_block,
         release,
         set_pid,
     )
@@ -655,6 +661,10 @@ def _sync_connect(conf: dict, maa_dir: str) -> None:
 
 def maa_daily(tasks: str = "", ctx=None) -> str:
     conf = _cfg(ctx)
+    # 同回合硬拦截：本回合已经真实跑过明日方舟日常，绝不再拉起第二次进程
+    blocked = reentry_block(GAME, "maa_daily")
+    if blocked:
+        return blocked
     maa_dir = resolve_maa_dir(conf)
     if not maa_dir:
         return _missing_maa_text(conf)
@@ -736,6 +746,7 @@ def maa_daily(tasks: str = "", ctx=None) -> str:
             encoding="utf-8", errors="replace", env=env, creationflags=CREATE_NO_WINDOW,
         )
     except Exception as exc:  # noqa: BLE001
+        cancel_run(GAME)
         release(GAME)
         return f"起不了 MAA 子进程：{exc}"
     set_pid(GAME, proc.pid)
@@ -829,13 +840,31 @@ def maa_daily(tasks: str = "", ctx=None) -> str:
         proc.wait(timeout=15)
     except Exception:  # noqa: BLE001
         pass
+
+    minutes = (time.time() - started) / 60
+    elapsed_s = minutes * 60
+    if fatal:
+        run_exit, run_status, run_summary = 1, "failed", f"没跑起来：{fatal}"
+    elif timed_out:
+        run_exit, run_status, run_summary = -1, "timeout", f"跑了 {minutes:.1f} 分钟还没结束"
+    elif completed:
+        run_exit, run_status, run_summary = 0, "success", f"日常跑完了，用时 {minutes:.1f} 分钟。"
+    else:
+        run_exit, run_status, run_summary = 1, "failed", f"跑了一半就停了，用时 {minutes:.1f} 分钟。"
+    finish_run(
+        GAME,
+        exit_code=run_exit,
+        summary=run_summary,
+        elapsed_s=elapsed_s,
+        status=run_status,
+        tool="maa_daily",
+    )
     release(GAME)
 
     # 跑完/失败都截一张（2026-11-20 用户要求："像 MAA App 那样截个图给我"）
     shot = _share_shot(ctx, conf)
     shot_note = "\n（截图已经发到聊天里了）" if shot else ""
 
-    minutes = (time.time() - started) / 60
     params_note = _params_note(resolved)
     if fatal:
         return (

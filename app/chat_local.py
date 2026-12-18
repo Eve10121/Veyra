@@ -89,7 +89,9 @@ async def chat(settings: Settings, agent: Agent, sessions: SessionStore) -> None
             channel="terminal",
         )
         try:
-            async with conversation.lock:
+            from services import game_lock
+
+            async with conversation.lock, game_lock.turn_scope(prefix="local"):
                 reply = await agent.turn(stim, TerminalChannel(), conversation)
         except LLMError as exc:
             print(f"她 > （模型调用失败：{exc}）")

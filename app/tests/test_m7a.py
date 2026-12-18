@@ -11,7 +11,10 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+from services import game_lock, game_queue, game_tools
 from tests.test_persistence import scratch
 
 M7A_DIR = Path(__file__).resolve().parents[2] / "data" / "extensions" / "m7a"
@@ -311,9 +314,6 @@ def test_panel_formats_light_cone_and_sets():
 
 
 def test_m7a_daily_defaults_to_main_task():
-    from types import SimpleNamespace
-    from unittest import mock
-
     module = _load()
     folder = _fake_install()
     seen_cmd = []
@@ -323,6 +323,7 @@ def test_m7a_daily_defaults_to_main_task():
         return SimpleNamespace(timed_out=False, returncode=0, tail=[])
 
     with (
+        mock.patch.object(game_lock, "LOCK_FILE", folder / "game-auto.lock"),
         mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
         mock.patch.object(module, "claim", return_value=(True, "")),
         mock.patch.object(module, "set_pid"),
@@ -336,9 +337,6 @@ def test_m7a_daily_defaults_to_main_task():
 
 
 def test_m7a_daily_reports_step_failure_from_frames():
-    from types import SimpleNamespace
-    from unittest import mock
-
     module = _load()
     folder = _fake_install()
 
@@ -361,6 +359,7 @@ def test_m7a_daily_reports_step_failure_from_frames():
         return SimpleNamespace(timed_out=False, returncode=1, tail=[])
 
     with (
+        mock.patch.object(game_lock, "LOCK_FILE", folder / "game-auto.lock"),
         mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
         mock.patch.object(module, "claim", return_value=(True, "")),
         mock.patch.object(module, "set_pid"),
@@ -371,3 +370,198 @@ def test_m7a_daily_reports_step_failure_from_frames():
 
     assert "已完成步骤：领奖励、每日实训" in text
     assert "失败步骤：清体力（遗器背包已满）" in text
+    assert "它的运行记录状态：failed" in text
+    assert "（不要自动重试或改走游戏队列，请直接把以上步骤结果告诉用户，由用户决定是否重跑。）" in text
+
+
+# —— 同回合 / 短窗口防重入护栏 + 失败返回优化（2026-12-18）——
+
+
+def _failing_daily_ctx(folder):
+    return _Ctx({"m7a_dir": str(folder), "shot_after_run": False})
+
+
+def test_m7a_daily_same_turn_blocks_second_launch():
+    module = _load()
+    folder = _fake_install()
+    calls = []
+
+    def fake_run(cmd, *, on_event=None, **_kw):
+        calls.append(list(cmd))
+        if on_event:
+            on_event(
+                {
+                    "status": "failed",
+                    "error": "日常准备未完成",
+                    "steps": [{"id": "daily", "status": "failed"}],
+                }
+            )
+        return SimpleNamespace(timed_out=False, returncode=1, tail=[])
+
+    with (
+        mock.patch.object(game_lock, "LOCK_FILE", folder / "game-auto.lock"),
+        mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
+        mock.patch.object(module, "_share_shot", return_value=""),
+        mock.patch.object(module, "run_json_events", side_effect=fake_run),
+    ):
+        with game_lock.turn_scope("turn-same"):
+            first = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
+            second = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
+        last_record = game_lock.last_run("starrail")
+
+    assert "没跑成" in first
+    assert "本轮对话已经执行过星铁日常" in second
+    assert "已阻止重复启动" in second
+    assert "不要重试" in second and "也不要改用游戏队列启动" in second
+    assert len(calls) == 1, f"同回合第二次调用不应再拉起 m7a.exe：{calls}"
+    assert last_record["exit_code"] == 1
+
+
+def test_m7a_daily_then_game_queue_run_same_turn_is_blocked():
+    module = _load()
+    folder = _fake_install()
+    lock_path = folder / "game-auto.lock"
+    calls = []
+
+    def fake_run(cmd, **_kw):
+        calls.append(list(cmd))
+        return SimpleNamespace(timed_out=False, returncode=1, tail=[])
+
+    cat_dir = folder / "catalog"
+    cat_dir.mkdir()
+    (cat_dir / "m7a.json").write_text(
+        json.dumps(
+            {
+                "id": "m7a",
+                "name": "崩坏：星穹铁道（M7A）",
+                "aliases": ["星铁", "m7a"],
+                "extension_adapter": "m7a",
+                "daily_tool": "m7a_daily",
+                "lock_game": "starrail",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    state_file = folder / "games_state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "reset_hour": 5,
+                "games": {
+                    "m7a": {
+                        "id": "m7a",
+                        "mode": "extension",
+                        "path": "",
+                        "version": "1",
+                        "in_queue": True,
+                        "order": 0,
+                        "last_done_date": "",
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    queued = []
+
+    def fake_adapter(manifest):
+        queued.append(manifest["id"])
+        return game_queue.RunResult(ok=True, exit_code=0, summary="成功", tail_logs=[])
+
+    mgr = game_queue.GameQueueManager(
+        catalog_dir=cat_dir,
+        state_file=state_file,
+        reports_dir=folder / "reports",
+        adapter_runner=fake_adapter,
+    )
+    runtimes = game_tools.active_runtimes()
+    run_tool = next(
+        tool
+        for rt in runtimes
+        if rt.name == "game_queue_work"
+        for tool in rt.tools
+        if tool.name == "game_queue_run"
+    )
+
+    with (
+        mock.patch.object(game_lock, "LOCK_FILE", lock_path),
+        mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
+        mock.patch.object(module, "_share_shot", return_value=""),
+        mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch.object(game_queue, "QUEUE", mgr),
+    ):
+        with game_lock.turn_scope("turn-queue"):
+            daily_text = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
+            ok, message = mgr.start(["星铁"], force=True, sync=True)
+            tool_text = run_tool.handler(games="m7a", force=True)
+
+    assert "没跑成" in daily_text
+    assert ok is False
+    assert "本轮对话已经执行过星铁日常" in message
+    assert "已阻止重复启动" in message
+    assert "已阻止重复启动" in tool_text
+    assert queued == [], f"不应绕道 game_queue_run 再启动：{queued}"
+    assert len(calls) == 1
+
+
+def test_m7a_daily_new_turn_can_run_again():
+    module = _load()
+    folder = _fake_install()
+    calls = []
+
+    def fake_run(cmd, **_kw):
+        calls.append(list(cmd))
+        return SimpleNamespace(timed_out=False, returncode=1, tail=[])
+
+    with (
+        mock.patch.object(game_lock, "LOCK_FILE", folder / "game-auto.lock"),
+        mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
+        mock.patch.object(module, "_share_shot", return_value=""),
+        mock.patch.object(module, "run_json_events", side_effect=fake_run),
+    ):
+        with game_lock.turn_scope("turn-1"):
+            first = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
+        with game_lock.turn_scope("turn-2"):
+            second = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
+
+    assert "没跑成" in first
+    assert "没跑成" in second
+    assert "已阻止重复启动" not in second
+    assert len(calls) == 2, "新的用户回合应允许再次执行"
+
+
+def test_m7a_daily_nonzero_but_record_completed_reports_real_status():
+    module = _load()
+    folder = _fake_install()
+
+    def fake_run(cmd, *, on_event=None, **_kw):
+        if on_event:
+            on_event(
+                {
+                    "status": "completed",
+                    "steps": [
+                        {"id": "daily", "status": "success"},
+                        {"id": "relic_cleanup", "status": "failed"},
+                    ],
+                    "frames": [{"step": "relic_cleanup", "error": "收尾清理超时"}],
+                }
+            )
+        return SimpleNamespace(timed_out=False, returncode=1, tail=[])
+
+    with (
+        mock.patch.object(game_lock, "LOCK_FILE", folder / "game-auto.lock"),
+        mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
+        mock.patch.object(module, "_share_shot", return_value=""),
+        mock.patch.object(module, "run_json_events", side_effect=fake_run),
+    ):
+        with game_lock.turn_scope("turn-status"):
+            text = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
+
+    assert "核心任务已经跑完" in text
+    assert "退出码 1" in text and "运行记录状态：completed" in text
+    assert "没跑成" not in text
+    assert "已完成步骤：每日实训" in text
+    assert "失败步骤：遗器清理（收尾清理超时）" in text
+    assert "（不要自动重试或改走游戏队列，请直接把以上步骤结果告诉用户，由用户决定是否重跑。）" in text

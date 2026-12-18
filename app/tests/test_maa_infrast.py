@@ -11,6 +11,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+from services import game_lock
 from tests.test_persistence import scratch
 
 RUNNER = Path(__file__).resolve().parents[2] / "data" / "extensions" / "maa" / "maa_runner.py"
@@ -302,13 +303,15 @@ def test_maa_daily_reports_panel_disabled_steps_when_tasks_omitted():
             return 0
 
     with (
+        mock.patch.object(game_lock, "LOCK_FILE", fake_dir / "game-auto.lock"),
         mock.patch.object(module, "_run", return_value=([], False, 0, "")),
         mock.patch.object(module, "claim", return_value=(True, "")),
         mock.patch.object(module, "set_pid"),
         mock.patch.object(module, "release"),
         mock.patch.object(module.subprocess, "Popen", return_value=_FakeProc()),
     ):
-        text = module.maa_daily("", ctx=_Ctx())
+        with game_lock.turn_scope("maa-1"):
+            text = module.maa_daily("", ctx=_Ctx())
 
     assert "基建换班、领取奖励" in text
     assert "主人在「游戏」面板里关掉未执行的步骤" in text

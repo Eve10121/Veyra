@@ -21,6 +21,8 @@ ENV_PROMPT_WORK = (
     "当主人要一次性清多个游戏的日常（如「把今天日常队列跑一遍」「帮我清方舟和鸣潮日常」），"
     "使用 `game_queue_run` 启动多游戏队列；要停止当前队列时使用 `game_queue_stop`。"
     "跑整条日常队列时默认 `force=false` 跳过今日已完成；当主人明确点名跑某款已完成游戏或要求重跑时传 `force=true`。"
+    "同一对话回合内某款游戏已经实际跑过日常（无论成功或失败），不要再重复调用该游戏的日常工具，"
+    "也不要用 `game_queue_run` 绕道重跑；失败时直接把上一步的结果和失败步骤告诉主人，由他决定是否重跑。"
     "如果主人明确只提单个已装扩展的高阶能力（如查星铁面板、改 M7A 配置），继续用对应扩展工具。"
 )
 
@@ -87,6 +89,9 @@ def active_runtimes() -> list[ExtensionRuntime]:
             force_flag = str(force or "").strip().lower() in ("true", "1", "yes")
         ok, message = game_queue.QUEUE.start(wanted, force=force_flag)
         if ok:
+            return message
+        if "已阻止重复启动" in message:
+            # 同回合防重入拦截：原样把明确文案交给模型，别再说成普通启动失败
             return message
         reply = f"未能启动队列：{message}"
         if not force_flag and "已完成" in message:

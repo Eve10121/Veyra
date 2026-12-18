@@ -1512,6 +1512,7 @@ class GenericGameRunner:
                             on_log(boot_err)
                         except Exception:  # noqa: BLE001
                             pass
+                    game_lock.cancel_run(lock_name)
                     return RunResult(
                         ok=False,
                         exit_code=-1,
@@ -1567,6 +1568,15 @@ class GenericGameRunner:
 
             tail = list(logs)
             if cancelled:
+                elapsed_s = time.monotonic() - started
+                game_lock.finish_run(
+                    lock_name,
+                    exit_code=proc.returncode,
+                    summary="已手动停止或跳过当前游戏",
+                    elapsed_s=elapsed_s,
+                    status="cancelled",
+                    tool=f"game_queue:{gid}",
+                )
                 return RunResult(
                     ok=False,
                     exit_code=proc.returncode,
@@ -1575,6 +1585,15 @@ class GenericGameRunner:
                     error="cancelled",
                 )
             if timed_out:
+                elapsed_s = time.monotonic() - started
+                game_lock.finish_run(
+                    lock_name,
+                    exit_code=proc.returncode,
+                    summary=f"执行超时（超过 {int(limit_s)} 秒），已强行终止",
+                    elapsed_s=elapsed_s,
+                    status="timeout",
+                    tool=f"game_queue:{gid}",
+                )
                 return RunResult(
                     ok=False,
                     exit_code=proc.returncode,
@@ -1586,26 +1605,52 @@ class GenericGameRunner:
             elapsed_s = time.monotonic() - started
             if code == 0:
                 if elapsed_s < 8.0 and not any(line.strip() for line in tail):
+                    summary = (
+                        f"进程在 {elapsed_s:.1f}s 内退出且无日志输出，"
+                        "疑似启动器闪退、缺少首次初始化或需要管理员提权，未标记为已完成"
+                    )
+                    game_lock.finish_run(
+                        lock_name,
+                        exit_code=0,
+                        summary=summary,
+                        elapsed_s=elapsed_s,
+                        status="failed",
+                        tool=f"game_queue:{gid}",
+                    )
                     return RunResult(
                         ok=False,
                         exit_code=0,
-                        summary=(
-                            f"进程在 {elapsed_s:.1f}s 内退出且无日志输出，"
-                            "疑似启动器闪退、缺少首次初始化或需要管理员提权，未标记为已完成"
-                        ),
+                        summary=summary,
                         tail_logs=tail,
                         error="exited_too_fast",
                     )
                 last_line = _pick_meaningful_line(tail, ok=True)
+                summary = f"执行成功（退出码 0）：{last_line}"
+                game_lock.finish_run(
+                    lock_name,
+                    exit_code=0,
+                    summary=summary,
+                    elapsed_s=elapsed_s,
+                    status="success",
+                    tool=f"game_queue:{gid}",
+                )
                 return RunResult(
                     ok=True,
                     exit_code=0,
-                    summary=f"执行成功（退出码 0）：{last_line}",
+                    summary=summary,
                     tail_logs=tail,
                 )
             diag = _diagnose_failure(tail, code, manifest, install_dir)
             err_line = _pick_meaningful_line(tail, ok=False)
             summary = diag or f"执行失败（退出码 {code}）{('：' + err_line) if err_line else ''}"
+            game_lock.finish_run(
+                lock_name,
+                exit_code=code,
+                summary=summary,
+                elapsed_s=elapsed_s,
+                status="failed",
+                tool=f"game_queue:{gid}",
+            )
             return RunResult(
                 ok=False,
                 exit_code=code,
@@ -1614,6 +1659,7 @@ class GenericGameRunner:
                 error=f"exit_code_{code}",
             )
         except OSError as exc:
+            game_lock.cancel_run(lock_name)
             winerr = getattr(exc, "winerror", None)
             if winerr == 740:
                 msg = "该脚本需要管理员权限，当前普通权限无法直接拉起。请先为其配置免 UAC 计划任务或手动以管理员启动。"
@@ -1688,6 +1734,8 @@ class GameQueueManager:
         state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
         now = self._now()
         today = business_date(now=now, reset_hour=state["reset_hour"])
+        # 从发起方（通常是对话回合）带上回合 ID，队列线程里也要能识别同回合护栏
+        turn_id = game_lock.current_turn_id()
 
         with self._lock:
             if self._running:
@@ -1730,6 +1778,17 @@ class GameQueueManager:
                     return False, f"今日（{today}）队列里的游戏已全部完成，无需重复运行。"
                 return False, "队列里没有勾选待执行的游戏。"
 
+            # 同回合防重入：本回合已经真实执行过的游戏，绝不绕道队列再启动一遍
+            blocked_messages: list[str] = []
+            for gid in targets:
+                mf = mf_by_id.get(gid) or {}
+                lock_game = str(mf.get("lock_game") or gid)
+                blocked = game_lock.reentry_block(lock_game, "game_queue_run")
+                if blocked and blocked not in blocked_messages:
+                    blocked_messages.append(blocked)
+            if blocked_messages:
+                return False, "\n".join(blocked_messages)
+
             self._stop_event.clear()
             self._skip_event.clear()
             self._running = True
@@ -1749,8 +1808,8 @@ class GameQueueManager:
             return True, self._last_summary or "队列执行完成。"
 
         worker = threading.Thread(
-            target=self._run_loop,
-            args=(targets,),
+            target=self._run_loop_with_turn,
+            args=(turn_id, targets),
             kwargs={"proactive": effective_proactive},
             name="game-queue-worker",
             daemon=True,
@@ -1804,6 +1863,17 @@ class GameQueueManager:
             game_lock.release(holder)
         return ""
 
+    def _run_loop_with_turn(
+        self, turn_id: str, targets: list[str], *, proactive: Any = None
+    ) -> None:
+        """把发起回合的 ID 带进后台队列线程（ContextVar 不会自动跨线程）。"""
+        token = game_lock.set_turn_id(turn_id) if turn_id else None
+        try:
+            self._run_loop(targets, proactive=proactive)
+        finally:
+            if token is not None:
+                game_lock.reset_turn_id(token)
+
     def _run_loop(self, targets: list[str], *, proactive: Any = None) -> None:
         cat = catalog_map(self._catalog_dir)
         run_summaries: list[str] = []
@@ -1835,7 +1905,18 @@ class GameQueueManager:
                         f"开始跑 {manifest['name']}，跑完我把结果和截图发给你",
                         source=gid,
                     )
-                result = self._execute_one(manifest, entry)
+                lock_game = str(manifest.get("lock_game") or gid)
+                blocked = game_lock.reentry_block(lock_game, "game_queue_run")
+                if blocked:
+                    result = RunResult(
+                        ok=False,
+                        exit_code=-1,
+                        summary=blocked,
+                        tail_logs=[],
+                        error="reentry_blocked",
+                    )
+                else:
+                    result = self._execute_one(manifest, entry)
                 elapsed = round(time.monotonic() - t0, 1)
                 end_dt = self._now()
 
@@ -1847,6 +1928,7 @@ class GameQueueManager:
                     "needs_setup",
                     "cli_exe_not_found",
                     "missing_cli_exe",
+                    "reentry_blocked",
                 )
                 if proactive is not None and not is_preflight_skip:
                     shot = _collect_game_screenshot(manifest, entry, started_epoch)

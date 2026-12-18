@@ -116,6 +116,7 @@ def test_okww_daily_uses_headless_cli_and_fallback_and_respects_gates():
             return _FakeProc()
 
         with (
+            mock.patch.object(game_lock, "LOCK_FILE", root / "game-auto.lock"),
             mock.patch.object(mod, "_is_admin", return_value=True),
             mock.patch.object(mod.subprocess, "Popen", side_effect=_fake_popen),
             mock.patch.object(mod, "_share_shot", return_value=""),
@@ -123,7 +124,8 @@ def test_okww_daily_uses_headless_cli_and_fallback_and_respects_gates():
             mock.patch.object(game_lock, "set_pid"),
             mock.patch.object(game_lock, "release"),
         ):
-            ok_text = mod.okww_daily(task="daily", ctx=ctx)
+            with game_lock.turn_scope("okww-1"):
+                ok_text = mod.okww_daily(task="daily", ctx=ctx)
 
         assert "鸣潮日常跑完了" in ok_text
         assert "退出码 0" in ok_text
@@ -134,6 +136,7 @@ def test_okww_daily_uses_headless_cli_and_fallback_and_respects_gates():
         (root / "data/apps/ok-ww/working/ok/cli.py").unlink()
         seen_cmds.clear()
         with (
+            mock.patch.object(game_lock, "LOCK_FILE", root / "game-auto.lock"),
             mock.patch.object(mod, "_is_admin", return_value=True),
             mock.patch.object(mod.subprocess, "Popen", side_effect=_fake_popen),
             mock.patch.object(mod, "_share_shot", return_value=""),
@@ -141,19 +144,22 @@ def test_okww_daily_uses_headless_cli_and_fallback_and_respects_gates():
             mock.patch.object(game_lock, "set_pid"),
             mock.patch.object(game_lock, "release"),
         ):
-            ok_text2 = mod.okww_daily(task="daily", ctx=ctx)
+            with game_lock.turn_scope("okww-2"):
+                ok_text2 = mod.okww_daily(task="daily", ctx=ctx)
         assert "鸣潮日常跑完了" in ok_text2
         assert seen_cmds[0][-4:] == ["main.py", "-t", "1", "-e"]
 
         # 非管理员时自动走 UAC 提权路径
         with (
+            mock.patch.object(game_lock, "LOCK_FILE", root / "game-auto.lock"),
             mock.patch.object(mod, "_is_admin", return_value=False),
             mock.patch.object(mod, "_run_elevated_windows", return_value=(0, False, "")) as m_elev,
             mock.patch.object(mod, "_share_shot", return_value=""),
             mock.patch.object(game_lock, "claim", return_value=(True, "")),
             mock.patch.object(game_lock, "release"),
         ):
-            ok_elev = mod.okww_daily(task="daily", ctx=ctx)
+            with game_lock.turn_scope("okww-3"):
+                ok_elev = mod.okww_daily(task="daily", ctx=ctx)
         assert "鸣潮日常跑完了" in ok_elev
         m_elev.assert_called_once()
 
@@ -162,3 +168,43 @@ def test_okww_stop_clears_lock():
     mod = _load_okww()
     with mock.patch.object(game_lock, "current", return_value={"game": "", "pid": 0}):
         assert "没有正在运行" in mod.okww_stop()
+
+
+def test_okww_daily_blocks_same_turn_retry_and_allows_new_turn():
+    mod = _load_okww()
+    with tempfile.TemporaryDirectory() as td:
+        root = _make_fake_okww(Path(td), with_cli=True)
+        ctx = SimpleNamespace(config={"okww_dir": str(root), "feat_daily": True})
+        calls: list[list[str]] = []
+
+        class _FakeProc:
+            pid = 99999
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                return (b"ok\n", b"")
+
+        def _fake_popen(cmd, **_kw):
+            calls.append(list(cmd))
+            return _FakeProc()
+
+        with (
+            mock.patch.object(game_lock, "LOCK_FILE", root / "game-auto.lock"),
+            mock.patch.object(mod, "_is_admin", return_value=True),
+            mock.patch.object(mod.subprocess, "Popen", side_effect=_fake_popen),
+            mock.patch.object(mod, "_share_shot", return_value=""),
+            mock.patch.object(game_lock, "claim", return_value=(True, "")),
+            mock.patch.object(game_lock, "set_pid"),
+            mock.patch.object(game_lock, "release"),
+        ):
+            with game_lock.turn_scope("okww-same"):
+                first = mod.okww_daily(task="daily", ctx=ctx)
+                second = mod.okww_daily(task="daily", ctx=ctx)
+            with game_lock.turn_scope("okww-next"):
+                third = mod.okww_daily(task="daily", ctx=ctx)
+
+    assert "鸣潮日常跑完了" in first
+    assert "本轮对话已经执行过鸣潮日常" in second
+    assert "已阻止重复启动" in second
+    assert "鸣潮日常跑完了" in third
+    assert len(calls) == 2, "同回合第二次应被拦截，新回合允许再跑"
