@@ -531,6 +531,7 @@ if ('serviceWorker' in navigator) {
   const {
     rowsInLog,
     getPicking,
+    exitPickMode,
     getSkipSessionReload,
     setSkipSessionReload,
   } = window.VeyraFeatures.msgActions({
@@ -654,6 +655,7 @@ if ('serviceWorker' in navigator) {
       clearTypingRow,
       handleBgTask: (ev) => handleBgTaskEvent(ev),
       loadBgTasks: () => loadBgTasks(),
+      exitPickMode: () => exitPickMode(),
     });
 
   // —— 朗读（源码拆分在 static/features/tts-player.js） ——
@@ -1146,6 +1148,8 @@ if ('serviceWorker' in navigator) {
   }
 
   function setPanel(name, options = {}) {
+    // 切走对话面板时确保退出多选：清掉 .is-selecting 并恢复输入框
+    if (name !== 'chat' && typeof exitPickMode === 'function') exitPickMode();
     if (isTheaterPanel(name) && appMode !== 'theater') {
       setAppMode('theater', { skipPanel: true });
     } else if (!isTheaterPanel(name) && appMode !== 'companion') {

@@ -583,11 +583,6 @@
   #log {
     padding: 10px 10px 24px;
   }
-  /* 多选删除：勾选圈在行左侧 -26px，手机上行左边缘紧贴侧边栏会被挡住；
-     选中模式下把内容右挪一点，圈就露出来了（2026-11-19 手机端实测）。 */
-  #log.selecting {
-    padding-left: 42px;
-  }
   .row {
     max-width: none;
     gap: 8px;

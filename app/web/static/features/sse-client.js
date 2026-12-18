@@ -38,6 +38,7 @@
       clearTypingRow,
       handleBgTask,
       loadBgTasks,
+      exitPickMode,
     } = ctx;
 
     function handle(ev) {
@@ -88,6 +89,7 @@
         return;
       }
       if (ev.type === 'session') {
+        if (typeof exitPickMode === 'function') exitPickMode();
         clearStreamRow();
         setActiveTurnLog([]);
         setBusy(false);
@@ -209,6 +211,7 @@
         return;
       }
       if (ev.type === 'reset') {
+        if (typeof exitPickMode === 'function') exitPickMode();
         log.innerHTML = '';
         clearTypingRow();
         setActiveTurnLog([]);

@@ -6,10 +6,12 @@
   z-index: 80;
   min-width: 138px;
   padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: 0 14px 34px rgba(17, 24, 39, .2);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-md);
 }
 .msg-menu[hidden] { display: none; }
 .msg-menu button {
@@ -25,73 +27,204 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-smooth);
 }
-.msg-menu button:hover { background: var(--panel-hover); }
-.msg-menu .mi { width: 16px; font-size: 13px; opacity: .7; text-align: center; }
+.msg-menu button[data-act="del"] {
+  color: #d9383a;
+}
+:root[data-mode="dark"] .msg-menu button[data-act="del"] {
+  color: #fb7185;
+}
+.msg-menu .mi {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: inherit;
+}
+.msg-menu .mi svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.msg-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line-subtle);
+}
 
 #log.selecting { user-select: none; -webkit-user-select: none; }
-/* 消息行和事件行（reminder 之类）在多选模式下都要能点 */
+/* 消息行和事件行（reminder 之类）在多选模式下都要能点；选框收进行内 */
 #log.selecting > .row,
 #log.selecting > .sysnote {
   position: relative;
   cursor: pointer;
   border-radius: 14px;
-  transition: background .12s, box-shadow .12s;
-}
-#log.selecting > .row[data-id]:hover,
-#log.selecting > .sysnote[data-id]:hover {
-  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  padding: 6px 12px 6px 40px;
+  transition: background .12s ease;
 }
 #log.selecting > .row.picked,
 #log.selecting > .sysnote.picked {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .pick {
   position: absolute;
-  left: -26px;
+  left: 12px;
   top: 50%;
-  width: 18px;
-  height: 18px;
-  margin-top: -9px;
+  width: 20px;
+  height: 20px;
+  margin-top: -10px;
   border-radius: 50%;
   border: 1.5px solid var(--line-strong, #cfd4dd);
   background: var(--panel);
+  color: var(--on-accent);
   display: grid;
   place-items: center;
+  transition:
+    background var(--duration-fast) var(--ease-smooth),
+    border-color var(--duration-fast) var(--ease-smooth),
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy);
+}
+.pick svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  opacity: 0;
+  transform: scale(0.45);
+  transition:
+    opacity var(--duration-fast) var(--ease-smooth),
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy);
 }
 .picked .pick {
   border-color: var(--accent);
   background: var(--accent-fill);
 }
-.picked .pick::after {
-  content: '';
-  width: 5px;
-  height: 9px;
-  margin-top: -2px;
-  border: solid var(--on-accent);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
+.picked .pick svg {
+  opacity: 1;
+  transform: scale(1);
+  animation: pickCheckPop var(--duration-spring) var(--ease-spring) both;
+}
+@keyframes pickCheckPop {
+  0% { transform: scale(0.45); opacity: 0; }
+  65% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
+.app.is-selecting footer .composer,
+.app.is-selecting footer .hint {
+  display: none;
+}
 .pick-bar {
-  position: fixed;
-  left: 50%;
-  bottom: 96px;
-  transform: translateX(-50%);
-  z-index: 70;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
+  width: 100%;
+  max-width: 920px;
+  min-height: 54px;
+  margin: 0 auto;
   padding: 8px 10px 8px 16px;
-  border: 1px solid var(--line);
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
   border-radius: 999px;
-  background: var(--panel);
-  box-shadow: 0 14px 34px rgba(17, 24, 39, .22);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-md);
+  color: var(--text-soft);
+  font-size: 13px;
+  --enter-y: 8px;
+  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+}
+.pick-bar[hidden] { display: none !important; }
+.pick-bar-left,
+.pick-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pick-bar-left { flex: 1 1 auto; }
+.pick-bar-right { flex: none; }
+#pickCount {
   font-size: 13px;
   color: var(--text-soft);
+  white-space: nowrap;
 }
-.pick-bar[hidden] { display: none; }
+.pick-bar button {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    background var(--duration-fast) var(--ease-smooth),
+    border-color var(--duration-fast) var(--ease-smooth),
+    color var(--duration-fast) var(--ease-smooth);
+}
+.pick-bar .pick-all {
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 500;
+}
+.pick-bar .pick-all:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.pick-bar #pickCancel {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-soft);
+}
+.pick-bar #pickDel {
+  border: none;
+  background: #e5484d;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 4px 12px color-mix(in srgb, #e5484d 24%, transparent);
+}
+.pick-bar #pickDel[disabled] {
+  background: color-mix(in srgb, var(--muted) 15%, transparent);
+  color: var(--muted);
+  box-shadow: none;
+  opacity: 1;
+  cursor: default;
+}
+.pick-bar button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) {
+  .msg-menu button:hover { background: var(--panel-hover); }
+  .msg-menu button[data-act="del"]:hover {
+    background: color-mix(in srgb, #e5484d 10%, transparent);
+  }
+  #log.selecting > .row[data-id]:hover,
+  #log.selecting > .sysnote[data-id]:hover {
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+  #log.selecting > .row.picked[data-id]:hover,
+  #log.selecting > .sysnote.picked[data-id]:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .pick-bar .pick-all:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .pick-bar #pickCancel:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    color: var(--text);
+  }
+  .pick-bar #pickDel:hover:not(:disabled) {
+    background: color-mix(in srgb, #e5484d 88%, #000);
+  }
+}
 
 /* 高危工具人工确认卡片（HITL） */
 .tool-confirm-card {
@@ -158,24 +291,6 @@
 .tool-confirm-card .tc-actions button:disabled {
   opacity: .55;
   cursor: default;
-}
-.pick-bar button {
-  min-height: 32px;
-  padding: 0 16px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.pick-bar #pickDel {
-  border: none;
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  font-weight: 600;
-}
-.pick-bar #pickDel[disabled] { opacity: .45; cursor: default; }
-.pick-bar #pickCancel {
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--text-soft);
 }
 /* 「游戏」卡片里的任务参数（details 折叠）
    2026-12-08：去掉灰底和外框，只留一条上分隔线，避免白卡里再套灰盒。 */
@@ -257,30 +372,36 @@ header button.mode-chip[data-mode="chat"] {
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
-header button.mode-chip[data-mode="chat"]:hover {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+@media (hover: hover) {
+  header button.mode-chip[data-mode="chat"]:hover {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
 }
 :root[data-mode="dark"] header button.mode-chip[data-mode="chat"] {
   color: var(--accent-bright);
   border-color: color-mix(in srgb, var(--accent-bright) 34%, transparent);
   background: color-mix(in srgb, var(--accent-bright) 12%, transparent);
 }
-:root[data-mode="dark"] header button.mode-chip[data-mode="chat"]:hover {
-  color: var(--accent-bright);
-  border-color: color-mix(in srgb, var(--accent-bright) 54%, transparent);
-  background: color-mix(in srgb, var(--accent-bright) 20%, transparent);
+@media (hover: hover) {
+  :root[data-mode="dark"] header button.mode-chip[data-mode="chat"]:hover {
+    color: var(--accent-bright);
+    border-color: color-mix(in srgb, var(--accent-bright) 54%, transparent);
+    background: color-mix(in srgb, var(--accent-bright) 20%, transparent);
+  }
 }
 header button.mode-chip[data-mode="work"] {
   color: #b45309;
   border-color: rgba(245, 158, 11, 0.4);
   background: rgba(245, 158, 11, 0.1);
 }
-header button.mode-chip[data-mode="work"]:hover {
-  color: #92400e;
-  border-color: rgba(245, 158, 11, 0.6);
-  background: rgba(245, 158, 11, 0.16);
+@media (hover: hover) {
+  header button.mode-chip[data-mode="work"]:hover {
+    color: #92400e;
+    border-color: rgba(245, 158, 11, 0.6);
+    background: rgba(245, 158, 11, 0.16);
+  }
 }
 :root[data-mode="dark"] header button.mode-chip[data-mode="work"] {
   color: #fbbf24;
@@ -328,9 +449,11 @@ header .mode-menu button {
   cursor: pointer;
   transform: none;
 }
-header .mode-menu button:hover {
-  background: var(--panel-hover);
-  transform: none;
+@media (hover: hover) {
+  header .mode-menu button:hover {
+    background: var(--panel-hover);
+    transform: none;
+  }
 }
 header .mode-menu button.on {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
@@ -394,9 +517,11 @@ header .more-menu button {
   cursor: pointer;
   transform: none;
 }
-header .more-menu button:hover {
-  background: var(--panel-hover);
-  transform: none;
+@media (hover: hover) {
+  header .more-menu button:hover {
+    background: var(--panel-hover);
+    transform: none;
+  }
 }
 header .more-menu button b {
   font-size: 13px;
@@ -411,8 +536,10 @@ header .more-menu button span {
 header .more-menu button.danger-item b {
   color: var(--bad);
 }
-header .more-menu button.danger-item:hover {
-  background: color-mix(in srgb, var(--bad) 10%, transparent);
+@media (hover: hover) {
+  header .more-menu button.danger-item:hover {
+    background: color-mix(in srgb, var(--bad) 10%, transparent);
+  }
 }
 
 /* 手机访问：标题单独一行，地址和按钮同一行居中对齐。

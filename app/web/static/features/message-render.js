@@ -1048,6 +1048,9 @@
       log.classList.remove('bulk');
       refreshTurnActions();
       restoreScroll();
+      try {
+        document.dispatchEvent(new CustomEvent('veyra:history-rendered'));
+      } catch (_) { /* 自定义事件不可用不影响渲染 */ }
       // 下一帧再恢复平滑滚动，免得刚设好的位置又被动画带一下
       window.requestAnimationFrame(() => {
         log.style.scrollBehavior = prevBehavior;

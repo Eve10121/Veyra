@@ -23,6 +23,24 @@
     let skipSessionReload = false;
     const picked = new Set();
 
+    const ICON_PICK =
+      '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m8 12.2 2.6 2.6 5.4-5.6"/></svg>';
+    const ICON_DELETE =
+      '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="m6.5 7 .8 12.5h9.4L17.5 7"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>';
+    const ICON_CHECK =
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="m5 12.5 4.2 4.2L19 7"/></svg>';
+
+    function appRoot() {
+      return (log.closest && log.closest('.app')) || document.querySelector('.app');
+    }
+
+    function pickFooter() {
+      return document.querySelector('footer') || appRoot() || document.body;
+    }
+
     function ensureMsgMenu() {
       let menu = document.getElementById('msgMenu');
       if (menu) return menu;
@@ -31,14 +49,19 @@
       menu.className = 'msg-menu';
       menu.hidden = true;
       menu.innerHTML =
-        '<button type="button" data-act="pick"><span class="mi">☑</span>多选</button>' +
-        '<button type="button" data-act="del"><span class="mi">🗑</span>删除</button>';
+        '<button type="button" data-act="pick">' +
+          `<span class="mi" aria-hidden="true">${ICON_PICK}</span>多选` +
+        '</button>' +
+        '<div class="msg-menu-sep" role="separator"></div>' +
+        '<button type="button" data-act="del">' +
+          `<span class="mi" aria-hidden="true">${ICON_DELETE}</span>删除` +
+        '</button>';
       menu.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-act]');
         if (!btn) return;
         const id = menu.dataset.target || '';
         hideMsgMenu();
-        if (btn.dataset.act === 'pick') void enterPickMode();
+        if (btn.dataset.act === 'pick') void enterPickMode(id);
         else if (id) void deleteMessages([id]);
       });
       document.body.append(menu);
@@ -77,61 +100,133 @@
 
     function ensurePickBar() {
       let bar = document.getElementById('pickBar');
-      if (bar) return bar;
-      bar = document.createElement('div');
-      bar.id = 'pickBar';
-      bar.className = 'pick-bar';
-      bar.hidden = true;
-      bar.innerHTML =
-        '<span id="pickCount">已选 0 条</span>' +
-        '<button type="button" id="pickDel" class="primary">删除</button>' +
-        '<button type="button" id="pickCancel">取消</button>';
-      bar.querySelector('#pickDel').onclick = () => {
-        const ids = Array.from(picked);
-        if (ids.length) void deleteMessages(ids);
-      };
-      bar.querySelector('#pickCancel').onclick = () => exitPickMode();
-      document.body.append(bar);
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'pickBar';
+        bar.className = 'pick-bar';
+        bar.hidden = true;
+        bar.innerHTML =
+          '<div class="pick-bar-left">' +
+            '<span id="pickCount">已选 0 条</span>' +
+            '<button type="button" id="pickToggleAll" class="pick-all">全选</button>' +
+          '</div>' +
+          '<div class="pick-bar-right">' +
+            '<button type="button" id="pickCancel">取消</button>' +
+            '<button type="button" id="pickDel" class="danger">删除</button>' +
+          '</div>';
+        bar.querySelector('#pickDel').onclick = () => {
+          const ids = Array.from(picked);
+          if (ids.length) void deleteMessages(ids);
+        };
+        bar.querySelector('#pickCancel').onclick = () => exitPickMode();
+        bar.querySelector('#pickToggleAll').onclick = () => togglePickAll();
+      }
+      // 原地挂进 footer：不再 fixed + left:50%，避免相对聊天区偏左和盖住输入框
+      const host = pickFooter();
+      if (host && bar.parentElement !== host) {
+        if (typeof host.append === 'function') host.append(bar);
+        else host.appendChild(bar);
+      }
       return bar;
+    }
+
+    function allPickIds() {
+      const ids = [];
+      const seen = new Set();
+      rowsInLog().forEach((row) => {
+        const id = row.dataset.id || '';
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        ids.push(id);
+      });
+      return ids;
+    }
+
+    function syncPickedClass(id) {
+      const on = picked.has(id);
+      rowsInLog().forEach((row) => {
+        if ((row.dataset.id || '') === id) row.classList.toggle('picked', on);
+      });
     }
 
     function paintPickBar() {
       const count = document.getElementById('pickCount');
       if (count) count.textContent = `已选 ${picked.size} 条`;
       const del = document.getElementById('pickDel');
-      if (del) del.disabled = picked.size === 0;
+      if (del) {
+        del.disabled = picked.size === 0;
+        del.textContent = picked.size > 0 ? `删除 (${picked.size})` : '删除';
+      }
+      const allBtn = document.getElementById('pickToggleAll');
+      if (allBtn) {
+        const ids = allPickIds();
+        const allSelected = ids.length > 0 && ids.every((id) => picked.has(id));
+        allBtn.textContent = allSelected ? '取消全选' : '全选';
+        allBtn.disabled = ids.length === 0;
+      }
     }
 
     function togglePick(row) {
-      const id = row.dataset.id;
+      const id = (row && row.dataset && row.dataset.id) || '';
       if (!id) return;
-      if (picked.has(id)) {
-        picked.delete(id);
-        row.classList.remove('picked');
-      } else {
-        picked.add(id);
-        row.classList.add('picked');
-      }
+      if (picked.has(id)) picked.delete(id);
+      else picked.add(id);
+      // 同一 data-id 的多段气泡一起勾/取消，视觉与「已选 N 条」保持一致
+      syncPickedClass(id);
       paintPickBar();
     }
 
-    async function enterPickMode() {
+    function togglePickAll() {
+      const ids = allPickIds();
+      if (!ids.length) return;
+      const allSelected = ids.every((id) => picked.has(id));
+      picked.clear();
+      if (!allSelected) ids.forEach((id) => picked.add(id));
+      rowsInLog().forEach((row) => {
+        const id = row.dataset.id || '';
+        if (id) row.classList.toggle('picked', picked.has(id));
+      });
+      paintPickBar();
+    }
+
+    function addPickMark(row) {
+      if (!row) return;
+      const exists = Array.from(row.children || []).some(
+        (el) => el.classList && el.classList.contains('pick')
+      );
+      if (exists) return;
+      const mark = document.createElement('span');
+      mark.className = 'pick';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.innerHTML = ICON_CHECK;
+      if (typeof row.prepend === 'function') row.prepend(mark);
+      else row.appendChild(mark);
+    }
+
+    async function enterPickMode(targetId = '') {
       if (picking) return;
       anchorScroll(); // 进多选要重建历史，别把人从当前位置拽到底部
       await loadHistory(); // 保证每一行都带 id
       picking = true;
       picked.clear();
       log.classList.add('selecting');
+      const app = appRoot();
+      if (app) app.classList.add('is-selecting');
+      const seen = new Set();
       rowsInLog().forEach((row) => {
         row.classList.remove('picked');
-        if (!row.dataset.id) return;
-        const mark = document.createElement('span');
-        mark.className = 'pick';
-        row.prepend(mark);
+        const id = row.dataset.id || '';
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        // 同 data-id 的连续多气泡只在第一行放选框
+        addPickMark(row);
       });
-      ensurePickBar();
-      const bar = document.getElementById('pickBar');
+      const bar = ensurePickBar();
       if (bar) bar.hidden = false;
+      if (targetId) {
+        const target = rowsInLog().find((row) => row.dataset.id === String(targetId));
+        if (target) togglePick(target);
+      }
       paintPickBar();
     }
 
@@ -139,10 +234,14 @@
       picking = false;
       picked.clear();
       log.classList.remove('selecting');
+      const app = appRoot();
+      if (app) app.classList.remove('is-selecting');
       log.querySelectorAll('.pick').forEach((el) => el.remove());
-      log.querySelectorAll('.row.picked').forEach((el) => el.classList.remove('picked'));
+      log.querySelectorAll('.row.picked, .sysnote.picked').forEach((el) => el.classList.remove('picked'));
       const bar = document.getElementById('pickBar');
       if (bar) bar.hidden = true;
+      hideMsgMenu();
+      paintPickBar();
     }
 
     async function deleteMessages(ids) {
@@ -257,11 +356,19 @@
       if (picking) exitPickMode();
     });
     log.addEventListener('scroll', hideMsgMenu, { passive: true });
+    // 历史被整页重建（重载/切会话等）时，旧的选框已经随 DOM 没了，清掉多选态
+    document.addEventListener('veyra:history-rendered', () => {
+      if (picking) exitPickMode();
+    });
 
     return {
       rowsInLog,
       hideMsgMenu,
+      enterPickMode,
       exitPickMode,
+      togglePick,
+      togglePickAll,
+      paintPickBar,
       getPicking: () => picking,
       getSkipSessionReload: () => skipSessionReload,
       setSkipSessionReload: (v) => { skipSessionReload = v; },
