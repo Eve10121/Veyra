@@ -1255,7 +1255,8 @@ footer.drop-target .composer {
   animation: veyra-fade-in var(--duration-fast) var(--ease-smooth) reverse both;
   pointer-events: none;
 }
-.app:has(#log[hidden]) .bg-task-bar {
+.app:has(#log[hidden]) .bg-task-bar,
+.app:has(#log[hidden]) .chat-scroll-bottom {
   display: none;
 }
 .bg-task-icon {

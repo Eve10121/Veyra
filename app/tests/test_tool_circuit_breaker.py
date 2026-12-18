@@ -89,8 +89,11 @@ def test_tool_breaker_blocks_third_call_and_resets_on_new_turn():
         return ("失败：搜索接口不可用", None, False)
 
     harness.tools.run = fake_run
+    blocked_steps = []
+    harness.agent.on_tool_blocked = lambda name, msg: blocked_steps.append((name, msg))
     reply = asyncio.run(harness.agent.turn(make_stimulus("查一下天气"), harness.channel, harness.conversation()))
     assert len(executed) == 2, f"第三次应被熔断不执行底层工具：{len(executed)}"
+    assert blocked_steps == [("web_search", SAME_ARGS_MESSAGE)], "熔断必须通过钩子记录可见错误步骤"
     tool_notes = [
         m.get("content")
         for message in llm.calls

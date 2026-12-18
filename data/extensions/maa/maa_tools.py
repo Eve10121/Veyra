@@ -665,6 +665,15 @@ def _sync_connect(conf: dict, maa_dir: str) -> None:
         pass
 
 
+def _maa_core_dir(ctx) -> str:
+    try:
+        if ctx is not None and callable(getattr(ctx, "path", None)):
+            return str(ctx.path("core"))
+    except Exception:  # noqa: BLE001 - 测试替身没 path 时退回扩展自己的 data\core
+        pass
+    return str(HERE / "data" / "core")
+
+
 def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
     conf = _cfg(ctx)
     # 同回合硬拦截：本回合已经真实跑过明日方舟日常，绝不再拉起第二次进程
@@ -702,34 +711,6 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
         else ""
     )
 
-    # 设备不在线就先开机。以前指望模型自己记得先调 power_on_emulator，
-    # 实测她会去开游戏然后截图点按打转（2026-11-16）。
-    boot_error = _ensure_device(conf)
-    if boot_error:
-        return boot_error
-
-    # 先看一眼 MAA 客户端在不在：它和 runner 抢同一个游戏窗口。
-    # 2026-11-19 实测：GUI 开着时 runner 跑到「基建确认按钮」就停住（15 分钟），
-    # 用户那边 MAA 自己跑完了，她再去查状态只能说「没在跑」，两边对不上。
-    try:
-        _core_dir = (
-            str(ctx.path("core")) if ctx is not None else str(HERE / "data" / "core")
-        )
-        _ev, _timed, _, _ = _run(
-            _build_cmd(conf, status=True, tasks="", user_dir=_core_dir), 20
-        )
-        _gui = next((e for e in _ev if e.get("t") == "maa_gui"), None)
-        if _gui and _gui.get("running"):
-            _pids = "、".join(
-                str(w.get("pid")) for w in (_gui.get("windows") or [])[:3]
-            )
-            return (
-                f"MAA 客户端正开着（pid={_pids}），它会和我抢同一个游戏窗口——"
-                "先把它退出，我再正式跑一轮（这次我没启动）。"
-            )
-    except Exception:  # noqa: BLE001 - 查不到就别拦着，照常跑
-        pass
-
     ok, why = claim(GAME, "maa_daily")
     if not ok:
         return why
@@ -739,16 +720,53 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
         timeout = float(timeout_min) * 60
     except (TypeError, ValueError):
         timeout = 40 * 60
-    user_dir = str((ctx.path("core") if ctx is not None else HERE / "data" / "core"))
+    user_dir = _maa_core_dir(ctx)
 
     cmd = _build_cmd(conf, status=False, tasks=tasks or "", user_dir=user_dir)
     bridge = getattr(ctx, "bridge", None) if ctx is not None else None
 
     def _worker(run_ctx, update_stage=None):
-        started = time.time()
-        env = dict(os.environ)
-        env["PYTHONIOENCODING"] = "utf-8"
         try:
+            # 模拟器冷启动 + 状态探测都放后台线程：同步入口秒回，不锁死对话。
+            if callable(update_stage):
+                update_stage("正在启动模拟器并连接设备…")
+            boot_error = _ensure_device(conf)
+            if boot_error:
+                cancel_run(GAME)
+                return {"text": boot_error, "ok": False}
+
+            # 先看一眼 MAA 客户端在不在：它和 runner 抢同一个游戏窗口。
+            # 2026-11-19 实测：GUI 开着时 runner 跑到「基建确认按钮」就停住（15 分钟），
+            # 用户那边 MAA 自己跑完了，她再去查状态只能说「没在跑」，两边对不上。
+            if callable(update_stage):
+                update_stage("正在检查 MAA 状态…")
+            try:
+                _core_dir = _maa_core_dir(ctx)
+                _ev, _timed, _, _ = _run(
+                    _build_cmd(conf, status=True, tasks="", user_dir=_core_dir), 20
+                )
+                _gui = next((e for e in _ev if e.get("t") == "maa_gui"), None)
+                if _gui and _gui.get("running"):
+                    _pids = "、".join(
+                        str(w.get("pid")) for w in (_gui.get("windows") or [])[:3]
+                    )
+                    cancel_run(GAME)
+                    return {
+                        "text": (
+                            f"MAA 客户端正开着（pid={_pids}），它会和我抢同一个游戏窗口——"
+                            "先把它退出，我再正式跑一轮（这次我没启动）。"
+                        ),
+                        "ok": False,
+                    }
+            except Exception:  # noqa: BLE001 - 查不到就别拦着，照常跑
+                pass
+            if bg_tasks.current_stopped():
+                cancel_run(GAME)
+                return {"text": "", "ok": False}
+
+            started = time.time()
+            env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "utf-8"
             try:
                 proc = subprocess.Popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -852,6 +870,9 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
 
             minutes = (time.time() - started) / 60
             elapsed_s = minutes * 60
+            if bg_tasks.current_stopped():
+                cancel_run(GAME)
+                return {"text": "", "ok": False}
             if fatal:
                 run_exit, run_status, run_summary = 1, "failed", f"没跑起来：{fatal}"
             elif timed_out:

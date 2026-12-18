@@ -15,7 +15,6 @@ from pathlib import Path
 from agent_core.config import Settings
 from agent_core.embeddings import embedding_client
 from agent_core.engine.context import Stimulus
-from agent_core.engine.tool_breaker import ToolCircuitBreaker
 from agent_core.llm import LLMError, reset_stream_sink, set_stream_sink
 from agent_core.session import SessionStore
 
@@ -600,8 +599,6 @@ class Bridge:
             original_run = getattr(tools, "run", None)
 
             if callable(original_run):
-                turn_breaker = ToolCircuitBreaker(is_failure=step_failed)
-
                 async def _narrated_run(call, stim, conversation=None):
                     function = call.get("function") if isinstance(call, dict) else {}
                     name = str((function or {}).get("name") or "工具")
@@ -610,10 +607,6 @@ class Bridge:
                         step_kind(name), name=name,
                         detail=brief or name, detail_full=full or brief,
                     )
-                    blocked_note = turn_breaker.check(call)
-                    if blocked_note:
-                        _finish_step(record, "error", step_summary(blocked_note))
-                        return (blocked_note, None, False)
                     try:
                         result = await original_run(call, stim, conversation)
                     except Exception as exc:  # noqa: BLE001 - 记一笔再原样抛给内核
@@ -625,7 +618,6 @@ class Bridge:
                         note = result
                     else:
                         note = ""
-                    turn_breaker.record(call, note)
                     _finish_step(
                         record, "error" if step_failed(note) else "done", step_summary(note)
                     )
@@ -880,6 +872,28 @@ class Bridge:
             self.emit({"type": "stream_reset"})
         self._pet.note_tool(name)
 
+    def note_tool_blocked(self, name: str, message: str) -> None:
+        """工具被同回合熔断拦截时，推一条可见的错误过程步骤。"""
+        text = " ".join(str(message or "").split())[:300]
+        if not text:
+            return
+        record = {
+            "id": f"breaker-{time.time_ns()}",
+            "kind": "tool",
+            "label": "防循环熔断",
+            "name": str(name or "工具")[:80],
+            "detail": text[:180],
+            "detail_full": text[:800],
+            "status": "error",
+            "summary": text[:300],
+            "at": round(time.time(), 3),
+            "elapsed": 0,
+        }
+        try:
+            self.emit({"type": "step", "step": record, "text": ""})
+        except Exception:  # noqa: BLE001 - 过程步骤推送失败不能影响主对话
+            logger.debug("熔断步骤推送失败", exc_info=True)
+
     def set_pet_enabled(self, on: bool) -> bool:
         return self._pet.set_enabled(on)
 
@@ -996,6 +1010,11 @@ class Bridge:
             tools.on_tool = self.note_tool
         if hasattr(tools, "confirm_tool"):
             tools.confirm_tool = self.confirm_tool
+        # 通用工具熔断（agent.py 那份唯一实例）拦截时回调这里记录错误步骤
+        try:
+            setattr(agent, "on_tool_blocked", self.note_tool_blocked)
+        except Exception:  # noqa: BLE001 - 钩子挂不上不能影响加载
+            logger.debug("挂载熔断过程钩子失败", exc_info=True)
 
     async def confirm_tool(
         self, tool: str, args: dict, session_key: str

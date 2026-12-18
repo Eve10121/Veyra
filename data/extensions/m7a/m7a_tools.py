@@ -1086,6 +1086,9 @@ def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                     pass
             if callable(update_stage):
                 update_stage("正在运行 m7a.exe…")
+            if bg_tasks.current_stopped():
+                cancel_run(GAME)
+                return {"text": "", "ok": False}
             started = time.time()
             record: dict = {}
 
@@ -1106,6 +1109,9 @@ def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
             elapsed_s = max(0.0, time.time() - started)
             minutes = elapsed_s / 60
 
+            if bg_tasks.current_stopped():
+                cancel_run(GAME)
+                return {"text": "", "ok": False}
             if result.timed_out:
                 _call(conf, ["--control", "current", "stop"], timeout=30)
                 timeout_note = (

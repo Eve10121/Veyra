@@ -627,6 +627,9 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
         out_lines: list[str] = []
         proc: subprocess.Popen | None = None
         try:
+            if bg_tasks.current_stopped():
+                game_lock.cancel_run(LOCK_GAME)
+                return {"text": "", "ok": False}
             if not _is_admin():
                 if bridge is not None:
                     try:
@@ -634,6 +637,9 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                     except Exception:  # noqa: BLE001
                         pass
                 code, timed_out, elev_err = _run_elevated_windows(py_exe, cmd[1:], working, timeout_s)
+                if bg_tasks.current_stopped():
+                    game_lock.cancel_run(LOCK_GAME)
+                    return {"text": "", "ok": False}
                 if elev_err:
                     game_lock.cancel_run(LOCK_GAME)
                     return {"text": f"鸣潮「{label}」没跑成：{elev_err}。", "ok": False}
@@ -668,6 +674,9 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         proc.kill()
+                    if bg_tasks.current_stopped():
+                        game_lock.cancel_run(LOCK_GAME)
+                        return {"text": "", "ok": False}
                     elapsed_s = max(0.0, time.monotonic() - started)
                     timeout_text = (
                         f"鸣潮「{label}」超时未完成（已超过 {timeout_s // 60} 分钟），已强制停止。"
@@ -687,6 +696,9 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                 out_lines = [line.strip() for line in text_out.splitlines() if line.strip()][-30:]
                 code = int(proc.returncode or 0)
 
+            if bg_tasks.current_stopped():
+                game_lock.cancel_run(LOCK_GAME)
+                return {"text": "", "ok": False}
             elapsed_s = max(0.0, time.monotonic() - started)
             elapsed_min = round(elapsed_s / 60.0, 1)
 

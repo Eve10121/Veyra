@@ -281,6 +281,24 @@ class Agent:
         cleaned = (described or "").strip()[:1500]
         return cleaned or "图片没看清"
 
+    def _report_tool_blocked(self, name: str, message: str) -> None:
+        """熔断拦截时记录一条错误过程步骤（优先宿主钩子，其次 narration 兜底）。"""
+        hook = getattr(self, "on_tool_blocked", None)
+        if hook is None:
+            hook = getattr(getattr(self, "tools", None), "on_tool_blocked", None)
+        if callable(hook):
+            try:
+                hook(str(name or "工具"), str(message or ""))
+                return
+            except Exception:  # noqa: BLE001 - 钩子失败继续走 narration
+                logger.debug("熔断过程钩子失败", exc_info=True)
+        try:
+            from services import narration
+
+            narration.note(str(message or ""))
+        except Exception:  # noqa: BLE001 - 记录步骤失败绝不影响熔断本身
+            logger.debug("熔断过程记录失败", exc_info=True)
+
     # —— 工具循环（原 dispatcher._ask） ——
     async def _tool_loop(
         self,
@@ -407,9 +425,15 @@ class Agent:
             for call in calls:
                 blocked_note = breaker.check(call)
                 if blocked_note:
+                    blocked_name = str((call.get("function") or {}).get("name") or "工具")
+                    self._report_tool_blocked(blocked_name, blocked_note)
                     note, png, want_send = blocked_note, None, False
                 else:
-                    note, png, want_send = await self.tools.run(call, stim, conversation)
+                    try:
+                        note, png, want_send = await self.tools.run(call, stim, conversation)
+                    except Exception as exc:  # noqa: BLE001 - 抛异常也算连续失败
+                        breaker.record(call, f"出错：{exc}")
+                        raise
                     breaker.record(call, note)
                 acted = True
                 actions.append(

@@ -266,8 +266,7 @@
       return step && typeof step === 'object' ? step : {};
     }
 
-    function stepStartSeconds(item) {
-      const nowMs = Date.now();
+    function stepStartSeconds(item, nowMs = Date.now()) {
       const id = item && item.id !== undefined && item.id !== null ? String(item.id) : '';
       if (id && stepStartedAt.has(id)) return stepStartedAt.get(id);
       const at = Number(item && item.at);
@@ -283,7 +282,7 @@
         if (Number.isFinite(done)) return Math.max(0, done);
       }
       if (item.status === 'running') {
-        return Math.max(0, nowMs / 1000 - stepStartSeconds(item));
+        return Math.max(0, nowMs / 1000 - stepStartSeconds(item, nowMs));
       }
       return 0;
     }
@@ -295,10 +294,14 @@
       let running = false;
       for (const item of list) {
         if (!item || typeof item !== 'object') continue;
-        const at = Number(item.at);
+        let at = Number(item.at);
+        if (item.status === 'running') {
+          running = true;
+          // 缺 at 的 running 步骤用本地记录的开始时刻，和子步骤秒表保持同一基准
+          if (!Number.isFinite(at) || at <= 0) at = stepStartSeconds(item, nowMs);
+        }
         if (Number.isFinite(at) && at > 0 && at < earliest) earliest = at;
-        if (item.status === 'running') running = true;
-        else if (item.elapsed !== undefined && item.elapsed !== null && item.elapsed !== '') {
+        if (item.status !== 'running' && item.elapsed !== undefined && item.elapsed !== null && item.elapsed !== '') {
           const done = Number(item.elapsed);
           if (Number.isFinite(done)) maxDone = Math.max(maxDone, done);
         }

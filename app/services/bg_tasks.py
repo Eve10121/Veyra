@@ -25,6 +25,11 @@ _tasks: dict[str, dict[str, Any]] = {}
 _order: list[str] = []
 _seq = itertools.count(1)
 _MAX_KEEP = 80
+# proactive 返回 False 且对话忙时的重试节奏（后台线程里等待用户当前轮次结束）
+PROACTIVE_RETRY_INTERVAL = 1.5
+PROACTIVE_RETRY_TIMEOUT = 60.0
+# 当前后台 worker 线程绑定的任务 id / 任务对象（供工具侧检测「已被手动停止」）
+_worker_state = threading.local()
 
 
 def _public(task: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
@@ -131,64 +136,78 @@ def _emit_images(bridge: Any, images: list[bytes]) -> None:
 
 
 def _persist_fallback(bridge: Any, title: str, text: str, images: list[bytes]) -> bool:
-    """没有 proactive 通道或它正忙时的兜底：直接写入当前会话并推 reply。"""
+    """proactive 超时/安静时段仍不可用时，只发事件提示条 + 截图。
+
+    绝不从后台线程直接改 conversation（会与正在写的对话轮次抢数据），
+    也不发 type="reply"（会把页面上正在进行的流式回复截断）。
+    """
     if bridge is None or not text:
         return False
-    refs: list[dict[str, Any]] = []
-    for png in images:
-        try:
-            mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
-            refs.append(chat_media.save(png, mime))
-        except Exception:  # noqa: BLE001
-            continue
-    sessions = getattr(bridge, "sessions", None)
-    getter = getattr(sessions, "get", None) if sessions is not None else None
-    conversation = None
-    if callable(getter):
-        try:
-            conversation = getter(str(getattr(bridge, "active_key", "") or "web:main"))
-        except Exception:  # noqa: BLE001
-            conversation = None
-    wrote = False
-    if conversation is not None:
-        try:
-            add = getattr(conversation, "add_assistant", None) or getattr(conversation, "add_display", None)
-            if callable(add):
-                if add is getattr(conversation, "add_display", None):
-                    add("assistant", text, refs or None)
-                else:
-                    add(text)
-                    if refs and getattr(conversation, "turns", None):
-                        conversation.turns[-1]["images"] = list(refs)
-                save = getattr(conversation, "save", None)
-                if callable(save):
-                    save()
-                wrote = True
-        except Exception:  # noqa: BLE001
-            wrote = False
     emit = getattr(bridge, "emit", None)
-    if callable(emit):
-        try:
-            emit(
-                {
-                    "type": "reply",
-                    "text": text,
-                    "actions": [],
-                    "elapsed": 0.0,
-                    "steps": [],
-                    "proactive": title,
-                }
-            )
-            if refs:
-                for ref in refs:
-                    try:
-                        emit({"type": "image", "url": chat_media.url(ref)})
-                    except Exception:  # noqa: BLE001
-                        pass
-            return True
-        except Exception:  # noqa: BLE001
-            logger.debug("后台任务兜底推送失败", exc_info=True)
-    return wrote
+    if not callable(emit):
+        return False
+    try:
+        line = " ".join(str(text).split())[:500]
+        emit({"type": "event", "source": title, "text": line})
+        _emit_images(bridge, images)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.debug("后台任务兜底事件推送失败", exc_info=True)
+        return False
+
+
+def _bridge_busy(bridge: Any) -> bool:
+    """当前宿主对话是否正忙（Bridge._busy 是 threading.Lock）。"""
+    if bridge is None:
+        return False
+    busy = getattr(bridge, "_busy", None)
+    if busy is not None:
+        locked = getattr(busy, "locked", None)
+        if callable(locked):
+            try:
+                return bool(locked())
+            except Exception:  # noqa: BLE001
+                pass
+        is_set = getattr(busy, "is_set", None)
+        if callable(is_set):
+            try:
+                return bool(is_set())
+            except Exception:  # noqa: BLE001
+                pass
+        elif isinstance(busy, bool):
+            return busy
+    for attr in ("is_busy", "busy"):
+        value = getattr(bridge, attr, None)
+        if callable(value):
+            try:
+                return bool(value())
+            except Exception:  # noqa: BLE001
+                continue
+        if isinstance(value, bool):
+            return value
+    return False
+
+
+def _call_proactive(
+    proactive: Any,
+    text: str,
+    title: str,
+    images: list[bytes],
+) -> tuple[bool, bool]:
+    """调一次 proactive，返回 (是否已接收, 截图是否已由它自己附带)。"""
+    try:
+        if images:
+            try:
+                result = proactive(text, source=title, post_images=images)
+                return result is not False, True
+            except TypeError:
+                result = proactive(text, source=title)
+                return result is not False, False
+        result = proactive(text, source=title)
+        return result is not False, True
+    except Exception:  # noqa: BLE001 - 主动播报失败必须走兜底
+        logger.debug("后台任务 proactive 播报失败", exc_info=True)
+        return False, False
 
 
 def _deliver(
@@ -203,34 +222,31 @@ def _deliver(
     title = str(task.get("title") or "后台任务")
     proactive = getattr(bridge, "proactive", None) if bridge is not None else None
     if callable(proactive):
-        sent: Any = False
-        try:
-            if images:
-                try:
-                    sent = proactive(text, source=title, post_images=images)
-                    if sent is False:
-                        raise RuntimeError("proactive_busy")
-                except TypeError:
-                    # 兼容只接受 (text, source) 的测试/旧桥接
-                    sent = proactive(text, source=title)
-                    if sent is not False and images:
-                        _emit_images(bridge, images)
-            else:
-                sent = proactive(text, source=title)
-            if sent is not False:
-                return
-        except Exception:  # noqa: BLE001 - 主动播报失败必须走兜底
-            logger.debug("后台任务 proactive 播报失败：%s", exc_info=True)
-    if not _persist_fallback(bridge, title, text, images):
-        # 连会话都拿不到时，至少把结果插进当前事件流
-        emit = getattr(bridge, "emit", None) if bridge is not None else None
-        if callable(emit):
-            try:
-                line = " ".join(str(text).split())[:500]
-                emit({"type": "event", "source": title, "text": line})
+        sent, handled_images = _call_proactive(proactive, text, title, images)
+        if sent:
+            if images and not handled_images:
                 _emit_images(bridge, images)
-            except Exception:  # noqa: BLE001
-                logger.debug("后台任务事件兜底失败（%s）", title, exc_info=True)
+            return
+        if _bridge_busy(bridge):
+            # 对话正忙：后台线程按固定间隔等当前轮次结束再走正常 proactive 播报
+            deadline = time.monotonic() + PROACTIVE_RETRY_TIMEOUT
+            interval = max(0.001, float(PROACTIVE_RETRY_INTERVAL))
+            max_attempts = max(1, int(round(float(PROACTIVE_RETRY_TIMEOUT) / interval)))
+            attempts = 0
+            while attempts < max_attempts:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                attempts += 1
+                time.sleep(min(interval, remaining))
+                sent, handled_images = _call_proactive(proactive, text, title, images)
+                if sent:
+                    if images and not handled_images:
+                        _emit_images(bridge, images)
+                    return
+                if not _bridge_busy(bridge):
+                    break
+    _persist_fallback(bridge, title, text, images)
 
 
 def start(
@@ -306,6 +322,8 @@ def start(
 
     def _run() -> None:
         token = game_lock.set_turn_id(turn_id) if turn_id else None
+        _worker_state.task_id = task_id
+        _worker_state.task = task
         try:
             def update_stage(stage: str) -> None:
                 update(task_id, stage)
@@ -320,6 +338,8 @@ def start(
             err_text = f"{task['title']}后台执行出错：{exc}"
             _finish("failed", err_text, [], False)
         finally:
+            _worker_state.task = None
+            _worker_state.task_id = ""
             if token is not None:
                 game_lock.reset_turn_id(token)
 
@@ -424,6 +444,30 @@ def should_defer(ctx: Any, sync: bool = False) -> bool:
         return getattr(ctx, "bridge", None) is not None
     except Exception:  # noqa: BLE001
         return False
+
+
+def current_task_id() -> str:
+    """当前后台 worker 线程对应的任务 id（非后台线程为空串）。"""
+    return str(getattr(_worker_state, "task_id", "") or "")
+
+
+def is_stopped(task_id: str = "") -> bool:
+    """指定任务（缺省为当前 worker 线程的任务）是否已被手动停止。"""
+    tid = str(task_id or current_task_id()).strip()
+    if not tid:
+        return False
+    if tid == current_task_id():
+        task = getattr(_worker_state, "task", None)
+        if task is not None:
+            return str(task.get("status") or "") == "stopped"
+    with _lock:
+        task = _tasks.get(tid)
+        return bool(task is not None and str(task.get("status") or "") == "stopped")
+
+
+def current_stopped() -> bool:
+    """当前 worker 线程的任务是否已经被用户手动停止。"""
+    return is_stopped("")
 
 
 def get(task_id: str) -> dict[str, Any] | None:
