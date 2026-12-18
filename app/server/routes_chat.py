@@ -54,6 +54,7 @@ def register(router) -> None:
     router.get("/api/usage")(usage_view)
     router.get("/api/tools")(tools)
     router.get("/api/events")(events)
+    router.get("/api/turn-state")(turn_state)
     router.get("/api/bg-tasks")(bg_task_list)
     router.prefix("/api/bg-tasks/")(bg_task_action)
     router.post("/api/send")(send)
@@ -152,32 +153,128 @@ def tools(handler) -> None:
     json_reply(handler, handler.bridge.tools_view())
 
 
+def _resume_cursor(handler) -> int | None:
+    """读取 Last-Event-ID 或 ?since=，取较大的有效正整数；没有则不续传历史。"""
+    candidates: list[int] = []
+    query = parse_qs(urlparse(handler.path).query)
+    for raw in query.get("since") or []:
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            candidates.append(value)
+    headers = getattr(handler, "headers", None)
+    if headers is not None and callable(getattr(headers, "get", None)):
+        raw = headers.get("Last-Event-ID") or headers.get("last-event-id") or ""
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            candidates.append(value)
+    return max(candidates) if candidates else None
+
+
+def _replay_events(bridge, cursor: int) -> tuple[list[dict], bool]:
+    bus = getattr(bridge, "_events", None) or getattr(bridge, "bus", None)
+    replay = getattr(bus, "replay_since", None) if bus is not None else None
+    if not callable(replay):
+        replay = getattr(bridge, "replay_since", None)
+    if not callable(replay):
+        return [], False
+    try:
+        return replay(cursor)
+    except Exception:  # noqa: BLE001 - 续传查询失败退回实时流
+        logger.debug("SSE 续传查询失败", exc_info=True)
+        return [], False
+
+
+def _sse_frame(event: dict) -> bytes:
+    seq = 0
+    try:
+        seq = int(event.get("_seq") or 0)
+    except (TypeError, ValueError):
+        seq = 0
+    payload = json.dumps(event, ensure_ascii=False)
+    prefix = f"id: {seq}\n" if seq > 0 else ""
+    return (prefix + f"data: {payload}\n\n").encode("utf-8")
+
+
 def events(handler) -> None:
-    """SSE：一轮对话里的 status / delta / tool / image / reply / cancelled / error / reset。"""
+    """SSE：status / delta / step / image / reply / reset；带 seq 可断线续传。"""
     bridge = handler.bridge
     channel = bridge.listen()
+    cursor = _resume_cursor(handler)
+    replay_events: list[dict] = []
+    overflow = False
+    if cursor is not None:
+        replay_events, overflow = _replay_events(bridge, cursor)
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
     handler.send_header("Cache-Control", "no-cache")
     handler.send_header("Connection", "close")
     handler.end_headers()
-    try:
-        handler.wfile.write(b": hello\n\n")
+    last_sent = int(cursor or 0)
+
+    def _write(chunk: bytes) -> None:
+        handler.wfile.write(chunk)
         handler.wfile.flush()
+
+    try:
+        _write(b": hello\n\n")
+        if overflow:
+            _write(b'data: {"type": "resync_required"}\n\n')
+        else:
+            for event in replay_events:
+                try:
+                    seq = int(event.get("_seq") or 0)
+                except (TypeError, ValueError):
+                    seq = 0
+                if seq > 0 and seq <= last_sent:
+                    continue
+                _write(_sse_frame(event))
+                if seq > last_sent:
+                    last_sent = seq
         while True:
             try:
                 event = channel.get(timeout=3)
             except queue.Empty:
-                handler.wfile.write(b": ping\n\n")
-                handler.wfile.flush()
+                _write(b": ping\n\n")
                 continue
-            payload = json.dumps(event, ensure_ascii=False)
-            handler.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
-            handler.wfile.flush()
+            try:
+                seq = int(event.get("_seq") or 0)
+            except (TypeError, ValueError):
+                seq = 0
+            if seq > 0 and seq <= last_sent:
+                continue
+            _write(_sse_frame(event))
+            if seq > last_sent:
+                last_sent = seq
     except (BrokenPipeError, ConnectionResetError, OSError):
         pass
     finally:
         bridge.unlisten(channel)
+
+
+def turn_state(handler) -> None:
+    """当前进行中轮次的轻量只读快照（断线重连/锁屏恢复补全用）。"""
+    bridge = handler.bridge
+    getter = getattr(bridge, "turn_state", None)
+    if callable(getter):
+        json_reply(handler, getter())
+        return
+    json_reply(
+        handler,
+        {
+            "turn_id": "",
+            "active_key": str(getattr(bridge, "active_key", "") or ""),
+            "busy": False,
+            "stream_text": "",
+            "steps": [],
+            "latest_seq": 0,
+        },
+    )
 
 
 # —— 后台任务（长耗时工具运行条）——

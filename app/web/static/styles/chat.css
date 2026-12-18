@@ -710,6 +710,146 @@ main::-webkit-scrollbar-thumb:hover,
   cursor: default;
 }
 
+/* 过程栏：本轮命中的记忆与知识库召回条目（折叠在 details.steps 内） */
+.proc-recall {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.recall-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.5;
+  transition: background var(--duration-fast) var(--ease-smooth), opacity var(--duration-fast) var(--ease-smooth);
+}
+.recall-row.is-forgotten {
+  opacity: 0.58;
+}
+.recall-row.is-forgotten .recall-text {
+  text-decoration: line-through;
+}
+.recall-source {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.recall-text {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.recall-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.recall-forget,
+.recall-undo {
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 4px;
+  cursor: pointer;
+}
+.recall-forget:disabled,
+.recall-undo:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.recall-forgotten {
+  color: var(--muted);
+  font-size: 11px;
+}
+@media (hover: hover) {
+  .recall-forget:hover,
+  .recall-undo:hover {
+    text-decoration: underline;
+  }
+}
+
+/* 按住说话录音浮层（移动端手势反馈） */
+.voice-hud {
+  position: fixed;
+  left: 50%;
+  bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  font-size: 12.5px;
+  --enter-y: 8px;
+  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+}
+.voice-hud[hidden] {
+  display: none !important;
+}
+.voice-hud-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e5484d;
+  box-shadow: 0 0 10px color-mix(in srgb, #e5484d 55%, transparent);
+  animation: voiceHudPulse 1.1s ease-in-out infinite;
+}
+.voice-hud-time {
+  flex: none;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+.voice-hud-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.voice-hud.is-cancel {
+  border-color: color-mix(in srgb, #e5484d 48%, var(--line-strong));
+  background: color-mix(in srgb, #e5484d 10%, color-mix(in srgb, var(--panel) 92%, transparent));
+  color: #d9383a;
+}
+:root[data-mode="dark"] .voice-hud.is-cancel {
+  color: #fb7185;
+}
+.voice-hud.is-cancel .voice-hud-dot {
+  animation-duration: 0.55s;
+}
+@keyframes voiceHudPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.82); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
 .inline-edit {
   display: flex;
   flex-direction: column;
@@ -873,6 +1013,12 @@ footer[hidden] {
 @keyframes attachBreath {
   0%, 100% { opacity: 0.3; }
   50% { opacity: 1; }
+}
+#micBtn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .composer .attach.recording {
   position: relative;

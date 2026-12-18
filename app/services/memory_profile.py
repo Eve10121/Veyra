@@ -43,6 +43,45 @@ TOTAL_MAX = 14
 RENDER_MAX_CHARS = 550
 ITEM_TEXT_MAX = 60
 
+# 短期临时事实（不改数据结构，只在渲染/过期时按文本线索取更短 TTL）
+EPHEMERAL_DAILY_CUES = (
+    "今天", "今晚", "刚才", "刚刚", "马上", "待会", "明天", "明早", "后天",
+)
+EPHEMERAL_WEEKLY_CUES = (
+    "这周", "本周", "这两天", "这几天", "本周末", "周末",
+)
+
+
+def _ephemeral_ttl_days(slot: str, text: str) -> float | None:
+    """识别临时近况的短期 TTL：当日线索 3 天 / 本周线索 7 天。
+
+    只作用于「进行中 / 约定」，不改关系 / 偏好等长期稳定事实。
+    """
+    if str(slot or "") not in TTL_DAYS:
+        return None
+    body = str(text or "")
+    if any(cue in body for cue in EPHEMERAL_DAILY_CUES):
+        return 3.0
+    if any(cue in body for cue in EPHEMERAL_WEEKLY_CUES):
+        return 7.0
+    return None
+
+
+def recency_weight(slot: str, text: str, age_days: float) -> float:
+    """未退休前的连续时间衰减权重（关系 / 偏好稳定不衰减）。"""
+    if str(slot or "") in ("关系", "偏好"):
+        return 1.0
+    ttl = _ephemeral_ttl_days(slot, text) or TTL_DAYS.get(str(slot or ""))
+    if not ttl or ttl <= 0:
+        return 1.0
+    try:
+        age = max(0.0, float(age_days))
+    except (TypeError, ValueError):
+        age = 0.0
+    half_life = ttl * 0.4  # 半衰参考点：保留给调用方/日志阅读
+    _ = half_life
+    return max(0.35, 1.0 - 0.65 * (age / float(ttl)))
+
 # 领域同义词簇：弥补纯二字切片召回盲区（如「今晚吃什么」命中「对海鲜过敏」）
 TOPIC_CLUSTERS: tuple[tuple[str, ...], ...] = (
     ("吃", "喝", "餐", "饭", "菜", "火锅", "烤肉", "自助", "拉面", "海鲜", "辣", "甜", "咖啡", "奶茶", "过敏", "忌口", "胃", "饿"),
@@ -242,6 +281,98 @@ def remove_item(key: str, text: str, slot: str = "") -> bool:
     return False
 
 
+def _find_exact_item(items: list[dict], text: str, slot: str = "") -> tuple[int, dict] | tuple[None, None]:
+    """按规范化正文精确匹配（可选限定槽位），给「忘掉」端点使用。"""
+    want = _norm(text)
+    if not want:
+        return None, None
+    want_slot = str(slot or "").strip()
+    for idx, item in enumerate(items):
+        if want_slot and item.get("slot") != want_slot:
+            continue
+        if _norm(item.get("text") or "") == want:
+            return idx, item
+    return None, None
+
+
+# 刚删除/归档的条目快照：供前端即时「撤销」恢复（按人格隔离，不跨会话）。
+_TOMBSTONES: dict[tuple[str, str, str], dict] = {}
+
+
+def forget_item(
+    key: str,
+    text: str,
+    slot: str = "",
+    *,
+    action: str = "delete",
+    undo: bool = False,
+) -> dict:
+    """忘掉档案里一条精确匹配的事实，或撤销刚忘掉的那一条。
+
+    action="delete"（默认）移除条目；action="retire" 仅标 retired 归档。
+    返回 {"removed": bool}；undo 时返回 {"restored": bool}。
+    """
+    target = str(key or "")
+    act = str(action or "delete").strip().lower()
+    if act not in ("delete", "retire"):
+        act = "delete"
+    want = _norm(text)
+    if not want:
+        return {"removed": False, "restored": False}
+    rows = _read(target)["items"]
+    if undo:
+        tomb = _TOMBSTONES.pop((target, str(slot or "").strip(), want), None)
+        if tomb is None:
+            for k in list(_TOMBSTONES):
+                if k[0] == target and k[2] == want:
+                    tomb = _TOMBSTONES.pop(k)
+                    break
+        if tomb is None:
+            return {"removed": False, "restored": False}
+        if not any(
+            _norm(it.get("text") or "") == want and it.get("slot") == tomb.get("slot")
+            for it in rows
+        ):
+            restored = dict(tomb)
+            restored["retired"] = False
+            rows.append(restored)
+            save(target, rows)
+        logger.info("事实档案恢复：%s｜%s", tomb.get("text"), target)
+        return {"removed": False, "restored": True}
+
+    idx, hit = _find_exact_item(rows, text, slot)
+    if hit is None or idx is None:
+        return {"removed": False, "restored": False}
+    snapshot = dict(hit)
+    tomb_slot = str(snapshot.get("slot") or slot or "")
+    if act == "retire":
+        if hit.get("retired"):
+            return {"removed": False, "restored": False}
+        hit["retired"] = True
+        save(target, rows)
+    else:
+        rows.pop(idx)
+        save(target, rows)
+    _TOMBSTONES[(target, tomb_slot, want)] = snapshot
+    logger.info(
+        "事实档案忘掉（%s）：%s｜%s",
+        act,
+        snapshot.get("text"),
+        target,
+    )
+    return {"removed": True, "restored": False}
+
+
+def restore_item(key: str, text: str, slot: str = "") -> bool:
+    """恢复刚忘掉（删除/归档）的条目；没有快照时返回 False。"""
+    return bool(forget_item(key, text, slot, undo=True).get("restored"))
+
+
+def retire_item(key: str, text: str, slot: str = "") -> bool:
+    """把精确匹配的条目归档为已过期（不物理删除）。"""
+    return bool(forget_item(key, text, slot, action="retire").get("removed"))
+
+
 def _find_target(items: list[dict], slot: str, target: str) -> dict | None:
     """在档案里找模型说的「那一条」：完全同 > 互相包含 > 二字片包含系数 ≥0.6。"""
     want = _norm(target)
@@ -372,8 +503,10 @@ def retire_stale(key: str, *, now: float | None = None) -> list[str]:
     current = time.time() if now is None else float(now)
     retired: list[str] = []
     for item in rows:
-        ttl = TTL_DAYS.get(item["slot"])
-        if ttl is None or item.get("pinned") or item.get("retired"):
+        if item.get("pinned") or item.get("retired"):
+            continue
+        ttl = _ephemeral_ttl_days(item["slot"], item.get("text") or "") or TTL_DAYS.get(item["slot"])
+        if ttl is None:
             continue
         last = float(item.get("seen_at") or item.get("at") or 0)
         if last <= 0:
@@ -383,19 +516,30 @@ def retire_stale(key: str, *, now: float | None = None) -> list[str]:
             retired.append(item["text"])
     if retired:
         save(key, rows)
-        logger.info("事实过期（%s 天没再提到）：%s", "/".join(str(int(v)) for v in TTL_DAYS.values()),
-                    "、".join(retired[:3]))
+        logger.info(
+            "事实过期（短期/长期 TTL）：%s",
+            "、".join(retired[:3]),
+        )
     return retired
 
 
-def _render_items(rows: list[dict], limit: int) -> str:
+def _render_items(rows: list[dict], limit: int, now: float | None = None) -> str:
     if not rows:
         return ""
+    current = time.time() if now is None else float(now)
     lines: list[str] = []
     for slot in SLOTS:
         group = sorted(
             [it for it in rows if it["slot"] == slot],
-            key=lambda it: (bool(it.get("pinned")), float(it.get("at") or 0)),
+            key=lambda it: (
+                bool(it.get("pinned")),
+                recency_weight(
+                    slot,
+                    it.get("text") or "",
+                    max(0.0, (current - float(it.get("at") or current)) / 86400.0),
+                ),
+                float(it.get("at") or 0),
+            ),
             reverse=True,
         )
         if not group:
@@ -423,41 +567,48 @@ def render(key: str, limit: int = RENDER_MAX_CHARS) -> str:
     return _render_items(_read(key)["items"], limit)
 
 
-def render_for(
+def render_for_with_items(
     key: str,
-    context: str = "",
-    *,
+    ctx: str = "",
     limit: int = RENDER_MAX_CHARS,
     max_items: int = TOTAL_MAX,
-) -> str:
-    """小而精全量注入：档案已收紧到 TOTAL_MAX 条以内，默认全量投喂未过期条目。
-
-    不再靠关键词切片把没撞上字面的偏好/约定挡在门外；若调用方指定了更小的 max_items，
-    则按「pinned > 情境命中 > 关系 > 其余按时间」的优先级截断，确保与当前话相关的
-    条目不会被挤掉。
-    """
+    *,
+    now: float | None = None,
+) -> tuple[str, list[dict]]:
+    """小而精注入，同时返回本轮实际选中的档案条目（供过程栏透明展示）。"""
+    context = ctx
     rows = [it for it in _read(key)["items"] if not it.get("retired")]
     if not rows:
-        return ""
+        return "", []
+    current = time.time() if now is None else float(now)
     cap = max(1, int(max_items or TOTAL_MAX))
+
+    def _age(item: dict) -> float:
+        at = float(item.get("at") or 0.0)
+        return max(0.0, (current - at) / 86400.0) if at > 0 else 0.0
+
+    def _weight(item: dict) -> float:
+        return recency_weight(item.get("slot") or "", item.get("text") or "", _age(item))
+
     pinned = [it for it in rows if it.get("pinned")]
     rest = [it for it in rows if not it.get("pinned")]
 
     ctx = str(context or "")
-    scored: list[tuple[int, float, dict]] = []
+    scored: list[tuple[float, float, dict]] = []
     relevant_ids: set[int] = set()
     if ctx and rest:
         wanted = _grams(ctx)
         for item in rest:
             bi = len(wanted & _grams(item["text"]))
             topic = _topic_overlap(ctx, item["text"])
-            score = bi * 2 + topic
-            if score >= 1:
-                scored.append((score, float(item.get("at") or 0), item))
-        scored.sort(key=lambda triple: (triple[0], triple[1]), reverse=True)
-        relevant_ids = {id(item) for _s, _a, item in scored}
+            base_score = bi * 2 + topic
+            if base_score >= 1:
+                score = base_score * _weight(item)
+                scored.append((score, _weight(item), item))
+        scored.sort(key=lambda triple: (triple[0], triple[1], float(triple[2].get("at") or 0)), reverse=True)
+        relevant_ids = {id(item) for _s, _w, item in scored}
 
-    relevant = [item for _score, _at, item in scored]
+    relevant = [item for _score, _weight_v, item in scored]
     identity = sorted(
         [it for it in rest if it["slot"] == "关系" and id(it) not in relevant_ids],
         key=lambda it: float(it.get("at") or 0),
@@ -465,7 +616,7 @@ def render_for(
     )
     others = sorted(
         [it for it in rest if it["slot"] != "关系" and id(it) not in relevant_ids],
-        key=lambda it: float(it.get("at") or 0),
+        key=lambda it: (_weight(it), float(it.get("at") or 0)),
         reverse=True,
     )
 
@@ -476,7 +627,34 @@ def render_for(
     else:
         context_quota = min(2, len(relevant), max(1, cap // 3))
         picked = pinned[:cap] + relevant[:context_quota]
-    return _render_items(picked, limit)
+    text = _render_items(picked, limit, now=current)
+    items: list[dict] = []
+    for item in picked:
+        slot = str(item.get("slot") or "")
+        text_value = str(item.get("text") or "")
+        ttl = _ephemeral_ttl_days(slot, text_value)
+        items.append(
+            {
+                "source": "profile",
+                "key": str(key),
+                "slot": slot,
+                "text": text_value,
+                "age_days": round(_age(item), 1),
+                "ephemeral": bool(ttl),
+            }
+        )
+    return text, items
+
+
+def render_for(
+    key: str,
+    context: str = "",
+    *,
+    limit: int = RENDER_MAX_CHARS,
+    max_items: int = TOTAL_MAX,
+) -> str:
+    """小巧注入文本（兼容旧调用；拆分见 render_for_with_items）。"""
+    return render_for_with_items(key, context, limit, max_items)[0]
 
 
 # —— 从对话里抽取 ——

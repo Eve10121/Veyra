@@ -39,10 +39,68 @@
       handleBgTask,
       loadBgTasks,
       exitPickMode,
+      getActiveKey,
     } = ctx;
+
+    let lastEventSeq = 0;
+    let lastMessageAt = Date.now();
+    let turnSyncing = false;
+
+    function noteEventSeq(ev) {
+      const raw = ev && ev._seq;
+      const seq = Number(raw);
+      if (Number.isFinite(seq) && seq > 0) {
+        if (seq <= lastEventSeq) return false;
+        lastEventSeq = seq;
+      }
+      lastMessageAt = Date.now();
+      return true;
+    }
+
+    async function restoreFromTurnState() {
+      try {
+        const resp = await fetch('/api/turn-state');
+        if (!resp.ok) throw new Error('turn-state');
+        const state = await resp.json();
+        const seq = Number(state && state.latest_seq);
+        if (Number.isFinite(seq) && seq > lastEventSeq) lastEventSeq = seq;
+        const active = typeof getActiveKey === 'function' ? String(getActiveKey() || '') : '';
+        const sameKey = !active || !state.active_key || active === state.active_key;
+        if (state && state.busy && sameKey) {
+          clearStreamRow();
+          showTyping(false);
+          const steps = Array.isArray(state.steps) ? state.steps : [];
+          setActiveTurnLog(steps);
+          setBusy(true);
+          showTyping(true, '');
+          const streamText = String(state.stream_text || '');
+          if (streamText) appendStreamDelta(streamText);
+          refreshTurnActions();
+          return true;
+        }
+      } catch (_) { /* 读不到快照就按历史兜底 */ }
+      clearStreamRow();
+      showTyping(false);
+      setActiveTurnLog([]);
+      setBusy(false);
+      await loadHistory();
+      refreshMeta();
+      if (typeof loadBgTasks === 'function') await loadBgTasks();
+      refreshTurnActions();
+      return false;
+    }
 
     function handle(ev) {
       if (!ev || !ev.type) return;
+      if (ev.type === 'resync_required') {
+        lastMessageAt = Date.now();
+        if (!turnSyncing) {
+          turnSyncing = true;
+          void restoreFromTurnState().finally(() => { turnSyncing = false; });
+        }
+        return;
+      }
+      if (!noteEventSeq(ev)) return;
       if (ev.type === 'hotkey') {
         void handleHotkey(ev.action);
         return;
@@ -242,9 +300,11 @@
 
     function connect() {
       dropEvents();
-      const mine = new EventSource('/api/events');
+      const url = `/api/events?since=${encodeURIComponent(lastEventSeq)}`;
+      const mine = new EventSource(url);
       es = mine;
       mine.onopen = () => {
+        lastMessageAt = Date.now();
         banner.classList.remove('show');
         if (typeof loadBgTasks === 'function') void loadBgTasks();
       };
@@ -256,12 +316,11 @@
         if (mine !== es) return;
         banner.classList.add('show');
         dropEvents();
-        // 断开期间可能漏了回复，重连后按服务端历史重建一次
-        reconnectTimer = setTimeout(async () => {
+        // 断开期间可能漏了回复：重连时带 since 续传，必要时按 turn-state/历史补全
+        reconnectTimer = setTimeout(() => {
           reconnectTimer = 0;
-          await loadHistory();
-          refreshMeta();
-          connect();
+          if (document.hidden) return;
+          void resyncFromServer().finally(() => connect());
         }, 1200);
       };
     }
@@ -286,6 +345,16 @@
       return false;
     }
 
+    async function resyncFromServer() {
+      if (turnSyncing) return;
+      turnSyncing = true;
+      try {
+        await restoreFromTurnState();
+      } finally {
+        turnSyncing = false;
+      }
+    }
+
     // 回前台：先把可能已经死掉的连接换掉，再把后台期间漏掉的东西补齐
     async function resync() {
       if (resyncing) return;
@@ -293,27 +362,36 @@
       try {
         if (await reloadIfFrontendChanged()) return;
         banner.classList.remove('show');
-        await loadHistory();
-        await refreshMeta();
-        if (typeof loadBgTasks === 'function') await loadBgTasks();
-        // 后台那一轮要是已经说完了，「正在输入」和发送键的禁用得跟着松开
-        try {
-          const d = await (await fetch('/api/sessions')).json();
-          if (!d.busy) {
-            clearStreamRow();
-            showTyping(false);
-            setBusy(false);
-          }
-        } catch (_) { /* 拿不到就维持原状，下一帧事件会纠正 */ }
+        await restoreFromTurnState();
       } finally {
         resyncing = false;
         connect();
       }
     }
 
+    function checkAliveOnForeground() {
+      if (document.hidden) return;
+      const closed = !es || (typeof EventSource !== 'undefined' && es.readyState === 2);
+      const stale = Date.now() - lastMessageAt > 12000;
+      if (closed || stale) void resync();
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) checkAliveOnForeground();
+    });
+    window.addEventListener('pageshow', () => checkAliveOnForeground());
+
     // 原生壳（Capacitor）回到前台时直接调这个：WebView 里不一定给 visibilitychange
     window.veyraResync = resync;
 
-    return { handle, dropEvents, connect, reloadIfFrontendChanged, resync };
+    return {
+      handle,
+      dropEvents,
+      connect,
+      reloadIfFrontendChanged,
+      resync,
+      restoreFromTurnState,
+      getLastEventSeq: () => lastEventSeq,
+    };
   };
 })();

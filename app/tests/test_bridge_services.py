@@ -36,14 +36,16 @@ def test_event_bus_broadcast_and_unlisten():
     assert bus.listener_count() == 2
 
     bus.emit({"type": "ping", "v": 1})
-    assert ch1.get_nowait() == {"type": "ping", "v": 1}
-    assert ch2.get_nowait() == {"type": "ping", "v": 1}
+    assert ch1.get_nowait() == {"type": "ping", "v": 1, "_seq": 1}
+    assert ch2.get_nowait() == {"type": "ping", "v": 1, "_seq": 1}
 
     bus.unlisten(ch1)
     assert bus.listener_count() == 1
     bus.emit({"type": "ping", "v": 2})
     assert ch1.empty()
-    assert ch2.get_nowait() == {"type": "ping", "v": 2}
+    assert ch2.get_nowait() == {"type": "ping", "v": 2, "_seq": 2}
+    assert bus.replay_since(1)[0] == [{"type": "ping", "v": 2, "_seq": 2}]
+    assert bus.replay_since(1)[1] is False
 
 
 def test_pet_protocol_helpers():

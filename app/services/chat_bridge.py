@@ -217,6 +217,7 @@ class Bridge:
         self._current_future = None
         self._current_task: asyncio.Task | None = None
         self._stream_buf: list[str] | None = None
+        self._turn_snapshot: dict | None = None
         self._busy = threading.Lock()
         self._events = EventBus()
         self._pet = PetController(
@@ -349,6 +350,31 @@ class Bridge:
     def emit(self, event: dict) -> None:
         self._events.emit(event)
 
+    def replay_since(self, last_seq: int) -> tuple[list[dict], bool]:
+        return self._events.replay_since(last_seq)
+
+    def latest_seq(self) -> int:
+        return self._events.latest_seq()
+
+    def turn_state(self) -> dict:
+        """进行中轮次的轻量只读快照（给断线重连/锁屏恢复补全）。"""
+        with self._turn_lock:
+            snap = dict(self._turn_snapshot) if self._turn_snapshot is not None else None
+        busy = self._busy.locked()
+        latest = self._events.latest_seq()
+        if snap is not None:
+            snap["busy"] = True
+            snap["latest_seq"] = latest
+            return snap
+        return {
+            "turn_id": "",
+            "active_key": self.active_key,
+            "busy": bool(busy),
+            "stream_text": "",
+            "steps": [],
+            "latest_seq": latest,
+        }
+
     # —— 一轮对话 ——
     def submit(
         self,
@@ -464,9 +490,18 @@ class Bridge:
         original_run = None
         # 这一轮对话的回合 ID：游戏日常护栏据此判定「同回合防重入」。
         game_turn_token = game_lock.begin_turn(prefix="chat")
+        turn_id = game_lock.current_turn_id()
         with self._turn_lock:
             self._current_task = asyncio.current_task()
             self._stream_buf = stream_buf
+            self._turn_snapshot = {
+                "turn_id": turn_id,
+                "active_key": self.active_key,
+                "busy": True,
+                "stream_text": "",
+                "steps": [],
+                "latest_seq": self._events.latest_seq(),
+            }
         try:
             # 「她该想起来时就替她翻旧账」：按人格隔离，挂在本会话上（只装一次）
             memory_recall.install(
@@ -546,6 +581,14 @@ class Bridge:
             tools = None
             original_run = None
 
+            def _sync_turn_snapshot() -> None:
+                with self._turn_lock:
+                    snap = self._turn_snapshot
+                    if snap is not None:
+                        snap["stream_text"] = "".join(stream_buf)
+                        snap["steps"] = [dict(item) for item in step_records]
+                        snap["latest_seq"] = self._events.latest_seq()
+
             def _emit_step(record: dict) -> None:
                 try:
                     self.emit(
@@ -557,6 +600,7 @@ class Bridge:
                     )
                 except Exception:  # noqa: BLE001 - 过程推送失败不能影响任务
                     logger.debug("过程推送失败", exc_info=True)
+                _sync_turn_snapshot()
 
             def _new_step(kind: str, *, name: str = "", detail: str = "",
                           detail_full: str = "", status: str = "running",
@@ -630,6 +674,7 @@ class Bridge:
                     return
                 stream_buf.append(piece)
                 self.emit({"type": "delta", "text": piece})
+                _sync_turn_snapshot()
 
             narration_token = narration.set_sink(_step)
             stream_token = set_stream_sink(_on_delta)
@@ -650,6 +695,24 @@ class Bridge:
                             await channel.send_image(raw_img)
                         except Exception:  # noqa: BLE001 - 附图失败不能影响本轮回复
                             logger.debug("推送事件附图失败", exc_info=True)
+                recalled_items = memory_recall.recall_items(conversation)
+                if recalled_items:
+                    step_seq += 1
+                    recall_step = {
+                        "id": step_seq,
+                        "kind": "memory",
+                        "label": "记忆与知识召回",
+                        "name": "",
+                        "detail": f"命中 {len(recalled_items)} 条",
+                        "detail_full": "",
+                        "status": "done",
+                        "at": round(time.time(), 3),
+                        "elapsed": 0.0,
+                        "summary": f"命中 {len(recalled_items)} 条记忆与知识库片段",
+                        "recalled": recalled_items,
+                    }
+                    step_records.append(recall_step)
+                    _emit_step(recall_step)
                 if step_records and conversation.turns:
                     # 把过程挂到这一轮的 assistant 上，刷新/换设备后历史里也能翻到
                     for item in reversed(conversation.turns):
@@ -693,6 +756,7 @@ class Bridge:
             game_lock.end_turn(game_turn_token)
             with self._turn_lock:
                 self._stream_buf = None
+                self._turn_snapshot = None
                 if self._current_task is asyncio.current_task():
                     self._current_task = None
             self.emit({"type": "status", "state": "idle"})
@@ -816,7 +880,13 @@ class Bridge:
             # 情绪（只来自模型标签）：页面点朗读时带给 /api/tts 选音色
             "emotion": voice_emotion,
         }
-        if recall_meta.get("archive") or recall_meta.get("digests") or recall_meta.get("notes"):
+        if (
+            recall_meta.get("archive")
+            or recall_meta.get("digests")
+            or recall_meta.get("notes")
+            or recall_meta.get("kb")
+            or recall_meta.get("profile")
+        ):
             reply_payload["recalled"] = recall_meta
         self.emit(reply_payload)
         # 桌宠不是网页，收不到 SSE；把要显示的话存下来等它轮询

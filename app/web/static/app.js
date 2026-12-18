@@ -656,6 +656,7 @@ if ('serviceWorker' in navigator) {
       handleBgTask: (ev) => handleBgTaskEvent(ev),
       loadBgTasks: () => loadBgTasks(),
       exitPickMode: () => exitPickMode(),
+      getActiveKey: () => avatarKey || '',
     });
 
   // —— 朗读（源码拆分在 static/features/tts-player.js） ——

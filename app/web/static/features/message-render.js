@@ -327,6 +327,130 @@
       return '';
     }
 
+    function recallSourceLabel(item) {
+      const source = String((item && item.source) || '');
+      if (source === 'profile') {
+        const slot = String((item && item.slot) || '').trim();
+        return slot ? `档案·${slot}` : '档案';
+      }
+      if (source === 'recall') return '往事';
+      if (source === 'kb') return '知识库';
+      return source || '记忆';
+    }
+
+    function recallRowText(item) {
+      if (!item) return '';
+      if (item.source === 'profile') return String(item.text || '');
+      if (item.source === 'kb') {
+        const title = String(item.title || '').trim();
+        const snippet = String(item.snippet || '').trim();
+        return title ? `${title}：${snippet}` : snippet;
+      }
+      const snippet = String(item.snippet || '').trim();
+      const date = String(item.date || '').trim();
+      return date ? `${snippet}${snippet ? ' · ' : ''}${date}` : snippet;
+    }
+
+    function setRecallForgetButton(actions, item) {
+      if (!actions) return;
+      actions.textContent = '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'recall-forget';
+      btn.textContent = '忘掉';
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void forgetRecallItem(actions, item, btn);
+      });
+      actions.appendChild(btn);
+    }
+
+    async function postRecallForget(item, undo) {
+      const body = {
+        key: String((item && item.key) || ''),
+        slot: String((item && item.slot) || ''),
+        text: String((item && item.text) || ''),
+      };
+      if (undo) body.undo = true;
+      const resp = await fetch('/api/memory/profile/forget', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data || !data.ok) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
+
+    async function forgetRecallItem(actions, item, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        await postRecallForget(item, false);
+        const row = actions.closest ? actions.closest('.recall-row') : null;
+        if (row) row.classList.add('is-forgotten');
+        actions.textContent = '';
+        const tag = document.createElement('span');
+        tag.className = 'recall-forgotten';
+        tag.textContent = '已忘掉';
+        const undo = document.createElement('button');
+        undo.type = 'button';
+        undo.className = 'recall-undo';
+        undo.textContent = '撤销';
+        undo.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void undoRecallForget(actions, item, undo);
+        });
+        actions.appendChild(tag);
+        actions.appendChild(undo);
+      } catch (_) {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function undoRecallForget(actions, item, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        await postRecallForget(item, true);
+        const row = actions.closest ? actions.closest('.recall-row') : null;
+        if (row) row.classList.remove('is-forgotten');
+        setRecallForgetButton(actions, item);
+      } catch (_) {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function renderRecallList(items) {
+      const list = Array.isArray(items) ? items : [];
+      const wrap = document.createElement('div');
+      wrap.className = 'proc-recall';
+      list.forEach((raw) => {
+        const item = raw && typeof raw === 'object' ? raw : {};
+        const row = document.createElement('div');
+        row.className = 'recall-row' + (item.source === 'profile' ? ' is-profile' : '');
+        row.dataset.source = String(item.source || '');
+        const badge = document.createElement('span');
+        badge.className = 'recall-source';
+        badge.textContent = recallSourceLabel(item);
+        const text = document.createElement('span');
+        text.className = 'recall-text';
+        text.textContent = recallRowText(item);
+        row.appendChild(badge);
+        row.appendChild(text);
+        if (item.source === 'profile') {
+          const actions = document.createElement('span');
+          actions.className = 'recall-actions';
+          setRecallForgetButton(actions, item);
+          row.appendChild(actions);
+        }
+        wrap.appendChild(row);
+      });
+      return wrap;
+    }
+
     function makeStepRow(step, index) {
       const item = normalizeStep(step, index);
       const row = document.createElement('div');
@@ -381,6 +505,10 @@
         result.className = 'proc-result';
         result.textContent = item.summary;
         body.appendChild(result);
+      }
+      if (Array.isArray(item.recalled) && item.recalled.length) {
+        // 本轮命中的长期档案 / 往事 / 知识库条目：默认随过程栏折叠，展开可见
+        body.appendChild(renderRecallList(item.recalled));
       }
       const moreText = [item.detail_full, item.summary].filter(Boolean).join('\n\n');
       if (moreText && (item.detail_full || item.summary)) {

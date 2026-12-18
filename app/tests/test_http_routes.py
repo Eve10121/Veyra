@@ -483,8 +483,8 @@ def test_http_sse_events_streams_delta_and_reply():
                     received.append(json.loads(line[6:]))
 
             assert received == [
-                {"type": "delta", "text": "你好"},
-                {"type": "reply", "text": "你好呀"},
+                {"type": "delta", "text": "你好", "_seq": 1},
+                {"type": "reply", "text": "你好呀", "_seq": 2},
             ]
         finally:
             conn.close()

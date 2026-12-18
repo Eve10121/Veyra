@@ -19,6 +19,7 @@ def register(router) -> None:
     router.get("/api/memory/profile")(profile)
     router.post("/api/memory/profile")(save_profile)
     router.post("/api/memory/profile/undo")(undo_profile_item)
+    router.post("/api/memory/profile/forget")(forget_profile_item)
     router.get("/api/memory/notes")(notes)
     router.get("/api/memory/note")(note)
     router.post("/api/memory/note")(save_note)
@@ -143,6 +144,45 @@ def undo_profile_item(handler) -> None:
         json_reply(handler, {"error": f"写不进 data\\memory\\profiles：{exc}"}, 500)
         return
     json_reply(handler, {"ok": True, "removed": removed, "key": target})
+
+
+def forget_profile_item(handler) -> None:
+    """过程栏一键忘掉/撤销：{"key", "slot"?, "text", "action"?: "delete|retire", "undo"?: bool}。"""
+    payload = read_json(handler) or {}
+    bridge = getattr(handler, "bridge", None)
+    active = str(getattr(bridge, "active_key", "") or "").strip() or memory_profile.active_key()
+    target = str(payload.get("key") or "").strip() or active
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        json_reply(handler, {"ok": False, "error": "缺少要忘掉的文本"}, 400)
+        return
+    slot = str(payload.get("slot") or "").strip()
+    action = str(payload.get("action") or "delete").strip().lower()
+    if action not in ("delete", "retire"):
+        action = "delete"
+    undo = bool(payload.get("undo"))
+    try:
+        result = memory_profile.forget_item(
+            target, text, slot, action=action, undo=undo
+        )
+    except OSError as exc:
+        json_reply(handler, {"ok": False, "error": f"写不进 data\\memory\\profiles：{exc}"}, 500)
+        return
+    if undo:
+        json_reply(
+            handler,
+            {
+                "ok": True,
+                "removed": False,
+                "restored": bool(result.get("restored")),
+                "key": target,
+            },
+        )
+        return
+    json_reply(
+        handler,
+        {"ok": True, "removed": bool(result.get("removed")), "key": target},
+    )
 
 
 # —— 记忆笔记（.md）——

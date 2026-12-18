@@ -356,7 +356,115 @@ def _build_recall_meta(
     }
 
 
+def _structured_recall_items(results: list[dict]) -> list[dict]:
+    """把本轮实际注入的往事结果收成过程栏可展示的紧凑清单。"""
+    out: list[dict] = []
+    for hit in (results or [])[:MAX_NOTE_ITEMS]:
+        snippet = " ".join(str(hit.get("content") or "").split())
+        if not snippet:
+            continue
+        out.append(
+            {
+                "source": "recall",
+                "snippet": snippet[:160],
+                "date": str(hit.get("at") or "")[:10],
+                "origin": str(hit.get("role") or "archive"),
+            }
+        )
+    return out
+
+
+async def _kb_recall(
+    conversation, text: str
+) -> tuple[str, list[dict]]:
+    """本轮自动命中当前人格已启用知识库时，返回注入片段 + 结构化清单。"""
+    try:
+        from services import kb_index
+
+        scope = str(getattr(conversation, "key", "") or "")
+        if not scope:
+            return "", []
+        queries = _local_topic_queries(text) or [str(text or "").strip()]
+        query = " ".join(q for q in queries if q).strip()
+        if not query:
+            return "", []
+        async_fn = getattr(kb_index, "search_kb_async", None)
+        if callable(async_fn):
+            hits = await async_fn(query, scope=scope, limit=2, settings=None)
+        else:
+            hits = kb_index.search_kb(query, scope=scope, limit=2)
+    except Exception:  # noqa: BLE001 - 知识库异常绝不能影响对话
+        logger.debug("知识库自动召回失败", exc_info=True)
+        return "", []
+    if not hits:
+        return "", []
+    items: list[dict] = []
+    lines: list[str] = []
+    for hit in hits[:2]:
+        title = str(hit.get("rel_path") or hit.get("kb_name") or "知识库")
+        snippet = " ".join(str(hit.get("content") or "").split())[:180]
+        if not snippet:
+            continue
+        items.append(
+            {
+                "source": "kb",
+                "title": title,
+                "snippet": snippet,
+                "kb": str(hit.get("kb_name") or hit.get("kb_id") or ""),
+                "path": str(hit.get("rel_path") or ""),
+            }
+        )
+        lines.append(f"- [{title}] {snippet}")
+    if not items:
+        return "", []
+    note = "（你在本地知识库里翻到这些，可以自然引用并注明出处：\n" + "\n".join(lines) + "）"
+    return note, items
+
+
 async def prepare(
+    conversation,
+    text: str,
+    *,
+    session_dir: str | Path,
+    imported_dir: str | Path,
+    llm=None,
+    notes_dir: str | Path | None = None,
+    embedder=None,
+) -> None:
+    """准备本轮旧账/档案/知识库召回，并记录结构化命中清单（见 _recall_items）。"""
+    conversation._recall_note = ""  # type: ignore[attr-defined]
+    conversation._recall_meta = {}  # type: ignore[attr-defined]
+    conversation._recall_items = []  # type: ignore[attr-defined]
+    await _prepare_core(
+        conversation,
+        text,
+        session_dir=session_dir,
+        imported_dir=imported_dir,
+        llm=llm,
+        notes_dir=notes_dir,
+        embedder=embedder,
+    )
+    kb_note, kb_items = await _kb_recall(conversation, text)
+    if kb_items:
+        existing = str(getattr(conversation, "_recall_note", "") or "")
+        conversation._recall_note = "\n".join(  # type: ignore[attr-defined]
+            part for part in (existing, kb_note) if part
+        )
+        current_items = list(getattr(conversation, "_recall_items", None) or [])
+        conversation._recall_items = current_items + kb_items  # type: ignore[attr-defined]
+        meta = getattr(conversation, "_recall_meta", None)
+        if isinstance(meta, dict):
+            meta["kb"] = len(kb_items)
+        conversation._recall_meta = meta if isinstance(meta, dict) else {"kb": len(kb_items)}  # type: ignore[attr-defined]
+    return [dict(item) for item in (getattr(conversation, "_recall_items", None) or []) if isinstance(item, dict)]
+
+
+def recall_items(conversation) -> list[dict]:
+    """读取本轮已采集的召回清单（只读副本）。"""
+    return [dict(item) for item in (getattr(conversation, "_recall_items", None) or []) if isinstance(item, dict)]
+
+
+async def _prepare_core(
     conversation,
     text: str,
     *,
@@ -410,6 +518,7 @@ async def prepare(
         if not results and not digests and not note_hits:
             return
         conversation._recall_meta = _build_recall_meta(results, digests, note_hits)  # type: ignore[attr-defined]
+        conversation._recall_items = _structured_recall_items(results)  # type: ignore[attr-defined]
         conversation._recall_note = _format(  # type: ignore[attr-defined]
             results, [entity] if entity else note_queries, digests, notes=note_hits
         )
@@ -475,6 +584,7 @@ async def prepare(
                 conversation._recall_meta = _build_recall_meta(  # type: ignore[attr-defined]
                     hybrid_results, hybrid_digests, hybrid_notes
                 )
+                conversation._recall_items = _structured_recall_items(hybrid_results)  # type: ignore[attr-defined]
                 conversation._recall_note = _format(  # type: ignore[attr-defined]
                     hybrid_results, local_queries, hybrid_digests, notes=hybrid_notes
                 )
@@ -517,6 +627,7 @@ async def prepare(
             conversation._recall_meta = _build_recall_meta(  # type: ignore[attr-defined]
                 local_results, local_digests, local_notes
             )
+            conversation._recall_items = _structured_recall_items(local_results)  # type: ignore[attr-defined]
             conversation._recall_note = _format(  # type: ignore[attr-defined]
                 local_results, local_queries, local_digests, notes=local_notes
             )
@@ -568,6 +679,7 @@ async def prepare(
         )
         return
     conversation._recall_meta = _build_recall_meta(results, digests, note_hits)  # type: ignore[attr-defined]
+    conversation._recall_items = _structured_recall_items(results)  # type: ignore[attr-defined]
     conversation._recall_note = _format(  # type: ignore[attr-defined]
         results, queries, digests, notes=note_hits
     )
@@ -613,12 +725,23 @@ def install(
         except Exception:  # noqa: BLE001
             extra = ""
         profile = ""
+        profile_items: list[dict] = []
         try:
             from services import memory_profile
 
-            profile = memory_profile.render_for(conversation.key, text)
+            profile, profile_items = memory_profile.render_for_with_items(conversation.key, text)
         except Exception:  # noqa: BLE001 - 档案出问题绝不能影响对话
             profile = ""
+        existing_items = [
+            it
+            for it in list(getattr(conversation, "_recall_items", None) or [])
+            if isinstance(it, dict) and it.get("source") != "profile"
+        ]
+        conversation._recall_items = existing_items + profile_items  # type: ignore[attr-defined]
+        meta = getattr(conversation, "_recall_meta", None)
+        if isinstance(meta, dict):
+            meta["profile"] = len(profile_items)
+            conversation._recall_meta = meta  # type: ignore[attr-defined]
         parts = [part for part in (base, extra, profile) if part]
         return "\n".join(parts)
 
