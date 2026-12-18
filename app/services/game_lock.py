@@ -336,9 +336,25 @@ def alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def is_placeholder_pid(pid: int) -> bool:
+    """锁里的 pid 是否还是 claim() 写入的宿主占位 pid（不是真实游戏子进程）。"""
+    try:
+        return int(pid) == os.getpid()
+    except (TypeError, ValueError):
+        return False
+
+
 def kill(pid: int) -> bool:
-    """只结束这一个进程（不依赖 taskkill）。"""
-    if pid <= 0:
+    """只结束这一个真实子进程（不依赖 taskkill）。
+
+    硬保护：`claim()` 在子进程拉起前会把宿主 `os.getpid()` 写入锁文件占位；
+    任何路径都绝不能把宿主自身当子进程杀掉。
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or pid == os.getpid():
         return False
     if not hasattr(os, "name") or os.name != "nt":
         try:
@@ -359,7 +375,9 @@ def kill(pid: int) -> bool:
 def claim(game: str, tool: str) -> tuple[bool, str]:
     """抢锁。返回 (能不能跑, 不能跑的原因)。
 
-    先写自己的 pid 占位（不是 0）——这样即便抢完就崩，别人也不会立刻以为锁是空的。
+    先写宿主自己的 pid 占位（不是 0、也不是真实子进程）——这样即便抢完就崩，
+    别人也不会立刻以为锁是空的；正式拉起子进程后由 set_pid() 覆盖成真实 pid。
+    占位阶段 pid == os.getpid()，kill() 硬保护与 stop 工具都会识别并拒绝误杀宿主。
     同一回合/短窗口内同款游戏已经真实执行过日常时，直接返回防重入拦截文案。
     """
     info = current()
@@ -396,7 +414,7 @@ def claim(game: str, tool: str) -> tuple[bool, str]:
 
 
 def set_pid(game: str, pid: int) -> None:
-    """把占位 pid 换成真正的子进程 pid。"""
+    """把 claim() 的宿主占位 pid 换成真正的子进程 pid。"""
     info = current()
     if info.get("game") and str(info.get("game")) != str(game):
         return  # 锁已经不是我们的了，别覆盖

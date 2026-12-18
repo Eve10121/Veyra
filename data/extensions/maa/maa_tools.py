@@ -972,6 +972,8 @@ def maa_stop(ctx=None) -> str:
         return "现在没有在跑的日常。"
     if whose and whose != GAME:
         return f"「{whose}」正在跑（pid={pid}），那个不归 MAA 管，别误杀。"
+    if pid == os.getpid():
+        return "任务尚在准备阶段，已标记停止（未拉起游戏子进程）。"
     if not alive(pid):
         release(GAME)
         return "上一轮已经结束了（锁是残留的，已清掉）。"

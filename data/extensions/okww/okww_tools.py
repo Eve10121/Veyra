@@ -772,6 +772,8 @@ def okww_stop(ctx: Any = None) -> str:
     pid = int(info.get("pid") or 0)
     if holder != LOCK_GAME or not pid:
         return "当前没有正在运行的鸣潮任务。"
+    if pid == os.getpid():
+        return "任务尚在准备阶段，已标记停止（未拉起游戏子进程）。"
     if game_lock.alive(pid):
         game_lock.kill(pid)
         game_lock.release(LOCK_GAME)
