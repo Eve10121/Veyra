@@ -779,9 +779,33 @@
     return vars;
   }
 
+  const MVU_FLOOR_VAR_KEYS = new Set([
+    'stat_data',
+    'display_data',
+    'delta_data',
+    'schema',
+    'initialized_lorebooks',
+  ]);
+
+  /**
+   * 将消息级变量同步到聊天级变量（chat_metadata.variables）：
+   * - MVU 楼层专属键（stat_data / display_data / delta_data / schema / initialized_lorebooks）严格以本次消息快照为准；
+   * - 聊天级独有的顶层键（如角色卡开局选项写入的 `玩法开关`、`开局设定` 等）完整保留，避免被楼层变量整包覆盖。
+   */
+  function syncMessageVarsIntoChat(existingChatVars, msgVars) {
+    const base = isPlainObject(existingChatVars) ? cloneDeep(existingChatVars) : {};
+    const next = isPlainObject(msgVars) ? cloneDeep(msgVars) : {};
+    for (const k of Object.keys(base)) {
+      if (!Object.prototype.hasOwnProperty.call(next, k) && !MVU_FLOOR_VAR_KEYS.has(k)) {
+        next[k] = base[k];
+      }
+    }
+    return next;
+  }
+
   /**
    * 唯一的消息变量写入入口：同步维护 msg.variables、msg.extra.variables、
-   * msg.extra.swipeVariables[swipe_id]，并在第 0 楼或最新楼层镜像到 session.chat_metadata.variables。
+   * msg.extra.swipeVariables[swipe_id]，并在第 0 楼或最新楼层镜像到 session.chat_metadata.variables（同时保留聊天级独有顶层键）。
    * Mvu.replaceMvuData 与 theater-ui.js 所有消息变量写路径共用此函数，避免多套写路径字段脱节。
    */
   function writeMessageVariables(msg, vars, session, idx) {
@@ -804,7 +828,7 @@
         if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
           session.chat_metadata = {};
         }
-        session.chat_metadata.variables = cloneDeep(next);
+        session.chat_metadata.variables = syncMessageVarsIntoChat(session.chat_metadata.variables, next);
       }
     }
     return next;
@@ -821,6 +845,7 @@
     parseTavernHelperExtension,
     updateCardScriptEnabled,
     extractInitialCardVariables,
+    syncMessageVarsIntoChat,
     writeMessageVariables,
   };
 

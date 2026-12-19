@@ -354,3 +354,200 @@ test('Mvu.replaceMvuData 同步更新 swipeVariables 并触发 onMvuReplaced，�
     else globalThis.document = prevDoc;
   }
 });
+
+test('MVU 远程引导脚本识别与原生沙盒接管（零远程依赖、按钮生效与 mvu_settings 隔离）', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+
+  // 1. 识别所有常见 MagVarUpdate 远程引导写法，拒绝误伤普通脚本
+  assert.equal(runner.isNativelyHandledMvuScript({
+    name: 'MVU基础脚本',
+    content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'",
+  }), true);
+  assert.equal(runner.isNativelyHandledMvuScript({
+    name: 'MVUbeta',
+    content: "// 注释\nimport 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+  }), true);
+  assert.equal(runner.isNativelyHandledMvuScript({
+    name: '自定义脚本',
+    content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js';\nconsole.log('custom');",
+  }), false);
+  assert.equal(runner.isNativelyHandledMvuScript({
+    name: '普通脚本',
+    content: "console.log('MagVarUpdate');",
+  }), false);
+
+  // 2. buildRunnerSrcdoc 替换远程 import 为内联原生引导，保留声明式按钮并维持严格 sandbox
+  const mvuScript = {
+    id: 'mvu_boot',
+    name: 'MVU基础脚本',
+    enabled: true,
+    content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'",
+    button: {
+      enabled: true,
+      buttons: [
+        { name: '重新处理变量', visible: true },
+        { name: '重试额外模型解析', visible: true },
+        { name: '重新读取初始变量', visible: false },
+      ],
+    },
+  };
+  const rpcCalls = [];
+  const prevHandlers = renderer.installIframeResizeListener({
+    onScriptButtonsChanged(list) { buttons = list; },
+    async onVarsUpdate(data) { saved = data.vars; },
+    async onRpc(action, payload) {
+      rpcCalls.push({ action, payload });
+      if (action === 'mvuReprocessVariables') {
+        return { ok: true, applied: true, message: '已重新处理第 2 楼变量' };
+      }
+      if (action === 'mvuRetryExtraModel') {
+        return { ok: true, applied: true, message: '额外模型解析完成' };
+      }
+      return { ok: true };
+    },
+  });
+  void prevHandlers;
+
+  const initSnap = {
+    extensionSettings: {
+      mvu_settings: { 更新方式: '随AI输出', 额外模型解析配置: { 模型来源: '与插头相同', 请求次数: 3 } },
+    },
+    chatVariables: { stat_data: { hp: 100 } },
+  };
+  manager.mountForSession({ id: 'card_mvu', scripts: [mvuScript] }, { id: 'sess_mvu' }, initSnap, true);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].attrs.sandbox, 'allow-scripts');
+  assert.equal(frames[0].srcdoc.includes('testingcf.jsdelivr.net'), false, 'srcdoc 不得再包含远程 MagVarUpdate CDN import');
+  assert.equal(frames[0].srcdoc.includes('data-veyra-mvu-native'), true);
+
+  // 在隔离 vm realm 中执行真实桥接脚本 + 原生 MVU 引导脚本
+  const frame = frames[0];
+  const parent = { postMessage(data) { receive({ data: structuredClone(data), source: frame.contentWindow }); } };
+  const slashLogs = [];
+  const child = {
+    parent,
+    addEventListener(type, fn) { if (type === 'message') this.receive = fn; },
+    postMessage(data) { this.receive({ source: parent, data: structuredClone(data) }); },
+  };
+  frame.contentWindow = child;
+  const helperCode = frame.srcdoc.match(/<script data-veyra-tavern-helper>([\s\S]*?)<\/script>/)[1];
+  const nativeCode = frame.srcdoc.match(/<script data-veyra-mvu-native>([\s\S]*?)<\/script>/)[1];
+  const ctx = vm.createContext({ window: child, console, setTimeout, clearTimeout, setInterval, clearInterval });
+  vm.runInContext(helperCode, ctx);
+  const origSlash = child.TavernHelper.triggerSlash;
+  child.TavernHelper.triggerSlash = (cmd) => { slashLogs.push(String(cmd)); return origSlash(cmd); };
+  vm.runInContext(nativeCode, ctx);
+
+  // window.Mvu 立即就绪且 waitGlobalInitialized 秒过
+  assert.equal(child.Mvu.shouldEnable, true);
+  assert.equal(child.Mvu.events.VARIABLE_UPDATE_ENDED, 'mag_variable_update_ended');
+  const resolved = await child.waitGlobalInitialized('Mvu');
+  assert.equal(resolved, child.Mvu);
+
+  // extensionSettings / getVariables({ type: 'extension', extension_id: 'mvu_settings' }) 可读取且与 chat 变量隔离
+  const mvuCfg = child.getVariables({ type: 'extension', extension_id: 'mvu_settings' });
+  assert.equal(mvuCfg['更新方式'], '随AI输出');
+  assert.equal(child.SillyTavern.extensionSettings.mvu_settings['更新方式'], '随AI输出');
+  child.replaceVariables({ 更新方式: '随AI输出', note: 'ext' }, { type: 'extension', extension_id: 'mvu_settings' });
+  assert.equal(child.getVariables({ type: 'chat' }).stat_data.hp, 100);
+  assert.equal(child.getVariables({ type: 'extension', extension_id: 'mvu_settings' }).note, 'ext');
+
+  // 点击「重新处理变量」触发 RPC 并通知结果
+  assert.equal(renderer.clickScriptButton(frame.dataset.frameId, '重新处理变量'), true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(rpcCalls.some((c) => c.action === 'mvuReprocessVariables'), true);
+  assert.equal(slashLogs.some((l) => l.includes('已重新处理第 2 楼变量')), true);
+
+  // 「随AI输出」模式下点击「重试额外模型解析」应给出明确提示且不发额外模型 RPC
+  rpcCalls.length = 0;
+  slashLogs.length = 0;
+  assert.equal(renderer.clickScriptButton(frame.dataset.frameId, '重试额外模型解析'), true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(rpcCalls.length, 0);
+  assert.equal(slashLogs.some((l) => l.includes('随AI输出') && l.includes('[config_override]')), true);
+
+  // 切换为「额外模型解析」后，点击「重试额外模型解析」会触发 mvuRetryExtraModel RPC
+  child.TavernHelper._syncSnapshot({
+    extensionSettings: { mvu_settings: { 更新方式: '额外模型解析' } },
+  });
+  assert.equal(renderer.clickScriptButton(frame.dataset.frameId, '重试额外模型解析'), true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(rpcCalls.some((c) => c.action === 'mvuRetryExtraModel'), true);
+  assert.equal(child.Mvu.isDuringExtraAnalysis(), false);
+
+  // 3. theater-ui.js 契约校验
+  const uiSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-ui.js'), 'utf8');
+  assert.equal(uiSrc.includes('function resolveMvuEffectiveSettings('), true);
+  assert.equal(uiSrc.includes('function sanitizeExtensionSettingsEntry('), true);
+  assert.equal(uiSrc.includes("'[config_override]'"), true);
+  assert.equal(uiSrc.includes("action === 'mvuReprocessVariables'"), true);
+  assert.equal(uiSrc.includes("action === 'mvuRetryExtraModel'"), true);
+  assert.equal(uiSrc.includes("action === 'mvuReloadInitVar'"), true);
+  assert.equal(uiSrc.includes("broadcastToIframes('worldbook_updated', null, snap)"), true);
+
+  manager.destroyAll();
+});
+
+test('消息级变量同步到 chat_metadata.variables 时保留 玩法开关 / 开局设定，且不残留旧楼层 stat_data', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const shim = require('../web/static/theater/st-compat-shim.js');
+  const v = shim.variables;
+
+  const existing = {
+    stat_data: { hp: 80 },
+    display_data: { hp: '80' },
+    delta_data: { hp: -20 },
+    schema: { type: 'object' },
+    initialized_lorebooks: { main: true },
+    玩法开关: { 免打扰邀约: true, 不写档案: true, 不出选项: true, 不出弹幕: true },
+    开局设定: { 名字: '夏沫' },
+  };
+  const nextMsg = {
+    stat_data: { hp: 100 },
+    _重来: { 次: 1 },
+  };
+  const merged = v.syncMessageVarsIntoChat(existing, nextMsg);
+  assert.deepEqual(merged.stat_data, { hp: 100 });
+  assert.deepEqual(merged._重来, { 次: 1 });
+  assert.deepEqual(merged.玩法开关, { 免打扰邀约: true, 不写档案: true, 不出选项: true, 不出弹幕: true });
+  assert.deepEqual(merged.开局设定, { 名字: '夏沫' });
+  // 楼层专属键在新快照缺失时不从旧 chat 残留
+  assert.equal(merged.display_data, undefined);
+  assert.equal(merged.delta_data, undefined);
+  assert.equal(merged.schema, undefined);
+  assert.equal(merged.initialized_lorebooks, undefined);
+
+  // 回滚到空楼层快照时同样保留聊天级开局开关，但清空楼层 stat_data
+  const rolled = v.syncMessageVarsIntoChat(existing, {});
+  assert.equal(rolled.stat_data, undefined);
+  assert.deepEqual(rolled.玩法开关, { 免打扰邀约: true, 不写档案: true, 不出选项: true, 不出弹幕: true });
+
+  // writeMessageVariables（及 Mvu.replaceMvuData）同步第 0 楼 / 最后一楼时保留聊天级开关
+  const sess = {
+    id: 'sess_keep',
+    chat_metadata: { variables: JSON.parse(JSON.stringify(existing)) },
+    messages: [{ id: 'm0', role: 'assistant', content: '开场白', swipe_id: 0, swipes: ['开场白'], variables: {} }],
+  };
+  v.writeMessageVariables(sess.messages[0], { stat_data: { hp: 99 } }, sess, 0);
+  assert.equal(sess.chat_metadata.variables.stat_data.hp, 99);
+  assert.equal(sess.chat_metadata.variables.玩法开关.免打扰邀约, true);
+  assert.equal(sess.chat_metadata.variables.玩法开关.不出选项, true);
+  assert.equal(sess.chat_metadata.variables.开局设定.名字, '夏沫');
+
+  // theater-ui.js 契约检查：消息同步与分支不再整包覆盖 chat_metadata.variables
+  const uiSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-ui.js'), 'utf8');
+  assert.equal(uiSrc.includes('function assignChatVarsFromMessage('), true);
+  assert.equal(uiSrc.includes('function mergeMsgVarsIntoChat('), true);
+  assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, updated.variables)'), true);
+  assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, nextVars)'), true);
+  assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, rolled)'), true);
+  assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, result.variables || {})'), true);
+});
+
+test('长开局页与多段状态栏 iframe 高度上限足够大且测量补偿 pageYOffset，防止手机窄屏截断', () => {
+  assert.ok(renderer.MAX_IFRAME_HEIGHT >= 8000, `MAX_IFRAME_HEIGHT=${renderer.MAX_IFRAME_HEIGHT} 过小`);
+  const srcdoc = renderer.buildSandboxedSrcdoc('<div>hi</div>', { frameId: 'f_h' });
+  assert.equal(srcdoc.includes('window.pageYOffset||0'), true);
+});

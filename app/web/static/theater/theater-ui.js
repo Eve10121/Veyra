@@ -196,6 +196,29 @@
       return varUtils ? varUtils.cloneDeep(v) : JSON.parse(JSON.stringify(v));
     }
 
+    function mergeMsgVarsIntoChat(existingChatVars, msgVars) {
+      if (varUtils && typeof varUtils.syncMessageVarsIntoChat === 'function') {
+        return varUtils.syncMessageVarsIntoChat(existingChatVars, msgVars);
+      }
+      const floorKeys = new Set(['stat_data', 'display_data', 'delta_data', 'schema', 'initialized_lorebooks']);
+      const base = cloneVarsObj(existingChatVars);
+      const next = cloneVarsObj(msgVars);
+      for (const k of Object.keys(base)) {
+        if (!Object.prototype.hasOwnProperty.call(next, k) && !floorKeys.has(k)) {
+          next[k] = base[k];
+        }
+      }
+      return next;
+    }
+
+    function assignChatVarsFromMessage(session, msgVars) {
+      if (!session || typeof session !== 'object') return;
+      if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
+        session.chat_metadata = {};
+      }
+      session.chat_metadata.variables = mergeMsgVarsIntoChat(session.chat_metadata.variables, msgVars);
+    }
+
     function recordSwipeVariables(msg, vars, session, idx) {
       if (!msg || typeof msg !== 'object') return;
       if (varUtils && typeof varUtils.writeMessageVariables === 'function') {
@@ -327,6 +350,79 @@
       return value;
     }
 
+    function sanitizeExtensionSettingsEntry(extId, raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const blocked = new Set(['密钥', 'api地址', 'apiKey', 'api_key', 'customApiKey', 'base_url', 'baseUrl', 'token', 'secret']);
+      const clean = (obj) => {
+        if (!obj || typeof obj !== 'object') return obj;
+        if (Array.isArray(obj)) return obj.map(clean);
+        const out = {};
+        for (const k of Object.keys(obj)) {
+          if (blocked.has(k)) continue;
+          out[k] = clean(obj[k]);
+        }
+        return out;
+      };
+      return clean(raw);
+    }
+
+    function resolveMvuEffectiveSettings(card, session) {
+      const base = {
+        更新方式: '随AI输出',
+        额外模型解析配置: {
+          模型来源: '与插头相同',
+          模型名称: '',
+          启用自动请求: false,
+          请求次数: 3,
+        },
+      };
+      const cfgRaw = (state.config && state.config.mvu_settings && typeof state.config.mvu_settings === 'object')
+        ? state.config.mvu_settings
+        : null;
+      const sessRaw = (session && session.chat_metadata && session.chat_metadata.extension_settings
+        && session.chat_metadata.extension_settings.mvu_settings
+        && typeof session.chat_metadata.extension_settings.mvu_settings === 'object')
+        ? session.chat_metadata.extension_settings.mvu_settings
+        : null;
+      const applyLayer = (layer) => {
+        if (!layer || typeof layer !== 'object') return;
+        if (layer.更新方式 === '随AI输出' || layer.更新方式 === '额外模型解析') {
+          base.更新方式 = layer.更新方式;
+        }
+        const extra = layer.额外模型解析配置;
+        if (extra && typeof extra === 'object') {
+          if (typeof extra.模型来源 === 'string') base.额外模型解析配置.模型来源 = extra.模型来源;
+          if (typeof extra.模型名称 === 'string') base.额外模型解析配置.模型名称 = extra.模型名称;
+          if (typeof extra.启用自动请求 === 'boolean') base.额外模型解析配置.启用自动请求 = extra.启用自动请求;
+          const cnt = Number(extra.请求次数);
+          if (Number.isInteger(cnt) && cnt >= 1 && cnt <= 10) base.额外模型解析配置.请求次数 = cnt;
+        }
+      };
+      applyLayer(cfgRaw);
+      applyLayer(sessRaw);
+      // 与 MagVarUpdate 一致：主世界书中第一条停用的 [config_override] 条目覆盖更新方式与非敏感解析选项
+      try {
+        const wbSnap = worldbookSnapshotFor(card);
+        const primary = wbSnap && wbSnap.primaryName && wbSnap.booksByName
+          ? wbSnap.booksByName[wbSnap.primaryName]
+          : null;
+        if (Array.isArray(primary)) {
+          const overrideEntry = primary.find((e) => {
+            if (!e || e.enabled !== false) return false;
+            const entryName = String(e.name || e.comment || '').trim().toLowerCase();
+            return entryName === '[config_override]';
+          });
+          if (overrideEntry && typeof overrideEntry.content === 'string') {
+            const parsed = JSON.parse(overrideEntry.content);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              applyLayer(parsed);
+            }
+          }
+        }
+      } catch (_) { /* 忽略格式损坏的 [config_override] 条目 */ }
+      return base;
+    }
+
     function buildThSnapshot(card, session, currentIndex) {
       const charName = (card && card.data && card.data.name) || '角色';
       const userName = userDisplayName(card, session);
@@ -382,6 +478,14 @@
       const curPreset = activePreset();
       const curPersona = activePersonaFor(card, session);
       const allPersonas = Array.isArray(state.config && state.config.personas) ? state.config.personas.filter((p) => p && !p.deleted) : [];
+      const extSettingsRaw = (session && session.chat_metadata && typeof session.chat_metadata.extension_settings === 'object')
+        ? session.chat_metadata.extension_settings
+        : {};
+      const extensionSettings = {};
+      for (const k of Object.keys(extSettingsRaw)) {
+        extensionSettings[k] = sanitizeExtensionSettingsEntry(k, extSettingsRaw[k]);
+      }
+      extensionSettings.mvu_settings = resolveMvuEffectiveSettings(card, session);
       return {
         messages,
         currentMessageId: curId,
@@ -389,6 +493,7 @@
         chatVariables: chatVars,
         globalVariables: globalVars,
         scriptVariables: scriptVars,
+        extensionSettings,
         charName,
         userName,
         cardId: (card && card.id) || '',
@@ -2155,10 +2260,7 @@
                 const updated = varUtils.applyUpdateVariableBlock(prevVars, finalText);
                 didApplyMvuVars = Boolean(updated && updated.applied);
                 recordSwipeVariables(targetMsg, updated.variables);
-                if (!session.chat_metadata || typeof session.chat_metadata !== 'object') {
-                  session.chat_metadata = {};
-                }
-                session.chat_metadata.variables = cloneVarsObj(updated.variables);
+                assignChatVarsFromMessage(session, updated.variables);
               }
             }
             if (!aborted && !wasEmpty && req.loreState) {
@@ -2201,7 +2303,7 @@
                   session.chat_metadata = {};
                 }
                 if (doneIdx === 0 || doneIdx === session.messages.length - 1) {
-                  session.chat_metadata.variables = cloneVarsObj(mvuAck.payload);
+                  assignChatVarsFromMessage(session, mvuAck.payload);
                 }
                 state.activeSession = await storage().saveSession(session);
                 session = state.activeSession;
@@ -2670,7 +2772,7 @@
               // 广播最新快照，其它状态栏 iframe 也跟着刷新
               if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
                 const snap = buildThSnapshot(card, session, Math.max(0, (session.messages || []).length - 1));
-                regexRenderer.broadcastToIframes({ type: 'snapshot', snapshot: snap });
+                regexRenderer.broadcastToIframes('worldbook_updated', null, snap);
               }
               if (statusEl) statusEl.textContent = `世界书「${bookName}」已更新`;
               return saved;
@@ -2701,11 +2803,21 @@
                 recordSwipeVariables(target, nextVars);
                 // 第 0 楼是 MVU 的初始状态楼层：同时同步聊天级变量（最新楼层沿用老行为）
                 if (idx === 0 || idx === session.messages.length - 1) {
-                  session.chat_metadata.variables = cloneVarsObj(nextVars);
+                  assignChatVarsFromMessage(session, nextVars);
                 }
               }
             } else if (scope === 'global') {
               session.chat_metadata.global_variables = applyPatch(session.chat_metadata.global_variables);
+            } else if (scope === 'extension') {
+              const extId = String(opt.extension_id || opt.id || 'default').trim();
+              if (!session.chat_metadata.extension_settings || typeof session.chat_metadata.extension_settings !== 'object') {
+                session.chat_metadata.extension_settings = {};
+              }
+              const cleanVars = sanitizeExtensionSettingsEntry(extId, data.vars || {});
+              const curExt = session.chat_metadata.extension_settings[extId] || {};
+              session.chat_metadata.extension_settings[extId] = (mode === 'assign' && varUtils)
+                ? varUtils.mergeDeep(varUtils.cloneDeep(curExt), cleanVars)
+                : (varUtils ? varUtils.cloneDeep(cleanVars) : Object.assign({}, cleanVars));
             } else if (scope === 'script') {
               const sid = String(opt.script_id || data.scriptId || 'default');
               if (!session.chat_metadata.script_variables || typeof session.chat_metadata.script_variables !== 'object') {
@@ -2841,8 +2953,7 @@
               if (u.data && typeof u.data === 'object') {
                 recordSwipeVariables(m, u.data);
                 if (idx === session.messages.length - 1) {
-                  if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
-                  session.chat_metadata.variables = cloneVarsObj(u.data);
+                  assignChatVarsFromMessage(session, u.data);
                 }
               }
             }
@@ -3024,6 +3135,205 @@
               await storage().deleteLorebook(target.id);
               state.lorebooks = (await storage().listLorebooks()) || state.lorebooks;
               return true;
+            }
+            const settleMvuFloorAndBroadcast = async (floorIdx, didApplyMvuVars) => {
+              const msgs = Array.isArray(session.messages) ? session.messages : [];
+              const targetMsg = msgs[floorIdx];
+              if (!targetMsg) return;
+              if (targetMsg.role === 'assistant' && targetMsg.content
+                && !/<StatusPlaceHolderImpl\s*\/?>/i.test(targetMsg.content)
+                && cardNeedsStatusPlaceholder(card)) {
+                const withPh = `${targetMsg.content.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
+                targetMsg.content = withPh;
+                if (Array.isArray(targetMsg.swipes) && targetMsg.swipes.length) {
+                  targetMsg.swipes[Number(targetMsg.swipe_id) || 0] = withPh;
+                }
+              }
+              state.activeSession = await storage().saveSession(session);
+              session = state.activeSession;
+              const settledIdx = session.messages.findIndex((m) => m && m.id === targetMsg.id);
+              const settledMsg = settledIdx >= 0 ? session.messages[settledIdx] : null;
+              if (settledMsg) {
+                upsertMessageRow(card, session, settledMsg, settledIdx, { charName, userName }, false);
+              } else {
+                renderMessages(card, session, { charName, userName, preserveScroll: true });
+              }
+              syncStContext(card, session, false);
+              if (settledMsg && varUtils && regexRenderer && typeof regexRenderer.broadcastToIframesAndWait === 'function') {
+                const preSnap = buildThSnapshot(card, session, settledIdx);
+                const curVars = cloneVarsObj((settledMsg.variables && typeof settledMsg.variables === 'object')
+                  ? settledMsg.variables
+                  : ((session.chat_metadata && session.chat_metadata.variables) || {}));
+                const mvuAck = await regexRenderer.broadcastToIframesAndWait(
+                  'mag_variable_update_ended',
+                  [curVars, Boolean(didApplyMvuVars)],
+                  preSnap,
+                  { runnersOnly: true, returnPayload: true, timeoutMs: 2500 }
+                );
+                if (mvuAck && mvuAck.mutated && mvuAck.payload && typeof mvuAck.payload === 'object') {
+                  recordSwipeVariables(settledMsg, mvuAck.payload, session, settledIdx);
+                  if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+                  if (settledIdx === 0 || settledIdx === session.messages.length - 1) {
+                    assignChatVarsFromMessage(session, mvuAck.payload);
+                  }
+                  state.activeSession = await storage().saveSession(session);
+                  session = state.activeSession;
+                  syncStContext(card, session, false);
+                }
+              }
+              if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+                const lastIdx = Math.max(0, session.messages.length - 1);
+                const snap = buildThSnapshot(card, session, lastIdx);
+                const finalVars = (session.chat_metadata && session.chat_metadata.variables) || {};
+                regexRenderer.broadcastToIframes('variable_updated', finalVars, snap);
+                regexRenderer.broadcastToIframes('mag_variable_update_ended', [finalVars, Boolean(didApplyMvuVars)], snap, '__runners__');
+                regexRenderer.broadcastToIframes('message_updated', Math.max(0, settledIdx), snap);
+              }
+            };
+            if (action === 'mvuReprocessVariables') {
+              if (!session || !state.activeSession || state.activeSession.id !== session.id) {
+                return { ok: false, message: '当前没有活动会话' };
+              }
+              if (state.streaming) return { ok: false, message: '正在生成中，请稍后再试' };
+              const msgs = Array.isArray(session.messages) ? session.messages : [];
+              let floorIdx = -1;
+              for (let i = msgs.length - 1; i >= 1; i -= 1) {
+                if (msgs[i] && msgs[i].role === 'assistant') { floorIdx = i; break; }
+              }
+              if (floorIdx < 1) {
+                showStageToast('没有可重新处理的助手回复楼层', 'info', 'MVU');
+                return { ok: false, message: '没有可重新处理的助手回复楼层' };
+              }
+              if (!varUtils || typeof varUtils.applyUpdateVariableBlock !== 'function') {
+                return { ok: false, message: '变量解析器不可用' };
+              }
+              const targetMsg = msgs[floorIdx];
+              const prevVars = getFloorVariablesBefore(session, floorIdx);
+              const updated = varUtils.applyUpdateVariableBlock(prevVars, activeMessageContent(targetMsg));
+              const didApply = Boolean(updated && updated.applied);
+              recordSwipeVariables(targetMsg, updated.variables, session, floorIdx);
+              if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+              if (floorIdx === msgs.length - 1) {
+                assignChatVarsFromMessage(session, updated.variables);
+              }
+              await settleMvuFloorAndBroadcast(floorIdx, didApply);
+              const msgText = didApply
+                ? `已重新处理第 ${floorIdx} 楼变量并刷新状态栏`
+                : `第 ${floorIdx} 楼未检测到 <UpdateVariable> 更新块，已重新结算变量脚本`;
+              if (statusEl) statusEl.textContent = msgText;
+              showStageToast(msgText, didApply ? 'success' : 'info', 'MVU');
+              return { ok: true, applied: didApply, messageId: floorIdx, message: msgText };
+            }
+            if (action === 'mvuRetryExtraModel') {
+              if (!session || !state.activeSession || state.activeSession.id !== session.id) {
+                return { ok: false, message: '当前没有活动会话' };
+              }
+              if (state.streaming) return { ok: false, message: '正在生成中，请稍后再试' };
+              const eff = resolveMvuEffectiveSettings(card, session);
+              if (eff.更新方式 === '随AI输出') {
+                const info = '当前更新方式为「随AI输出」，未启用额外模型解析。';
+                showStageToast(info, 'info', 'MVU');
+                return { ok: false, reason: 'disabled', message: info };
+              }
+              const msgs = Array.isArray(session.messages) ? session.messages : [];
+              let floorIdx = -1;
+              for (let i = msgs.length - 1; i >= 1; i -= 1) {
+                if (msgs[i] && msgs[i].role === 'assistant') { floorIdx = i; break; }
+              }
+              if (floorIdx < 1) {
+                return { ok: false, message: '没有可解析的助手回复楼层' };
+              }
+              const tr = transport();
+              if (!tr || typeof tr.complete !== 'function') {
+                return { ok: false, message: '当前传输层不支持额外模型请求' };
+              }
+              const targetMsg = msgs[floorIdx];
+              const rawContent = activeMessageContent(targetMsg);
+              const cleanBody = rawContent.replace(/<UpdateVariable>[\s\S]*?(?:<\/UpdateVariable>|$)/gi, '').trim();
+              const prevVars = getFloorVariablesBefore(session, floorIdx);
+              const wbSnap = worldbookSnapshotFor(card);
+              const primary = wbSnap && wbSnap.primaryName && wbSnap.booksByName
+                ? wbSnap.booksByName[wbSnap.primaryName]
+                : [];
+              const ruleChunks = [];
+              let ruleLen = 0;
+              if (Array.isArray(primary)) {
+                for (const entry of primary) {
+                  if (!entry || entry.enabled === false) continue;
+                  const title = String(entry.name || entry.comment || '');
+                  if (!/\[mvu_update\]/i.test(title)) continue;
+                  const body = String(entry.content || '').trim();
+                  if (!body || ruleLen >= 16000) continue;
+                  const piece = body.slice(0, Math.max(0, 16000 - ruleLen));
+                  ruleChunks.push(`### ${title}\n${piece}`);
+                  ruleLen += piece.length;
+                }
+              }
+              const sysPrompt = '你是变量更新解析器。请严格根据规则与当前状态，从本轮剧情中提取变量变化，只输出 <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>，不要输出解释或剧情。';
+              const usrPrompt = [
+                ruleChunks.length ? `【变量更新规则】\n${ruleChunks.join('\n\n')}` : '',
+                `【当前变量 stat_data】\n${JSON.stringify((prevVars && prevVars.stat_data) || {})}`,
+                `【本轮正文】\n${cleanBody}`,
+              ].filter(Boolean).join('\n\n');
+              const extraOut = await tr.complete({
+                messages: [
+                  { role: 'system', content: sysPrompt },
+                  { role: 'user', content: usrPrompt },
+                ],
+                sampling: {
+                  temperature: 0.2,
+                  max_tokens: Number((state.config && state.config.max_tokens) || 2048),
+                },
+              });
+              const updated = varUtils.applyUpdateVariableBlock(prevVars, String(extraOut || ''));
+              if (!updated || !updated.applied) {
+                const warn = '额外模型未返回有效的 <UpdateVariable> 更新块';
+                showStageToast(warn, 'warning', 'MVU');
+                return { ok: false, reason: 'no_patch', message: warn };
+              }
+              const blockMatch = String(extraOut || '').match(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/i);
+              const nextContent = blockMatch ? `${cleanBody}\n\n${blockMatch[0]}` : cleanBody;
+              targetMsg.content = nextContent;
+              if (Array.isArray(targetMsg.swipes) && targetMsg.swipes.length) {
+                targetMsg.swipes[Number(targetMsg.swipe_id) || 0] = nextContent;
+              }
+              recordSwipeVariables(targetMsg, updated.variables, session, floorIdx);
+              if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+              if (floorIdx === msgs.length - 1) {
+                assignChatVarsFromMessage(session, updated.variables);
+              }
+              await settleMvuFloorAndBroadcast(floorIdx, true);
+              const okMsg = `额外模型解析完成，已更新第 ${floorIdx} 楼变量`;
+              if (statusEl) statusEl.textContent = okMsg;
+              showStageToast(okMsg, 'success', 'MVU');
+              return { ok: true, applied: true, messageId: floorIdx, message: okMsg };
+            }
+            if (action === 'mvuReloadInitVar') {
+              if (!session || !state.activeSession || state.activeSession.id !== session.id) {
+                return { ok: false, message: '当前没有活动会话' };
+              }
+              if (state.streaming) return { ok: false, message: '正在生成中，请稍后再试' };
+              const draft = { stat_data: {} };
+              if (stCompat && stCompat.Mvu && typeof stCompat.Mvu.reloadInitVar === 'function') {
+                await stCompat.Mvu.reloadInitVar(draft);
+              }
+              const merged = varUtils && typeof varUtils.mergeDeep === 'function'
+                ? varUtils.mergeDeep(cloneVarsObj((session.chat_metadata && session.chat_metadata.variables) || {}), draft)
+                : Object.assign({}, (session.chat_metadata && session.chat_metadata.variables) || {}, draft);
+              if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
+              session.chat_metadata.variables = merged;
+              const msgs = Array.isArray(session.messages) ? session.messages : [];
+              if (msgs[0]) recordSwipeVariables(msgs[0], merged, session, 0);
+              state.activeSession = await storage().saveSession(session);
+              session = state.activeSession;
+              syncStContext(card, session, false);
+              if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+                const lastIdx = Math.max(0, session.messages.length - 1);
+                regexRenderer.broadcastToIframes('variable_updated', merged, buildThSnapshot(card, session, lastIdx));
+              }
+              const okMsg = '已重新读取角色卡初始变量';
+              showStageToast(okMsg, 'success', 'MVU');
+              return { ok: true, message: okMsg };
             }
             return undefined;
           },
@@ -3238,16 +3548,14 @@
 
         state.editingMsgId = '';
         if (result.shouldRegenerate) {
-          // 后续楼层已删：聊天级变量回滚到编辑楼层，别把删掉楼层的变量带进新回复
-          if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
-          session.chat_metadata.variables = result.variables || {};
+          // 后续楼层已删：聊天级变量回滚到编辑楼层，同时保留聊天级独有开局开关
+          assignChatVarsFromMessage(session, result.variables || {});
         } else if (edited && edited.role === 'assistant' && varUtils) {
           const prevVars = getFloorVariablesBefore(session, editIndex);
           const updated = varUtils.applyUpdateVariableBlock(prevVars, activeMessageContent(edited));
           recordSwipeVariables(edited, updated.variables);
           if (editIndex === session.messages.length - 1) {
-            if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
-            session.chat_metadata.variables = cloneVarsObj(updated.variables);
+            assignChatVarsFromMessage(session, updated.variables);
           }
         }
         state.activeSession = await storage().saveSession(session);
@@ -3435,8 +3743,7 @@
             const restoredVars = resolveSwipeVariables(session, msg, idx);
             recordSwipeVariables(msg, restoredVars);
             if (idx === session.messages.length - 1) {
-              if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
-              session.chat_metadata.variables = cloneVarsObj(restoredVars);
+              assignChatVarsFromMessage(session, restoredVars);
             }
           }
           state.activeSession = await storage().saveSession(session);
@@ -3470,7 +3777,9 @@
         if (act === 'branch' && msg) {
           abortPendingGeneration({ bumpEpoch: true, destroyRunners: true });
           const cloned = session.messages.slice(0, idx + 1).map((m) => JSON.parse(JSON.stringify(m)));
-          const branchVars = varUtils ? cloneVarsObj(getFloorVariablesBefore(session, idx + 1)) : {};
+          const branchVars = varUtils
+            ? mergeMsgVarsIntoChat(session.chat_metadata && session.chat_metadata.variables, getFloorVariablesBefore(session, idx + 1))
+            : {};
           const branchMeta = { variables: branchVars };
           if (session.chat_metadata && session.chat_metadata.loreState) {
             branchMeta.loreState = JSON.parse(JSON.stringify(session.chat_metadata.loreState));
@@ -3498,8 +3807,7 @@
           // 回溯时自动将 chat_metadata.variables 回滚到目标楼层快照
           if (varUtils) {
             const rolled = getFloorVariablesBefore(session, session.messages.length);
-            if (!session.chat_metadata || typeof session.chat_metadata !== 'object') session.chat_metadata = {};
-            session.chat_metadata.variables = varUtils.cloneDeep(rolled);
+            assignChatVarsFromMessage(session, rolled);
           }
           state.activeSession = await storage().saveSession(session);
           session = state.activeSession;

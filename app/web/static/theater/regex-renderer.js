@@ -23,7 +23,8 @@
   const INJECT_PROMPTS_MSG_TYPE = 'veyra-theater-th-inject-prompts';
   const SCRIPT_ERR_MSG_TYPE = 'veyra-theater-script-error';
   const MIN_IFRAME_HEIGHT = 40;
-  const MAX_IFRAME_HEIGHT = 2400;
+  // 手机窄屏排版换行较多，长开局页/多段状态栏极易超过 2400px 被截断，放宽上限至 12000px（仍防无限增高环路）
+  const MAX_IFRAME_HEIGHT = 12000;
 
   let frameSeq = 0;
   let listenerInstalled = false;
@@ -442,6 +443,7 @@
       chatVariables: (snap.chatVariables && typeof snap.chatVariables === 'object') ? snap.chatVariables : {},
       globalVariables: (snap.globalVariables && typeof snap.globalVariables === 'object') ? snap.globalVariables : {},
       scriptVariables: (snap.scriptVariables && typeof snap.scriptVariables === 'object') ? snap.scriptVariables : {},
+      extensionSettings: (snap.extensionSettings && typeof snap.extensionSettings === 'object') ? snap.extensionSettings : {},
       charName: String(snap.charName || '角色'),
       userName: String(snap.userName || '你'),
       cardId: String(snap.cardId || ''),
@@ -1122,6 +1124,10 @@
       const opt = option && typeof option === 'object' ? option : {};
       const type = String(opt.type || 'chat').toLowerCase();
       if (type === 'global') return cloneDeep(state.globalVariables);
+      if (type === 'extension') {
+        const extId = String(opt.extension_id || opt.id || 'default').trim();
+        return cloneDeep((state.extensionSettings && state.extensionSettings[extId]) || {});
+      }
       if (type === 'script') {
         const sid = String(opt.script_id || state.scriptId || 'default');
         return cloneDeep((state.scriptVariables && state.scriptVariables[sid]) || {});
@@ -1158,7 +1164,11 @@
       const type = String(opt.type || 'chat').toLowerCase();
       const next = isPlain(vars) ? cloneDeep(vars) : {};
       if (type === 'global') state.globalVariables = next;
-      else if (type === 'script') {
+      else if (type === 'extension') {
+        const extId = String(opt.extension_id || opt.id || 'default').trim();
+        if (!state.extensionSettings || typeof state.extensionSettings !== 'object') state.extensionSettings = {};
+        state.extensionSettings[extId] = next;
+      } else if (type === 'script') {
         const sid = String(opt.script_id || state.scriptId || 'default');
         if (!state.scriptVariables || typeof state.scriptVariables !== 'object') state.scriptVariables = {};
         state.scriptVariables[sid] = next;
@@ -1185,7 +1195,11 @@
       const opt = option && typeof option === 'object' ? option : { type: 'chat' };
       const type = String(opt.type || 'chat').toLowerCase();
       if (type === 'global') state.globalVariables = merged;
-      else if (type === 'script') {
+      else if (type === 'extension') {
+        const extId = String(opt.extension_id || opt.id || 'default').trim();
+        if (!state.extensionSettings || typeof state.extensionSettings !== 'object') state.extensionSettings = {};
+        state.extensionSettings[extId] = merged;
+      } else if (type === 'script') {
         const sid = String(opt.script_id || state.scriptId || 'default');
         if (!state.scriptVariables || typeof state.scriptVariables !== 'object') state.scriptVariables = {};
         state.scriptVariables[sid] = merged;
@@ -1743,6 +1757,7 @@
       return next;
     };
 
+    const invokeMvuAction = (action, payload) => rpcCall(String(action || ''), payload || {}, 120000);
     const api = {
       getVariables,
       getAllVariables,
@@ -1851,6 +1866,8 @@
       _dispatchWithAck,
       getScriptButtons, appendInexistentScriptButtons, replaceScriptButtons, getButtonEvent,
       _resolveRpc,
+      _rpc: rpcCall,
+      _invokeMvuAction: invokeMvuAction,
       tavern_events,
       _: lodash,
       z: miniZod,
@@ -1862,6 +1879,9 @@
         if (nextSnap.chatVariables && typeof nextSnap.chatVariables === 'object') state.chatVariables = nextSnap.chatVariables;
         if (nextSnap.globalVariables && typeof nextSnap.globalVariables === 'object') state.globalVariables = nextSnap.globalVariables;
         if (nextSnap.scriptVariables && typeof nextSnap.scriptVariables === 'object') state.scriptVariables = nextSnap.scriptVariables;
+        if (nextSnap.extensionSettings && typeof nextSnap.extensionSettings === 'object') {
+          state.extensionSettings = cloneDeep(nextSnap.extensionSettings);
+        }
         if (nextSnap.worldbooks && typeof nextSnap.worldbooks === 'object') state.worldbooks = normalizeWorldbooks(nextSnap.worldbooks);
       },
     };
@@ -1912,7 +1932,10 @@
         'window.Mvu={' +
           'events:{COMMAND_PARSED:"mag_command_parsed",VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",SINGLE_VARIABLE_UPDATED:"mag_single_variable_updated"},' +
           'getMvuData:function(opt){return rt.getVariables(opt||{type:"message"});},' +
-          'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});}' +
+          'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});},' +
+          'getRecordFromMvuData:function(data,kind){if(!data||typeof data!=="object")return undefined;if(kind==="display")return data.display_data;if(kind==="delta")return data.delta_data;return data.stat_data;},' +
+          'isDuringExtraAnalysis:function(){return Boolean(window.__veyraMvuExtraAnalysis);},' +
+          'shouldEnable:true' +
         '};' +
       '}' +
       'window.appendInexistentScriptButtons=rt.appendInexistentScriptButtons;' +
@@ -1924,17 +1947,17 @@
         'is_system:(m&&m.role)==="system",mes:String(m&&m.content||""),' +
         'swipes:Array.isArray(m&&m.swipes)?m.swipes.slice():undefined,' +
         'swipe_id:(m&&m.swipe_id)||0,extra:{variables:(m&&m.variables)||{}},id:(m&&m.id)||("m_"+i)};}' +
-      'var _stExtSettings={};' +
       'function stContext(){' +
         'var wb=rt.getCharWorldbookNames?rt.getCharWorldbookNames():{primary:"",additional:[]};' +
         'var cName=rt._state?rt._state.charName:"";' +
         'var cAvatar=(rt._state&&rt._state.cardAvatar)||((rt._state&&rt._state.cardId)?(rt._state.cardId+".png"):((cName||"character")+".png"));' +
+        'var extCfg=(rt._state&&rt._state.extensionSettings&&typeof rt._state.extensionSettings==="object")?rt._state.extensionSettings:{};' +
         'return {' +
           'chat:(rt._state&&rt._state.messages?rt._state.messages:[]).map(stChatMessage),' +
           'chatId:(rt._state&&rt._state.chatId)||"",' +
           'getCurrentChatId:function(){return (rt._state&&rt._state.chatId)||"";},' +
           'chatMetadata:{variables:(rt._state&&rt._state.chatVariables)||{}},' +
-          'extensionSettings:_stExtSettings,' +
+          'extensionSettings:extCfg,' +
           'saveSettingsDebounced:function(){},' +
           'name1:rt._state?rt._state.userName:"",name2:cName,' +
           'characters:[{name:cName,avatar:cAvatar,data:{extensions:{world:(wb&&wb.primary)||""}}}],' +
@@ -2045,6 +2068,7 @@
         'var cs=window.getComputedStyle?getComputedStyle(b):null;' +
         'var pb=cs?(parseFloat(cs.paddingBottom)||0):0;' +
         'var kids=b.children||[];' +
+        'var sy=window.pageYOffset||0;' +
         'for(var i=0;i<kids.length;i++){' +
           'var el=kids[i],tag=el.tagName;' +
           'if(tag==="SCRIPT"||tag==="STYLE"||tag==="LINK"||tag==="META")continue;' +
@@ -2052,7 +2076,7 @@
           'if(ecs&&(ecs.display==="none"||ecs.position==="fixed"))continue;' +
           'var r=el.getBoundingClientRect();' +
           'var mb=ecs?(parseFloat(ecs.marginBottom)||0):0;' +
-          'var bottom=Math.ceil(r.bottom+mb);' +
+          'var bottom=Math.ceil(r.bottom+sy+mb);' +
           'if(bottom>h)h=bottom;' +
         '}' +
         'if(h>0)h=Math.ceil(h+pb);' +

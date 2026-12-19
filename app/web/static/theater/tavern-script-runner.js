@@ -317,6 +317,94 @@
   }
 
   /**
+   * 识别已被 Veyra 原生接管的 MagVarUpdate 远程引导脚本（例如 `import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'`）。
+   * 避免依赖远程 CDN（离线手机端与弱网环境必失败），同时规避其依赖酒馆宿主 DOM（#tavern_helper div[data-script-id]）导致的启用判定失败。
+   */
+  function isNativelyHandledMvuScript(script) {
+    if (!isPlainObj(script)) return false;
+    const raw = String(script.content || '');
+    if (!raw.trim()) return false;
+    const stripped = raw
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .trim();
+    if (!stripped) return false;
+    const statements = stripped.split(/[;\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (!statements.length) return false;
+    const mvuImportRe = /^import\s+(?:['"]https?:\/\/[^'"]*\/MagVarUpdate(?:@[^/'"]+)?\/artifact\/bundle\.js(?:\?[^'"]*)?['"])$/i;
+    return statements.every((stmt) => mvuImportRe.test(stmt));
+  }
+
+  /**
+   * 生成沙盒侧零依赖的原生 MVU 兼容引导脚本：
+   * - 暴露兼容的 window.Mvu 并立即完成 initializeGlobal('Mvu', ...)，解除其余脚本 waitGlobalInitialized('Mvu') 等待；
+   * - 绕过酒馆 #tavern_helper DOM 启用检查，直接绑定 MVU 修复按钮（重新处理变量 / 重试额外模型解析 / 重新读取初始变量）；
+   * - 实际解析、额外模型请求与变量结算通过 RPC 交给父页面复用 Veyra 原生管线执行，不向沙盒暴露任何 API 密钥。
+   */
+  function buildNativeMvuBootstrapCode() {
+    return (
+      '(function(){' +
+      'if(window.__veyraMvuNativeBound)return;' +
+      'window.__veyraMvuNativeBound=true;' +
+      'var rt=window.TavernHelper;' +
+      'if(!rt)return;' +
+      'window.__veyraMvuExtraAnalysis=false;' +
+      'var events=(window.Mvu&&window.Mvu.events)||{' +
+        'COMMAND_PARSED:"mag_command_parsed",' +
+        'VARIABLE_INITIALIZED:"mag_variable_initialized",' +
+        'VARIABLE_UPDATE_STARTED:"mag_variable_update_started",' +
+        'VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",' +
+        'SINGLE_VARIABLE_UPDATED:"mag_single_variable_updated"' +
+      '};' +
+      'var mvuApi={' +
+        'events:events,' +
+        'shouldEnable:true,' +
+        'getMvuData:function(opt){return rt.getVariables(opt||{type:"message"});},' +
+        'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});},' +
+        'getRecordFromMvuData:function(data,kind){if(!data||typeof data!=="object")return undefined;if(kind==="display")return data.display_data;if(kind==="delta")return data.delta_data;return data.stat_data;},' +
+        'isDuringExtraAnalysis:function(){return Boolean(window.__veyraMvuExtraAnalysis);}' +
+      '};' +
+      'window.Mvu=mvuApi;' +
+      'try{if(typeof rt.initializeGlobal==="function")rt.initializeGlobal("Mvu",mvuApi);}catch(_){}' +
+      'try{if(typeof rt.eventEmit==="function")rt.eventEmit("global_Mvu_initialized");}catch(_){}' +
+      'function notify(level,msg){try{if(window.toastr&&typeof window.toastr[level]==="function")window.toastr[level](msg);else if(rt.triggerSlash)rt.triggerSlash("/echo "+String(msg||""));}catch(_){}}' +
+      'function bindBtn(name,handler){' +
+        'if(typeof rt.eventOn!=="function"||typeof rt.getButtonEvent!=="function")return;' +
+        'rt.eventOn(rt.getButtonEvent(name),function(){' +
+          'Promise.resolve().then(handler).catch(function(err){' +
+            'notify("error","[MVU] "+(err&&err.message?err.message:String(err||"执行失败")));' +
+          '});' +
+        '});' +
+      '}' +
+      'bindBtn("重新处理变量",async function(){' +
+        'if(typeof rt._invokeMvuAction!=="function"){notify("warning","[MVU] 当前环境不支持重新处理变量");return;}' +
+        'var res=await rt._invokeMvuAction("mvuReprocessVariables",{});' +
+        'if(res&&res.message)notify(res.ok?"success":"warning","[MVU] "+res.message);' +
+      '});' +
+      'bindBtn("重试额外模型解析",async function(){' +
+        'var cfg={};' +
+        'try{cfg=rt.getVariables({type:"extension",extension_id:"mvu_settings"})||{};}catch(_){}' +
+        'if(cfg&&cfg["更新方式"]==="随AI输出"){' +
+          'notify("info","[MVU] 当前更新方式为「随AI输出」，未启用额外模型解析。如需启用，请在主世界书停用的 [config_override] 条目中设置 {\\"更新方式\\":\\"额外模型解析\\"}。");' +
+          'return;' +
+        '}' +
+        'if(typeof rt._invokeMvuAction!=="function"){notify("warning","[MVU] 当前环境不支持额外模型解析");return;}' +
+        'window.__veyraMvuExtraAnalysis=true;' +
+        'try{' +
+          'var res=await rt._invokeMvuAction("mvuRetryExtraModel",{});' +
+          'if(res&&res.message)notify(res.ok?"success":(res.reason==="disabled"?"info":"warning"),"[MVU] "+res.message);' +
+        '}finally{window.__veyraMvuExtraAnalysis=false;}' +
+      '});' +
+      'bindBtn("重新读取初始变量",async function(){' +
+        'if(typeof rt._invokeMvuAction!=="function"){notify("warning","[MVU] 当前环境不支持重新读取初始变量");return;}' +
+        'var res=await rt._invokeMvuAction("mvuReloadInitVar",{});' +
+        'if(res&&res.message)notify(res.ok?"success":"warning","[MVU] "+res.message);' +
+      '});' +
+      '})();'
+    );
+  }
+
+  /**
    * 匹配脚本搜索词：支持普通子串（不区分大小写）和 `/正则/flags` 写法。
    */
   function matchesScriptSearch(script, query) {
@@ -419,9 +507,12 @@
 
     // 同卡所有启用脚本按顺序注入同一个 iframe：后一条能看到前一条挂到 window 上的东西（如 Mvu）
     const bodyTag = scripts.map((sc) => {
+      const label = `<script>try{window.__veyraScriptId=${JSON.stringify(String((sc && sc.id) || ''))};window.__veyraScriptName=${JSON.stringify(String((sc && sc.name) || ''))};}catch(_){}</script>`;
+      if (opts.nativeMvu !== false && isNativelyHandledMvuScript(sc)) {
+        return label + `<script data-veyra-mvu-native>\n${buildNativeMvuBootstrapCode()}\n</script>`;
+      }
       const one = escapeScriptClose((sc && sc.content) || '');
       if (!one.trim()) return '';
-      const label = `<script>try{window.__veyraScriptId=${JSON.stringify(String((sc && sc.id) || ''))};window.__veyraScriptName=${JSON.stringify(String((sc && sc.name) || ''))};}catch(_){}</script>`;
       return label + (needsModuleScript(one)
         ? `<script type="module">\n${one}\n</script>`
         : `<script>\n${one}\n</script>`);
@@ -570,5 +661,7 @@
     parseImportedScripts,
     matchesScriptSearch,
     isNativelyHandledPresetScript,
+    isNativelyHandledMvuScript,
+    buildNativeMvuBootstrapCode,
   };
 });
