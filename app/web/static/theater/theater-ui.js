@@ -3192,20 +3192,29 @@
             };
             if (action === 'mvuReprocessVariables') {
               if (!session || !state.activeSession || state.activeSession.id !== session.id) {
-                return { ok: false, message: '当前没有活动会话' };
+                const msg = '当前没有活动会话';
+                showStageToast(msg, 'warning', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
-              if (state.streaming) return { ok: false, message: '正在生成中，请稍后再试' };
+              if (state.streaming) {
+                const msg = '正在生成中，请稍后再试';
+                showStageToast(msg, 'info', 'MVU');
+                return { ok: false, notified: true, message: msg };
+              }
               const msgs = Array.isArray(session.messages) ? session.messages : [];
               let floorIdx = -1;
               for (let i = msgs.length - 1; i >= 1; i -= 1) {
                 if (msgs[i] && msgs[i].role === 'assistant') { floorIdx = i; break; }
               }
               if (floorIdx < 1) {
-                showStageToast('没有可重新处理的助手回复楼层', 'info', 'MVU');
-                return { ok: false, message: '没有可重新处理的助手回复楼层' };
+                const msg = '没有可重新处理的助手回复楼层';
+                showStageToast(msg, 'info', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
               if (!varUtils || typeof varUtils.applyUpdateVariableBlock !== 'function') {
-                return { ok: false, message: '变量解析器不可用' };
+                const msg = '变量解析器不可用';
+                showStageToast(msg, 'warning', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
               const targetMsg = msgs[floorIdx];
               const prevVars = getFloorVariablesBefore(session, floorIdx);
@@ -3222,18 +3231,24 @@
                 : `第 ${floorIdx} 楼未检测到 <UpdateVariable> 更新块，已重新结算变量脚本`;
               if (statusEl) statusEl.textContent = msgText;
               showStageToast(msgText, didApply ? 'success' : 'info', 'MVU');
-              return { ok: true, applied: didApply, messageId: floorIdx, message: msgText };
+              return { ok: true, notified: true, applied: didApply, messageId: floorIdx, message: msgText };
             }
             if (action === 'mvuRetryExtraModel') {
               if (!session || !state.activeSession || state.activeSession.id !== session.id) {
-                return { ok: false, message: '当前没有活动会话' };
+                const msg = '当前没有活动会话';
+                showStageToast(msg, 'warning', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
-              if (state.streaming) return { ok: false, message: '正在生成中，请稍后再试' };
+              if (state.streaming) {
+                const msg = '正在生成中，请稍后再试';
+                showStageToast(msg, 'info', 'MVU');
+                return { ok: false, notified: true, message: msg };
+              }
               const eff = resolveMvuEffectiveSettings(card, session);
               if (eff.更新方式 === '随AI输出') {
                 const info = '当前更新方式为「随AI输出」，未启用额外模型解析。';
                 showStageToast(info, 'info', 'MVU');
-                return { ok: false, reason: 'disabled', message: info };
+                return { ok: false, notified: true, reason: 'disabled', message: info };
               }
               const msgs = Array.isArray(session.messages) ? session.messages : [];
               let floorIdx = -1;
@@ -3241,11 +3256,15 @@
                 if (msgs[i] && msgs[i].role === 'assistant') { floorIdx = i; break; }
               }
               if (floorIdx < 1) {
-                return { ok: false, message: '没有可解析的助手回复楼层' };
+                const msg = '没有可解析的助手回复楼层';
+                showStageToast(msg, 'info', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
               const tr = transport();
               if (!tr || typeof tr.complete !== 'function') {
-                return { ok: false, message: '当前传输层不支持额外模型请求' };
+                const msg = '当前传输层不支持额外模型请求';
+                showStageToast(msg, 'warning', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
               const targetMsg = msgs[floorIdx];
               const rawContent = activeMessageContent(targetMsg);
@@ -3275,21 +3294,51 @@
                 `【当前变量 stat_data】\n${JSON.stringify((prevVars && prevVars.stat_data) || {})}`,
                 `【本轮正文】\n${cleanBody}`,
               ].filter(Boolean).join('\n\n');
-              const extraOut = await tr.complete({
-                messages: [
-                  { role: 'system', content: sysPrompt },
-                  { role: 'user', content: usrPrompt },
-                ],
-                sampling: {
-                  temperature: 0.2,
-                  max_tokens: Number((state.config && state.config.max_tokens) || 2048),
-                },
-              });
-              const updated = varUtils.applyUpdateVariableBlock(prevVars, String(extraOut || ''));
+              const extraCfg = (eff && eff.额外模型解析配置 && typeof eff.额外模型解析配置 === 'object')
+                ? eff.额外模型解析配置
+                : {};
+              const overrideModel = typeof extraCfg.模型名称 === 'string' ? extraCfg.模型名称.trim() : '';
+              const rawRetries = Number(extraCfg.请求次数);
+              const maxAttempts = Number.isFinite(rawRetries)
+                ? Math.max(1, Math.min(10, Math.trunc(rawRetries)))
+                : 1;
+              const reqSampling = {
+                temperature: 0.2,
+                max_tokens: Number((state.config && state.config.max_tokens) || 2048),
+              };
+              if (overrideModel) reqSampling.model = overrideModel;
+              let extraOut = '';
+              let updated = null;
+              let lastErr = null;
+              let attemptsUsed = 0;
+              for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                attemptsUsed = attempt;
+                try {
+                  extraOut = await tr.complete({
+                    messages: [
+                      { role: 'system', content: sysPrompt },
+                      { role: 'user', content: usrPrompt },
+                    ],
+                    sampling: reqSampling,
+                  });
+                  const candidate = varUtils.applyUpdateVariableBlock(prevVars, String(extraOut || ''));
+                  if (candidate && candidate.applied) {
+                    updated = candidate;
+                    lastErr = null;
+                    break;
+                  }
+                  lastErr = null;
+                } catch (err) {
+                  lastErr = err;
+                }
+              }
               if (!updated || !updated.applied) {
-                const warn = '额外模型未返回有效的 <UpdateVariable> 更新块';
+                const errDetail = lastErr ? `（${(lastErr && lastErr.message) || String(lastErr)}）` : '';
+                const warn = maxAttempts > 1
+                  ? `已尝试 ${attemptsUsed} 次，额外模型仍未返回有效的 <UpdateVariable> 更新块${errDetail}`
+                  : `额外模型未返回有效的 <UpdateVariable> 更新块${errDetail}`;
                 showStageToast(warn, 'warning', 'MVU');
-                return { ok: false, reason: 'no_patch', message: warn };
+                return { ok: false, notified: true, reason: lastErr ? 'request_error' : 'no_patch', attempts: attemptsUsed, message: warn };
               }
               const blockMatch = String(extraOut || '').match(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/i);
               const nextContent = blockMatch ? `${cleanBody}\n\n${blockMatch[0]}` : cleanBody;
@@ -3303,16 +3352,24 @@
                 assignChatVarsFromMessage(session, updated.variables);
               }
               await settleMvuFloorAndBroadcast(floorIdx, true);
-              const okMsg = `额外模型解析完成，已更新第 ${floorIdx} 楼变量`;
+              const okMsg = attemptsUsed > 1
+                ? `额外模型解析完成（第 ${attemptsUsed} 次成功），已更新第 ${floorIdx} 楼变量`
+                : `额外模型解析完成，已更新第 ${floorIdx} 楼变量`;
               if (statusEl) statusEl.textContent = okMsg;
               showStageToast(okMsg, 'success', 'MVU');
-              return { ok: true, applied: true, messageId: floorIdx, message: okMsg };
+              return { ok: true, notified: true, applied: true, attempts: attemptsUsed, messageId: floorIdx, message: okMsg };
             }
             if (action === 'mvuReloadInitVar') {
               if (!session || !state.activeSession || state.activeSession.id !== session.id) {
-                return { ok: false, message: '当前没有活动会话' };
+                const msg = '当前没有活动会话';
+                showStageToast(msg, 'warning', 'MVU');
+                return { ok: false, notified: true, message: msg };
               }
-              if (state.streaming) return { ok: false, message: '正在生成中，请稍后再试' };
+              if (state.streaming) {
+                const msg = '正在生成中，请稍后再试';
+                showStageToast(msg, 'info', 'MVU');
+                return { ok: false, notified: true, message: msg };
+              }
               const draft = { stat_data: {} };
               if (stCompat && stCompat.Mvu && typeof stCompat.Mvu.reloadInitVar === 'function') {
                 await stCompat.Mvu.reloadInitVar(draft);
@@ -3333,7 +3390,7 @@
               }
               const okMsg = '已重新读取角色卡初始变量';
               showStageToast(okMsg, 'success', 'MVU');
-              return { ok: true, message: okMsg };
+              return { ok: true, notified: true, message: okMsg };
             }
             return undefined;
           },

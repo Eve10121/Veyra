@@ -379,7 +379,7 @@
       'bindBtn("重新处理变量",async function(){' +
         'if(typeof rt._invokeMvuAction!=="function"){notify("warning","[MVU] 当前环境不支持重新处理变量");return;}' +
         'var res=await rt._invokeMvuAction("mvuReprocessVariables",{});' +
-        'if(res&&res.message)notify(res.ok?"success":"warning","[MVU] "+res.message);' +
+        'if(res&&res.message&&!res.notified)notify(res.ok?"success":"warning","[MVU] "+res.message);' +
       '});' +
       'bindBtn("重试额外模型解析",async function(){' +
         'var cfg={};' +
@@ -392,13 +392,13 @@
         'window.__veyraMvuExtraAnalysis=true;' +
         'try{' +
           'var res=await rt._invokeMvuAction("mvuRetryExtraModel",{});' +
-          'if(res&&res.message)notify(res.ok?"success":(res.reason==="disabled"?"info":"warning"),"[MVU] "+res.message);' +
+          'if(res&&res.message&&!res.notified)notify(res.ok?"success":(res.reason==="disabled"?"info":"warning"),"[MVU] "+res.message);' +
         '}finally{window.__veyraMvuExtraAnalysis=false;}' +
       '});' +
       'bindBtn("重新读取初始变量",async function(){' +
         'if(typeof rt._invokeMvuAction!=="function"){notify("warning","[MVU] 当前环境不支持重新读取初始变量");return;}' +
         'var res=await rt._invokeMvuAction("mvuReloadInitVar",{});' +
-        'if(res&&res.message)notify(res.ok?"success":"warning","[MVU] "+res.message);' +
+        'if(res&&res.message&&!res.notified)notify(res.ok?"success":"warning","[MVU] "+res.message);' +
       '});' +
       '})();'
     );

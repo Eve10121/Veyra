@@ -551,3 +551,153 @@ test('长开局页与多段状态栏 iframe 高度上限足够大且测量补偿
   const srcdoc = renderer.buildSandboxedSrcdoc('<div>hi</div>', { frameId: 'f_h' });
   assert.equal(srcdoc.includes('window.pageYOffset||0'), true);
 });
+
+test('createHttpTransport().complete() 复用 stream() 收集完整文本并在错误/中止时 reject', async () => {
+  const storeMod = require('../web/static/theater/theater-store.js');
+  const tr = storeMod.createHttpTransport();
+  let capturedArgs = null;
+  tr.stream = async (args) => {
+    capturedArgs = args;
+    args.onDelta('你', '你');
+    args.onDelta('好', '你好');
+    args.onDone('你好世界', false, '');
+    return 'rid_ok';
+  };
+  const out = await tr.complete({
+    messages: [{ role: 'user', content: 'hi' }],
+    sampling: { model: 'm-extra', temperature: 0.2 },
+  });
+  assert.equal(out, '你好世界');
+  assert.equal(capturedArgs.sampling.model, 'm-extra');
+
+  tr.stream = async (args) => {
+    args.onDone('部分文本', true, '');
+    return 'rid_abort';
+  };
+  await assert.rejects(() => tr.complete({ messages: [{ role: 'user', content: 'hi' }], sampling: {} }), /取消/);
+
+  tr.stream = async (args) => {
+    args.onError(new Error('upstream 502'));
+    return 'rid_err';
+  };
+  await assert.rejects(() => tr.complete({ messages: [{ role: 'user', content: 'hi' }], sampling: {} }), /502/);
+});
+
+test('mvuRetryExtraModel 透传 sampling.model 并按请求次数重试直至拿到有效更新块', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-ui.js'), 'utf8');
+  const start = uiSrc.indexOf("if (action === 'mvuRetryExtraModel') {");
+  const end = uiSrc.indexOf("if (action === 'mvuReloadInitVar') {");
+  assert.ok(start > 0 && end > start, '未找到 mvuRetryExtraModel 分支');
+  const block = uiSrc.slice(start, end);
+
+  const calls = [];
+  const toasts = [];
+  let settledCount = 0;
+  const session = {
+    id: 'sess_retry',
+    chat_metadata: { variables: { stat_data: { hp: 10 } } },
+    messages: [
+      { id: 'm0', role: 'assistant', content: '开场白', swipes: ['开场白'], swipe_id: 0, variables: { stat_data: { hp: 10 } } },
+      { id: 'm1', role: 'user', content: '继续' },
+      { id: 'm2', role: 'assistant', content: '主角喝了一口药水。', swipes: ['主角喝了一口药水。'], swipe_id: 0 },
+    ],
+  };
+  const fn = vm.runInNewContext(
+    `(async function(action, session, state, card, statusEl, varUtils, transport, resolveMvuEffectiveSettings, activeMessageContent, getFloorVariablesBefore, worldbookSnapshotFor, recordSwipeVariables, assignChatVarsFromMessage, settleMvuFloorAndBroadcast, showStageToast) { ${block} })`,
+    { Number, Math, String, Array, JSON, RegExp, Boolean }
+  );
+  const res = await fn(
+    'mvuRetryExtraModel',
+    session,
+    { activeSession: session, streaming: false, config: { max_tokens: 1024 } },
+    { id: 'c1' },
+    { textContent: '' },
+    {
+      applyUpdateVariableBlock(prev, raw) {
+        if (String(raw).includes('<UpdateVariable>')) {
+          return { applied: true, variables: { stat_data: { hp: 90 } } };
+        }
+        return { applied: false, variables: prev };
+      },
+    },
+    () => ({
+      async complete(req) {
+        calls.push(req);
+        if (calls.length === 1) throw new Error('temp timeout');
+        if (calls.length === 2) return '没有更新块';
+        return '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/hp","value":90}]</JSONPatch></UpdateVariable>';
+      },
+    }),
+    () => ({ 更新方式: '额外模型解析', 额外模型解析配置: { 模型名称: '  extra-flash  ', 请求次数: 4 } }),
+    (m) => m.content,
+    () => ({ stat_data: { hp: 10 } }),
+    () => ({ primaryName: 'wb', booksByName: { wb: [{ name: '规则[mvu_update]', enabled: true, content: 'HP 规则' }] } }),
+    (msg, vars) => { msg.variables = vars; },
+    (s, vars) => { s.chat_metadata.variables = vars; },
+    async () => { settledCount += 1; },
+    (msg, tone) => { toasts.push({ msg, tone }); }
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].sampling.model, 'extra-flash');
+  assert.equal(calls[2].sampling.model, 'extra-flash');
+  assert.equal(res.ok, true);
+  assert.equal(res.notified, true);
+  assert.equal(res.attempts, 3);
+  assert.equal(settledCount, 1);
+  assert.equal(session.messages[2].variables.stat_data.hp, 90);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].tone, 'success');
+});
+
+test('MVU RPC 返回 notified: true 时沙箱不再重复触发 toastr / echo', async () => {
+  const mvuScript = {
+    id: 'mvu_boot_dedupe',
+    name: 'MVU基础脚本',
+    enabled: true,
+    content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'",
+    button: {
+      enabled: true,
+      buttons: [
+        { name: '重新处理变量', visible: true },
+        { name: '重试额外模型解析', visible: true },
+        { name: '重新读取初始变量', visible: true },
+      ],
+    },
+  };
+  renderer.installIframeResizeListener({
+    onScriptButtonsChanged(list) { buttons = list; },
+    async onRpc(action) {
+      return { ok: true, notified: true, message: `父页已提示:${action}` };
+    },
+  });
+  manager.mountForSession(
+    { id: 'card_dedupe', scripts: [mvuScript] },
+    { id: 'sess_dedupe' },
+    { extensionSettings: { mvu_settings: { 更新方式: '额外模型解析' } } },
+    true
+  );
+  const frame = frames[0];
+  const parent = { postMessage(data) { receive({ data: structuredClone(data), source: frame.contentWindow }); } };
+  const slashLogs = [];
+  const child = {
+    parent,
+    addEventListener(type, fn) { if (type === 'message') this.receive = fn; },
+    postMessage(data) { this.receive({ source: parent, data: structuredClone(data) }); },
+  };
+  frame.contentWindow = child;
+  const helperCode = frame.srcdoc.match(/<script data-veyra-tavern-helper>([\s\S]*?)<\/script>/)[1];
+  const nativeCode = frame.srcdoc.match(/<script data-veyra-mvu-native>([\s\S]*?)<\/script>/)[1];
+  const ctx = vm.createContext({ window: child, console, setTimeout, clearTimeout, setInterval, clearInterval });
+  vm.runInContext(helperCode, ctx);
+  child.TavernHelper.triggerSlash = (cmd) => { slashLogs.push(String(cmd)); };
+  vm.runInContext(nativeCode, ctx);
+
+  for (const name of ['重新处理变量', '重试额外模型解析', '重新读取初始变量']) {
+    assert.equal(renderer.clickScriptButton(frame.dataset.frameId, name), true);
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(slashLogs, []);
+  manager.destroyAll();
+});

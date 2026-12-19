@@ -146,7 +146,7 @@
   function createHttpTransport() {
     const controllers = new Map();
 
-    return {
+    const transport = {
       kind: 'http',
       async stream({ messages, sampling, requestId, onDelta, onReasoning, onToolCalls, onDone, onError }) {
         const rid = requestId || `th_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -230,6 +230,38 @@
         return rid;
       },
 
+      async complete({ messages, sampling, requestId }) {
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          let acc = '';
+          const finishResolve = (val) => {
+            if (settled) return;
+            settled = true;
+            resolve(val);
+          };
+          const finishReject = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err instanceof Error ? err : new Error(String(err || '生成失败')));
+          };
+          Promise.resolve(transport.stream({
+            messages,
+            sampling,
+            requestId,
+            onDelta(_piece, full) {
+              if (typeof full === 'string') acc = full;
+            },
+            onDone(fullText, aborted) {
+              if (aborted) finishReject(new Error('请求已取消'));
+              else finishResolve(typeof fullText === 'string' ? fullText : acc);
+            },
+            onError(err) {
+              finishReject(err);
+            },
+          })).catch(finishReject);
+        });
+      },
+
       async abort(requestId) {
         const ctrl = controllers.get(requestId);
         if (ctrl) {
@@ -245,6 +277,7 @@
         } catch (_) { /* 忽略网络取消误差 */ }
       },
     };
+    return transport;
   }
 
   let activeStorage = createHttpStorage();

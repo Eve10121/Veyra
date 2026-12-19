@@ -1,5 +1,5 @@
 {
-    "versionCode":  147,
+    "versionCode":  148,
     "versionName":  "0.4.15",
-    "notes":  "修复 MVU 按钮原生沙盒接管（免远程 jsdelivr 依赖）、修复 玩法开关/开局设定 被楼层变量覆盖、修复手机窄屏长开局页 iframe 2400px 截断"
+    "notes":  "补齐剧场传输层 complete()、mvuRetryExtraModel 模型覆盖与自动重试、消除 MVU 按钮双 Toast"
 }
