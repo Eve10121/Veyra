@@ -140,6 +140,8 @@ static class Program
 
     static StreamWriter Log;
     static NotifyIcon Tray;
+    static ContextMenuStrip TrayMenu;
+    static PetWindow.PetMenuRenderer TrayMenuRenderer;
     static bool TrayMode;
     static bool PetMode;
     static bool Quitting;
@@ -511,15 +513,155 @@ static class Program
         }
     }
 
+    static void DisposeTrayMenu()
+    {
+        ContextMenuStrip menu = TrayMenu;
+        PetWindow.PetMenuRenderer renderer = TrayMenuRenderer;
+        TrayMenu = null;
+        TrayMenuRenderer = null;
+        if (menu != null)
+        {
+            try { menu.Dispose(); } catch { }
+        }
+        if (renderer != null)
+        {
+            try { renderer.Dispose(); } catch { }
+        }
+    }
+
     static void ShutdownTray()
     {
-        if (Tray == null)
+        if (Tray != null)
+        {
+            try { Tray.Visible = false; } catch { }
+            try { Tray.ContextMenuStrip = null; } catch { }
+            try { Tray.Dispose(); } catch { }
+            Tray = null;
+        }
+        DisposeTrayMenu();
+    }
+
+    static string QuoteArg(string value)
+    {
+        return "\"" + (value ?? "").Replace("\"", "\\\"") + "\"";
+    }
+
+    static bool RestartAvailable()
+    {
+        return !string.IsNullOrEmpty(Launcher) && File.Exists(Launcher);
+    }
+
+    static string RestartUnavailableHint()
+    {
+        return string.IsNullOrEmpty(Launcher) ? "未配置启动器" : "找不到启动器";
+    }
+
+    static bool HealthReachable(string origin)
+    {
+        if (string.IsNullOrEmpty(origin))
+        {
+            return false;
+        }
+        try
+        {
+            string url = origin.TrimEnd('/') + "/api/health";
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
+            request.Method = "GET";
+            request.Timeout = 1000;
+            request.ReadWriteTimeout = 1000;
+            request.Proxy = null;
+            request.KeepAlive = false;
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+            {
+                int code = (int)response.StatusCode;
+                return code >= 200 && code < 400;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static int RunRestartWorker(string[] args)
+    {
+        string origin = "";
+        string launcher = "";
+        foreach (string arg in args)
+        {
+            if (arg.StartsWith("--restart-origin=", StringComparison.Ordinal))
+            {
+                origin = arg.Substring("--restart-origin=".Length).Trim('"');
+            }
+            else if (arg.StartsWith("--restart-launcher=", StringComparison.Ordinal))
+            {
+                launcher = arg.Substring("--restart-launcher=".Length).Trim('"');
+            }
+        }
+        if (string.IsNullOrEmpty(launcher) || !File.Exists(launcher))
+        {
+            return 1;
+        }
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            long elapsed = watch.ElapsedMilliseconds;
+            bool reachable = HealthReachable(origin);
+            if (!reachable && elapsed >= 1500)
+            {
+                break;
+            }
+            if (elapsed >= 6000)
+            {
+                break;
+            }
+            System.Threading.Thread.Sleep(250);
+        }
+        try
+        {
+            System.Diagnostics.ProcessStartInfo launch = new System.Diagnostics.ProcessStartInfo();
+            launch.FileName = launcher;
+            launch.UseShellExecute = true;
+            launch.WorkingDirectory = Path.GetDirectoryName(launcher);
+            System.Diagnostics.Process.Start(launch);
+            return 0;
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+
+    static void Restart(Form form)
+    {
+        if (!RestartAvailable())
         {
             return;
         }
-        Tray.Visible = false;
-        Tray.Dispose();
-        Tray = null;
+        // 先让旧后端走正常退出流程，再由无窗口 worker 等端口真正释放后拉起启动器，
+        // 避免新实例撞上还没退干净的旧进程（单实例/端口竞态）。
+        AskServerToQuit();
+        try
+        {
+            string exe = Application.ExecutablePath;
+            System.Diagnostics.ProcessStartInfo worker = new System.Diagnostics.ProcessStartInfo();
+            worker.FileName = exe;
+            worker.Arguments =
+                "--restart-worker "
+                + QuoteArg("--restart-origin=" + Origin)
+                + " "
+                + QuoteArg("--restart-launcher=" + Launcher);
+            worker.UseShellExecute = false;
+            worker.CreateNoWindow = true;
+            worker.WorkingDirectory = Path.GetDirectoryName(exe);
+            System.Diagnostics.Process.Start(worker);
+            L("restart worker started");
+        }
+        catch (Exception ex)
+        {
+            L("restart worker failed: " + ex.Message);
+        }
+        Quit(form, false);
     }
 
     static void Quit(Form form, bool askServer)
@@ -538,36 +680,170 @@ static class Program
         Application.Exit();
     }
 
+    static ToolStripMenuItem TrayItem(
+        string text, string action, string hint, int width, int height, bool isDanger, bool isToggle)
+    {
+        var item = new ToolStripMenuItem(text);
+        item.AutoSize = false;
+        item.Size = new Size(width, height);
+        item.Margin = new Padding(0);
+        item.Tag = new PetWindow.PetMenuTag
+        {
+            Action = action,
+            Hint = hint,
+            IsDanger = isDanger,
+            IsToggle = isToggle,
+        };
+        return item;
+    }
+
     static void SetupTray(Form form, WebView2 web)
     {
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("显示窗口", null, delegate { OpenWindow(form); });
-        menu.Items.Add("重新载入页面", null, delegate
+        ShutdownTray();
+        // SetupTray 时窗体的 DeviceDpi 可能还是 96（进程刚启/DPI 感知尚未刷新），
+        // 同时从屏幕 DC 取真实 DPI，两者取大，避免菜单按 96 缩小后被裁切。
+        float scale = 1f;
+        try
+        {
+            if (form.DeviceDpi > 0) scale = Math.Max(scale, form.DeviceDpi / 96f);
+        }
+        catch { }
+        try
+        {
+            using (Graphics screenGraphics = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                if (screenGraphics.DpiX > 0) scale = Math.Max(scale, screenGraphics.DpiX / 96f);
+            }
+        }
+        catch { }
+        scale = Math.Max(1f, scale);
+        int pad = Math.Max(6, (int)Math.Round(6f * scale));
+        int itemW = Math.Max(204, (int)Math.Round(220f * scale));
+        int itemH = Math.Max(34, (int)Math.Round(36f * scale));
+        int sepH = Math.Max(10, (int)Math.Round(11f * scale));
+
+        PetWindow.PetMenuRenderer renderer = new PetWindow.PetMenuRenderer(scale);
+        ContextMenuStrip menu = new ContextMenuStrip();
+        menu.Renderer = renderer;
+        menu.ShowImageMargin = false;
+        menu.ShowCheckMargin = false;
+        menu.AutoSize = false;
+        menu.Padding = new Padding(pad);
+        menu.BackColor = PetWindow.PetMenuRenderer.MenuBack;
+        menu.DropShadowEnabled = true;
+
+        ToolStripMenuItem startup = null;
+        ToolStripMenuItem restart = null;
+        menu.HandleCreated += delegate { PetWindow.ApplyMenuDwm(menu, renderer); };
+        menu.Opening += delegate
+        {
+            renderer.HoveredItem = null;
+            menu.Cursor = Cursors.Default;
+            if (startup != null) startup.Checked = StartupEnabled();
+            if (restart != null)
+            {
+                bool restartReady = RestartAvailable();
+                restart.Enabled = restartReady;
+                PetWindow.PetMenuTag restartTag = restart.Tag as PetWindow.PetMenuTag;
+                if (restartTag != null)
+                {
+                    restartTag.Hint = restartReady ? "" : RestartUnavailableHint();
+                }
+                restart.Invalidate();
+            }
+            if (startup != null) startup.Invalidate();
+            PetWindow.ApplyMenuDwm(menu, renderer);
+        };
+        menu.MouseMove += delegate(object s, MouseEventArgs me)
+        {
+            ToolStripItem hit = menu.GetItemAt(me.Location);
+            if (hit is ToolStripSeparator) hit = null;
+            if (!ReferenceEquals(hit, renderer.HoveredItem))
+            {
+                renderer.HoveredItem = hit;
+                menu.Cursor = hit != null ? Cursors.Hand : Cursors.Default;
+                menu.Invalidate();
+            }
+        };
+        menu.MouseLeave += delegate
+        {
+            if (renderer.HoveredItem != null)
+            {
+                renderer.HoveredItem = null;
+                menu.Cursor = Cursors.Default;
+                menu.Invalidate();
+            }
+        };
+        menu.Closed += delegate
+        {
+            renderer.HoveredItem = null;
+            menu.Cursor = Cursors.Default;
+            menu.Invalidate();
+        };
+
+        ToolStripMenuItem show = TrayItem("显示窗口", "show", "", itemW, itemH, false, false);
+        show.Click += delegate { OpenWindow(form); };
+        menu.Items.Add(show);
+
+        ToolStripMenuItem reload = TrayItem("重新载入页面", "reload", null, itemW, itemH, false, false);
+        reload.Click += delegate
         {
             OpenWindow(form);
             try { web.Reload(); } catch { }
-        });
-        menu.Items.Add("重置窗口大小", null, delegate
+        };
+        menu.Items.Add(reload);
+
+        ToolStripMenuItem resetSize = TrayItem("重置窗口大小", "reset_size", null, itemW, itemH, false, false);
+        resetSize.Click += delegate
         {
             form.WindowState = FormWindowState.Normal;
             form.Bounds = DefaultBounds();
             SaveGeometry(form);
             OpenWindow(form);
-        });
+        };
+        menu.Items.Add(resetSize);
 
-        var startup = new ToolStripMenuItem("开机启动");
+        startup = TrayItem("开机启动", "startup", null, itemW, itemH, false, true);
         startup.Checked = StartupEnabled();
         startup.Click += delegate
         {
             bool next = !startup.Checked;
             SetStartup(next);
             startup.Checked = StartupEnabled();
+            menu.Invalidate();
         };
         menu.Items.Add(startup);
 
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出", null, delegate { Quit(form, true); });
+        ToolStripSeparator separator = new ToolStripSeparator();
+        separator.AutoSize = false;
+        separator.Size = new Size(itemW, sepH);
+        separator.Margin = new Padding(0);
+        menu.Items.Add(separator);
 
+        bool canRestart = RestartAvailable();
+        restart = TrayItem(
+            "重启", "restart", canRestart ? "" : RestartUnavailableHint(),
+            itemW, itemH, false, false);
+        restart.Enabled = canRestart;
+        restart.Click += delegate
+        {
+            if (RestartAvailable()) Restart(form);
+        };
+        menu.Items.Add(restart);
+
+        ToolStripMenuItem quit = TrayItem("退出", "quit", null, itemW, itemH, true, false);
+        quit.Click += delegate { Quit(form, true); };
+        menu.Items.Add(quit);
+
+        int totalItemsHeight = 0;
+        foreach (ToolStripItem item in menu.Items)
+        {
+            totalItemsHeight += item.Height;
+        }
+        menu.Size = new Size(itemW + pad * 2, totalItemsHeight + pad * 2);
+
+        TrayMenu = menu;
+        TrayMenuRenderer = renderer;
         Tray = new NotifyIcon();
         Tray.Icon = form.Icon != null ? form.Icon : SystemIcons.Application;
         Tray.Text = titleForTray(form.Text);
@@ -890,6 +1166,11 @@ static class Program
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
         try
         {
+            // 重启延时 worker：无窗口、不进消息循环，等旧后端退出后再拉起 Launcher。
+            if (Array.IndexOf(args, "--restart-worker") >= 0)
+            {
+                return RunRestartWorker(args);
+            }
             return Run(args);
         }
         catch (Exception ex)

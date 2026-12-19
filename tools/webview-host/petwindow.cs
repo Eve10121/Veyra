@@ -4146,8 +4146,8 @@ static class PetWindow
                 _menu.Padding = new Padding(pad);
                 _menu.BackColor = PetMenuRenderer.MenuBack;
                 _menu.DropShadowEnabled = true;
-                _menu.HandleCreated += delegate { ApplyMenuDwm(_menu, _menuRenderer); };
-                _menu.Opening += delegate { _menuRenderer.HoveredItem = null; ApplyMenuDwm(_menu, _menuRenderer); };
+                _menu.HandleCreated += delegate { PetWindow.ApplyMenuDwm(_menu, _menuRenderer); };
+                _menu.Opening += delegate { _menuRenderer.HoveredItem = null; PetWindow.ApplyMenuDwm(_menu, _menuRenderer); };
                 _menu.MouseMove += delegate(object s, MouseEventArgs me)
                 {
                     ToolStripItem hit = _menu.GetItemAt(me.Location);
@@ -4222,23 +4222,6 @@ static class PetWindow
             }
             // 菜单挂在本窗口上：桌宠是置顶窗，菜单自然也在最前面
             _menu.Show(this, PointToClient(Cursor.Position));
-        }
-
-        static void ApplyMenuDwm(ContextMenuStrip menu, PetMenuRenderer renderer)
-        {
-            if (menu == null || menu.IsDisposed || !menu.IsHandleCreated) { return; }
-            try
-            {
-                int pref = 2; // DWMWCP_ROUND
-                bool ok = PetMenuRenderer.DwmSetWindowAttribute(menu.Handle, 33, ref pref, 4) == 0;
-                if (renderer != null) { renderer.DwmRounded = ok; }
-                int borderColorRef = 0x00EEE2DC; // #DCE2EE in 0x00BBGGRR
-                PetMenuRenderer.DwmSetWindowAttribute(menu.Handle, 34, ref borderColorRef, 4);
-            }
-            catch
-            {
-                if (renderer != null) { renderer.DwmRounded = false; }
-            }
         }
 
         ToolStripMenuItem MenuItem(string text, string action, string hint, int width, int height, bool isDanger)
@@ -4912,7 +4895,7 @@ static class PetWindow
         }
     }
 
-    sealed class PetMenuTag
+    internal sealed class PetMenuTag
     {
         public string Action;
         public string Hint;
@@ -4920,10 +4903,28 @@ static class PetWindow
         public bool IsDanger;
     }
 
+    /// <summary>给右键菜单套上 Win11 原生圆角与淡色边框（桌宠菜单与托盘菜单共用）。</summary>
+    internal static void ApplyMenuDwm(ContextMenuStrip menu, PetMenuRenderer renderer)
+    {
+        if (menu == null || menu.IsDisposed || !menu.IsHandleCreated) { return; }
+        try
+        {
+            int pref = 2; // DWMWCP_ROUND
+            bool ok = PetMenuRenderer.DwmSetWindowAttribute(menu.Handle, 33, ref pref, 4) == 0;
+            if (renderer != null) { renderer.DwmRounded = ok; }
+            int borderColorRef = 0x00EEE2DC; // #DCE2EE in 0x00BBGGRR
+            PetMenuRenderer.DwmSetWindowAttribute(menu.Handle, 34, ref borderColorRef, 4);
+        }
+        catch
+        {
+            if (renderer != null) { renderer.DwmRounded = false; }
+        }
+    }
+
     /// <summary>
     /// 桌宠右键菜单自定义渲染器：奶白 + 电光蓝浅色风格，与头顶输入框及悬停圆钮保持一致。
     /// </summary>
-    sealed class PetMenuRenderer : ToolStripProfessionalRenderer, IDisposable
+    internal sealed class PetMenuRenderer : ToolStripProfessionalRenderer, IDisposable
     {
         [DllImport("dwmapi.dll")]
         internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -5001,7 +5002,8 @@ static class PetWindow
 
         bool IsHot(ToolStripItem item)
         {
-            return item != null && (item.Selected || item.Pressed || ReferenceEquals(item, HoveredItem));
+            return item != null && item.Enabled
+                && (item.Selected || item.Pressed || ReferenceEquals(item, HoveredItem));
         }
 
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
@@ -5042,9 +5044,11 @@ static class PetWindow
             int w = e.Item.Width;
             int h = e.Item.Height;
 
-            Color mainColor = isDanger
-                ? (selected ? TextDangerHover : TextDanger)
-                : (selected ? TextHover : TextMain);
+            Color mainColor = !e.Item.Enabled
+                ? TextHint
+                : (isDanger
+                    ? (selected ? TextDangerHover : TextDanger)
+                    : (selected ? TextHover : TextMain));
 
             using (var mainBrush = new SolidBrush(mainColor))
             using (var sfLeft = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near })
