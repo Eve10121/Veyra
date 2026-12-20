@@ -375,6 +375,13 @@
     Object.assign(outlets, lore?.outlets || {});
     function finish(request, dropped, breakdownInput) {
       const result = budget.finish(request, dropped, breakdownInput);
+      // 按渠道能力白名单裁剪采样参数（在 Dry-Run 预览里同步暴露 sent 与 filtered 便于排障）
+      const providerInfo = filterSamplingForProvider(result.sampling || {}, {
+        provider: settings.provider || '',
+        baseUrl: settings.base_url || '',
+        model: (result.sampling && result.sampling.model) || settings.model || '',
+      });
+      result.sampling = providerInfo.sampling;
       // dryRun 零副作用硬保证：绝不回传可变 loreState，避免上层误写回 chat_metadata
       if (!dryRun && lore?.state) result.loreState = lore.state;
       result.context.dryRun = dryRun;
@@ -382,6 +389,11 @@
       result.context.lore = lore?.diagnostics || [];
       result.context.skipped = skipped;
       result.context.regex = Array.from(regexDiagnostics.values());
+      result.context.samplingInfo = {
+        provider: providerInfo.provider,
+        sent: providerInfo.sent,
+        filtered: providerInfo.filtered,
+      };
       return result;
     }
     const loreBefore = (lore && Array.isArray(lore.beforeChar)) ? lore.beforeChar.filter(Boolean) : [];
@@ -392,12 +404,45 @@
     const extPrompts = Object.values(opts.extensionPrompts || {});
     const meta = session.chat_metadata || {};
     const presetPath = Boolean(opts.preset && Array.isArray(opts.preset.prompts) && opts.preset.prompts.length);
+    function normalizeStopList(raw) {
+      if (Array.isArray(raw)) {
+        const list = raw.map((s) => String(s == null ? '' : s).trim()).filter(Boolean);
+        return list.length ? list.slice(0, 16) : undefined;
+      }
+      if (typeof raw === 'string' && raw.trim()) {
+        const list = raw.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+        return list.length ? list.slice(0, 16) : undefined;
+      }
+      return undefined;
+    }
+
+    const ADVANCED_SAMPLING_KEYS = [
+      'min_p', 'top_k', 'repetition_penalty', 'presence_penalty', 'frequency_penalty', 'seed',
+    ];
+
     function mergeSampling(params) {
-      const sampling = { ...params };
+      const sampling = {};
+      if (params && typeof params === 'object') {
+        for (const [k, v] of Object.entries(params)) {
+          if (v !== undefined && v !== null && v !== '') sampling[k] = v;
+        }
+      }
       const numeric = v => v != null && String(v).trim() && Number.isFinite(Number(v)) ? Number(v) : undefined;
       for (const [key, fallback] of Object.entries({ temperature: 0.9, top_p: 0.95, max_tokens: 2048 })) {
-        sampling[key] = numeric(params[key]) ?? numeric(settings[key]) ?? fallback;
+        sampling[key] = numeric(params && params[key]) ?? numeric(settings[key]) ?? fallback;
       }
+      // 未显式启用的高级项保持 undefined（绝不塞 null 或 0 默认值）
+      for (const key of ADVANCED_SAMPLING_KEYS) {
+        const val = numeric(params && params[key]) ?? numeric(settings[key]);
+        if (val !== undefined) sampling[key] = key === 'top_k' || key === 'seed' ? Math.trunc(val) : val;
+        else delete sampling[key];
+      }
+      const stops = normalizeStopList(
+        (params && (params.stop_strings ?? params.stop)) ?? (settings.stop_strings ?? settings.stop)
+      );
+      delete sampling.stop_strings;
+      if (stops && stops.length) sampling.stop = stops;
+      else delete sampling.stop;
       if (settings.model) sampling.model = String(settings.model).trim();
       return sampling;
     }
@@ -584,13 +629,13 @@
       top_p: preset.top_p,
       max_tokens: preset.max_tokens,
       top_k: preset.top_k,
+      min_p: preset.min_p,
+      repetition_penalty: preset.repetition_penalty,
       frequency_penalty: preset.frequency_penalty,
       presence_penalty: preset.presence_penalty,
+      seed: preset.seed,
+      stop_strings: preset.stop_strings ?? preset.stop,
     });
-    for (const key of ['top_k', 'frequency_penalty', 'presence_penalty']) {
-      const value = preset[key] ?? settings[key];
-      if (value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value))) sampling[key] = Number(value);
-    }
     const fitted = budget.fit(messages, sampling);
     // 默认管线把系统/角色/世界书拼在首条 system 里，这里按实际文本段精确拆出各区占比
     const charSectionText = [cardLines.join('\n\n'), persona ? `[对话者 ${userName} 的设定]\n${macro(persona)}` : `[对话者称呼] ${userName}`, postHist].filter(Boolean).join('\n\n');
@@ -716,8 +761,84 @@
     return req;
   }
 
+  const KNOWN_PROVIDERS = new Set(['openai', 'deepseek', 'gemini', 'claude', 'custom']);
+  const PROVIDER_WHITELISTS = Object.freeze({
+    openai: new Set(['temperature', 'top_p', 'max_tokens', 'presence_penalty', 'frequency_penalty', 'seed', 'stop']),
+    deepseek: new Set(['temperature', 'top_p', 'max_tokens', 'presence_penalty', 'frequency_penalty', 'stop']),
+    gemini: new Set(['temperature', 'top_p', 'max_tokens', 'stop']),
+    claude: new Set(['temperature', 'top_p', 'top_k', 'max_tokens', 'stop_sequences']),
+    custom: null, // 全量透传
+  });
+  const CONTROL_SAMPLING_KEYS = new Set(['model', 'tools', 'tool_choice', 'reasoning_effort']);
+  const DEEPSEEK_REASONER_BLOCKED = new Set(['temperature', 'top_p', 'presence_penalty', 'frequency_penalty', 'top_k', 'min_p', 'repetition_penalty']);
+
+  function detectProvider(baseUrl, model, explicitProvider) {
+    const exp = String(explicitProvider || '').trim().toLowerCase();
+    if (KNOWN_PROVIDERS.has(exp)) return exp;
+    const url = String(baseUrl || '').trim().toLowerCase();
+    const mdl = String(model || '').trim().toLowerCase();
+    if (url.includes('anthropic') || mdl.includes('claude')) return 'claude';
+    if (url.includes('deepseek') || mdl.includes('deepseek')) return 'deepseek';
+    if (url.includes('generativelanguage.googleapis.com') || mdl.includes('gemini')) return 'gemini';
+    if (/^https?:\/\/api\.openai\.com(\/|$)/.test(url)) return 'openai';
+    return 'custom';
+  }
+
+  function filterSamplingForProvider(rawSampling, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const src = (rawSampling && typeof rawSampling === 'object') ? rawSampling : {};
+    const provider = detectProvider(opts.baseUrl, opts.model || src.model, opts.provider);
+    const modelLower = String(opts.model || src.model || '').trim().toLowerCase();
+    const isDeepSeekReasoner = provider === 'deepseek' && (modelLower.includes('deepseek-reasoner') || modelLower.includes('reasoner'));
+    const allow = PROVIDER_WHITELISTS[provider];
+
+    const out = {};
+    const sent = {};
+    const filtered = [];
+
+    // 统一 stop_strings -> stop
+    const entries = Object.entries(src).filter(([, v]) => v !== undefined && v !== null && v !== '');
+    const normalized = {};
+    for (const [k, v] of entries) {
+      if (k === 'stop_strings') {
+        const list = Array.isArray(v)
+          ? v.map((s) => String(s || '').trim()).filter(Boolean)
+          : String(v).split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+        if (list.length && normalized.stop === undefined) normalized.stop = list.slice(0, 16);
+      } else {
+        normalized[k] = v;
+      }
+    }
+
+    for (const [k, v] of Object.entries(normalized)) {
+      if (CONTROL_SAMPLING_KEYS.has(k)) {
+        out[k] = v;
+        continue;
+      }
+      if (Array.isArray(v) && !v.length) continue;
+      let targetKey = k;
+      if (provider === 'claude' && k === 'stop') {
+        targetKey = 'stop_sequences';
+      }
+      if (isDeepSeekReasoner && DEEPSEEK_REASONER_BLOCKED.has(targetKey)) {
+        filtered.push(k);
+        continue;
+      }
+      if (allow && !allow.has(targetKey)) {
+        filtered.push(k);
+        continue;
+      }
+      out[targetKey] = v;
+      sent[targetKey] = v;
+    }
+
+    return { provider, sampling: out, sent, filtered };
+  }
+
   return {
     DEFAULT_SYSTEM_HEADER,
+    detectProvider,
+    filterSamplingForProvider,
     replaceMacros,
     stripThinkBlocks,
     activeMessageContent,

@@ -1315,3 +1315,52 @@ def test_save_card_assets_and_security_validation():
             assert False, "应拒绝超过数量上限的资源"
         except ValueError as exc:
             assert "超过上限" in str(exc)
+
+
+def test_list_models_uses_saved_secret_and_proxy():
+    """独立剧场 API 未重填 Key 时应读取 _load_secret() 并透传代理配置，不再抛 NameError。"""
+    with _isolated_theater("theater_list_models"):
+        theater.save_config({
+            "use_companion_api": False,
+            "base_url": "https://opencode.ai/inference/go/openai/v1/chat/completions",
+            "api_key": "sk-test-saved-key",
+            "proxy_mode": "custom",
+            "proxy_url": "http://127.0.0.1:7890",
+        })
+        captured: dict[str, Any] = {}
+
+        class _FakeResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"result": [{"model": "deepseek-v4.1-flash"}, {"id": "gpt-4o"}]}
+
+        class _FakeClient:
+            def __init__(self, **kwargs):
+                captured["client_kwargs"] = kwargs
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get(self, url, headers=None):
+                captured["url"] = url
+                captured["headers"] = dict(headers or {})
+                return _FakeResp()
+
+        prev_client = theater.httpx.Client
+        theater.httpx.Client = _FakeClient
+        try:
+            res = theater.list_models({"use_companion_api": False, "base_url": "", "api_key": ""})
+        finally:
+            theater.httpx.Client = prev_client
+        assert res["ok"] is True
+        assert res["models"] == ["deepseek-v4.1-flash", "gpt-4o"]
+        assert captured["url"] == "https://opencode.ai/inference/go/openai/v1/models"
+        assert captured["headers"]["Authorization"] == "Bearer sk-test-saved-key"
+        assert captured["headers"]["x-opencode-session"] == "veyra"
+        assert captured["client_kwargs"].get("proxy") == "http://127.0.0.1:7890"
+

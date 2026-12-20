@@ -1,5 +1,5 @@
 {
-    "versionCode":  148,
-    "versionName":  "0.4.15",
-    "notes":  "补齐剧场传输层 complete()、mvuRetryExtraModel 模型覆盖与自动重试、消除 MVU 按钮双 Toast"
+    "versionCode":  149,
+    "versionName":  "0.4.16",
+    "notes":  "剧场单卡 S3/S4 收口：高级采样与渠道过滤、思考块记忆与耗时、ST 生命周期事件、高频 STscript 命令、扩展一键安全模式，并修复剧场模型拉取与安全模式布局"
 }

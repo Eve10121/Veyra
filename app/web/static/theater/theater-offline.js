@@ -473,16 +473,32 @@
         const existing = (await idbGet('presets', id)) || {};
         const now = Date.now();
         const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+        const optNum = (v) => (v !== undefined && v !== null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+        const normStops = (v) => {
+          if (Array.isArray(v)) {
+            const arr = v.map((s) => String(s == null ? '' : s).trim()).filter(Boolean);
+            return arr.length ? arr.slice(0, 16) : null;
+          }
+          if (typeof v === 'string' && v.trim()) {
+            const arr = v.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+            return arr.length ? arr.slice(0, 16) : null;
+          }
+          return null;
+        };
         const record = {
           id,
           name: String(incoming.name || existing.name || '导入预设').trim().slice(0, 120) || '导入预设',
           temperature: num(incoming.temperature),
           top_p: num(incoming.top_p),
-          top_k: num(incoming.top_k),
-          frequency_penalty: num(incoming.frequency_penalty),
-          presence_penalty: num(incoming.presence_penalty),
-          max_tokens: num(incoming.max_tokens),
-          max_context: num(incoming.max_context),
+          top_k: optNum(incoming.top_k),
+          min_p: optNum(incoming.min_p),
+          repetition_penalty: optNum(incoming.repetition_penalty),
+          frequency_penalty: optNum(incoming.frequency_penalty),
+          presence_penalty: optNum(incoming.presence_penalty),
+          seed: optNum(incoming.seed),
+          stop_strings: normStops(incoming.stop_strings ?? incoming.stop),
+          max_tokens: optNum(incoming.max_tokens),
+          max_context: optNum(incoming.max_context),
           prompts: Array.isArray(incoming.prompts) ? incoming.prompts : (existing.prompts || []),
           prompt_order: Array.isArray(incoming.prompt_order) ? incoming.prompt_order : (existing.prompt_order || []),
           raw: (incoming.raw && typeof incoming.raw === 'object') ? incoming.raw : (existing.raw || {}),
@@ -734,11 +750,47 @@
     if (Number.isFinite(maxTokNum) && maxTokNum > 0) {
       body.max_tokens = Math.max(64, Math.min(1000000, maxTokNum));
     }
-    // 酒馆预设带来的可选采样参数：只覆盖非空值
-    for (const key of ['top_k', 'frequency_penalty', 'presence_penalty']) {
-      const val = sampling ? sampling[key] : undefined;
+    // 酒馆预设带来的可选采样参数：按渠道白名单裁剪，只传非空值
+    const pipelineRef = (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.promptPipeline)
+      || (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.promptPipeline)
+      || null;
+    const rawExtras = {};
+    for (const key of ['min_p', 'top_k', 'repetition_penalty', 'frequency_penalty', 'presence_penalty', 'seed', 'stop', 'stop_strings', 'stop_sequences']) {
+      const val = sampling && sampling[key] !== undefined ? sampling[key] : (cfg && cfg[key]);
       if (val === undefined || val === null || val === '') continue;
-      body[key] = Number.isFinite(Number(val)) ? Number(val) : val;
+      if (key === 'stop' || key === 'stop_strings' || key === 'stop_sequences') {
+        const list = Array.isArray(val)
+          ? val.map((s) => String(s || '').trim()).filter(Boolean)
+          : String(val).split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+        if (list.length) rawExtras[key] = list.slice(0, 16);
+      } else if (Number.isFinite(Number(val))) {
+        rawExtras[key] = (key === 'top_k' || key === 'seed') ? Math.trunc(Number(val)) : Number(val);
+      }
+    }
+    const mergedForFilter = Object.assign({
+      model,
+      temperature: body.temperature,
+      top_p: body.top_p,
+      max_tokens: body.max_tokens,
+    }, rawExtras);
+    if (pipelineRef && typeof pipelineRef.filterSamplingForProvider === 'function') {
+      const filtered = pipelineRef.filterSamplingForProvider(mergedForFilter, {
+        provider: (cfg && cfg.provider) || '',
+        baseUrl,
+        model,
+      });
+      const keep = filtered.sampling || {};
+      for (const k of ['temperature', 'top_p', 'max_tokens']) {
+        if (keep[k] === undefined) delete body[k];
+      }
+      for (const [k, v] of Object.entries(keep)) {
+        if (k === 'model' || k === 'tools' || k === 'tool_choice' || k === 'reasoning_effort') continue;
+        body[k] = v;
+      }
+    } else {
+      for (const [k, v] of Object.entries(rawExtras)) {
+        body[k === 'stop_strings' ? 'stop' : k] = v;
+      }
     }
     if (sampling && typeof sampling.reasoning_effort === 'string' && sampling.reasoning_effort.trim()) {
       body.reasoning_effort = sampling.reasoning_effort.trim();
@@ -754,45 +806,80 @@
    * 手机离线的一次性补全（非流式）：给 MVU / 酒馆助手的 generateRaw 与扩展副 API 用。
    * 走 NativeLlm 原生桥接绕过 WebView 的 CORS；没有插件时退回浏览器 fetch。
    */
-  async function completeWithNative(storage, messages, sampling) {
-    const cfg = await storage.getConfig();
-    const apiKey = await secretStore.getKey();
-    const spec = buildDirectRequest(cfg, apiKey, messages, sampling);
-    const body = Object.assign({}, spec.body, { stream: false });
-    const payload = JSON.stringify(body);
-    const plugin = capPlugin('NativeLlm');
-
-    let raw = '';
-    if (plugin && typeof plugin.request === 'function') {
-      const res = await plugin.request({
-        url: spec.url,
-        method: 'POST',
-        headers: spec.headers,
-        body: payload,
-      });
-      const status = Number(res && res.status) || 0;
-      raw = String((res && res.body) || '');
-      if (status >= 400) {
-        throw new Error(`模型接口返回错误（HTTP ${status}）${raw ? `：${raw.slice(0, 200)}` : ''}`);
+  async function completeWithNative(storage, messages, sampling, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const timeoutMs = Math.max(1000, Math.min(180000, Number(opts.timeoutMs) || 60000));
+    const ctrl = new AbortController();
+    const extSignal = opts.signal;
+    let onExtAbort = null;
+    if (extSignal) {
+      if (extSignal.aborted) {
+        const abortErr = new Error('离线模型补全已取消');
+        abortErr.name = 'AbortError';
+        throw abortErr;
       }
-    } else {
-      const resp = await fetch(spec.url, { method: 'POST', headers: spec.headers, body: payload });
-      raw = await resp.text();
-      if (!resp.ok) {
-        throw new Error(`模型接口返回错误（HTTP ${resp.status}）${raw ? `：${raw.slice(0, 200)}` : ''}`);
-      }
+      onExtAbort = () => ctrl.abort();
+      extSignal.addEventListener('abort', onExtAbort, { once: true });
     }
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const tErr = new Error(`离线模型补全超时（${Math.round(timeoutMs / 1000)}s）`);
+        tErr.name = 'TimeoutError';
+        reject(tErr);
+        ctrl.abort();
+      }, timeoutMs);
+    });
 
-    let data = null;
     try {
-      data = JSON.parse(raw);
-    } catch (_) {
-      return '';
+      const cfg = await storage.getConfig();
+      const apiKey = await secretStore.getKey();
+      const spec = buildDirectRequest(cfg, apiKey, messages, sampling);
+      const body = Object.assign({}, spec.body, { stream: false });
+      const payload = JSON.stringify(body);
+      const plugin = capPlugin('NativeLlm');
+
+      let raw = '';
+      if (plugin && typeof plugin.request === 'function') {
+        const res = await Promise.race([
+          plugin.request({
+            url: spec.url,
+            method: 'POST',
+            headers: spec.headers,
+            body: payload,
+          }),
+          timeoutPromise,
+        ]);
+        const status = Number(res && res.status) || 0;
+        raw = String((res && res.body) || '');
+        if (status >= 400) {
+          throw new Error(`模型接口返回错误（HTTP ${status}）${raw ? `：${raw.slice(0, 200)}` : ''}`);
+        }
+      } else {
+        const resp = await Promise.race([
+          fetch(spec.url, { method: 'POST', headers: spec.headers, body: payload, signal: ctrl.signal }),
+          timeoutPromise,
+        ]);
+        raw = await resp.text();
+        if (!resp.ok) {
+          throw new Error(`模型接口返回错误（HTTP ${resp.status}）${raw ? `：${raw.slice(0, 200)}` : ''}`);
+        }
+      }
+
+      let data = null;
+      try {
+        data = JSON.parse(raw);
+      } catch (_) {
+        return '';
+      }
+      const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+      if (!choice) return '';
+      if (choice.message && typeof choice.message.content === 'string') return choice.message.content;
+      return String(choice.text || '');
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (extSignal && onExtAbort) extSignal.removeEventListener('abort', onExtAbort);
     }
-    const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
-    if (!choice) return '';
-    if (choice.message && typeof choice.message.content === 'string') return choice.message.content;
-    return String(choice.text || '');
   }
 
   function createNativeLlmTransport(storage) {

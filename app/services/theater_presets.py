@@ -202,13 +202,31 @@ def normalize_preset(payload: dict[str, Any], existing: dict[str, Any] | None = 
             return _opt_int(source.get(key), low, high)
         return _opt_int(base.get(key), low, high)
 
+    def pick_stops() -> list[str] | None:
+        for key in ("stop_strings", "stop", "custom_stopping_strings"):
+            if key in source:
+                raw_s = source.get(key)
+                if isinstance(raw_s, list):
+                    cleaned = [str(s).strip() for s in raw_s if str(s or "").strip()][:16]
+                    return cleaned or None
+                if isinstance(raw_s, str) and raw_s.strip():
+                    cleaned = [s.strip() for s in re.split(r"[\r\n,]+", raw_s) if s.strip()][:16]
+                    return cleaned or None
+                return None
+        base_s = base.get("stop_strings")
+        return list(base_s) if isinstance(base_s, list) and base_s else None
+
     return {
         "name": name,
         "temperature": pick_float("temperature", 0.0, 2.0),
         "top_p": pick_float("top_p", 0.01, 1.0),
         "top_k": pick_int("top_k", 0, 1000),
+        "min_p": pick_float("min_p", 0.0, 1.0),
+        "repetition_penalty": pick_float("repetition_penalty", 0.0, 4.0),
         "frequency_penalty": pick_float("frequency_penalty", -2.0, 2.0),
         "presence_penalty": pick_float("presence_penalty", -2.0, 2.0),
+        "seed": pick_int("seed", -2147483648, 2147483647),
+        "stop_strings": pick_stops(),
         "max_tokens": max_tokens,
         "max_context": max_context,
         "prompts": prompts,

@@ -18,7 +18,23 @@
 
   const DEFAULT_DEPTH = 4;
   const DEFAULT_INJECTION_ORDER = 100;
-  const SAMPLING_KEYS = ['temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty', 'max_tokens'];
+  const SAMPLING_KEYS = [
+    'temperature', 'top_p', 'top_k', 'min_p',
+    'repetition_penalty', 'frequency_penalty', 'presence_penalty',
+    'seed', 'max_tokens',
+  ];
+
+  function normalizeStopStrings(raw) {
+    if (Array.isArray(raw)) {
+      const cleaned = raw.map((s) => String(s == null ? '' : s).trim()).filter(Boolean);
+      return cleaned.length ? cleaned.slice(0, 16) : null;
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const parts = raw.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+      return parts.length ? parts.slice(0, 16) : null;
+    }
+    return null;
+  }
 
   // 酒馆标准 marker 的中文兜底名（自定义块的 identifier 往往是 UUID，必须靠 prompt.name 显示）
   const MARKER_LABEL_MAP = Object.freeze({
@@ -153,8 +169,12 @@
       temperature: numOrNull(source.temperature),
       top_p: numOrNull(source.top_p),
       top_k: numOrNull(source.top_k),
+      min_p: numOrNull(source.min_p),
+      repetition_penalty: numOrNull(source.repetition_penalty),
       frequency_penalty: numOrNull(source.frequency_penalty),
       presence_penalty: numOrNull(source.presence_penalty),
+      seed: numOrNull(source.seed),
+      stop_strings: normalizeStopStrings(source.stop_strings ?? source.stop ?? source.custom_stopping_strings),
       max_tokens: numOrNull(maxTokensRaw),
       max_context: numOrNull(maxContextRaw),
       prompts,
@@ -179,8 +199,12 @@
         temperature: numOrNull(raw.temperature),
         top_p: numOrNull(raw.top_p),
         top_k: numOrNull(raw.top_k),
+        min_p: numOrNull(raw.min_p),
+        repetition_penalty: numOrNull(raw.repetition_penalty),
         frequency_penalty: numOrNull(raw.frequency_penalty),
         presence_penalty: numOrNull(raw.presence_penalty),
+        seed: numOrNull(raw.seed),
+        stop_strings: normalizeStopStrings(raw.stop_strings ?? raw.stop ?? raw.custom_stopping_strings),
         max_tokens: numOrNull(raw.max_tokens),
         max_context: numOrNull(raw.max_context),
         prompts: Array.isArray(raw.prompts) ? raw.prompts : [],
@@ -487,6 +511,12 @@
     }
     if (typeof rawRoot.reasoning_effort === 'string' && rawRoot.reasoning_effort.trim()) {
       samplingParams.reasoning_effort = rawRoot.reasoning_effort.trim();
+    }
+    const stops = normalizeStopStrings(
+      preset.stop_strings ?? preset.stop ?? rawRoot.stop_strings ?? rawRoot.stop ?? rawRoot.custom_stopping_strings
+    );
+    if (stops && stops.length) {
+      samplingParams.stop_strings = stops;
     }
 
     return samplingParams;

@@ -3039,11 +3039,13 @@ body:not(.mode-theater) #extensionsMenu {
   display: block;
 }
 
-.panel .th-composer button.th-tools-btn:hover,
-.th-composer .th-tools-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .panel .th-composer button.th-tools-btn:hover,
+  .th-composer .th-tools-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    transform: translateY(-1px);
+  }
 }
 
 .panel .th-composer button.th-tools-btn:active,
@@ -3209,11 +3211,13 @@ body:not(.mode-theater) #extensionsMenu {
     color var(--duration-fast, 150ms) var(--ease-smooth, ease);
 }
 
-.panel .th-tools-actions button.th-tool-act:hover:not(:disabled),
-.th-tools-actions .th-tool-act:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .panel .th-tools-actions button.th-tool-act:hover:not(:disabled),
+  .th-tools-actions .th-tool-act:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+    transform: translateY(-1px);
+  }
 }
 
 .panel .th-tools-actions button.th-tool-act:active:not(:disabled),
@@ -3332,11 +3336,13 @@ body:not(.mode-theater) #extensionsMenu {
   animation: veyra-rise-in var(--duration-spring, 400ms) var(--ease-spring, ease) both;
 }
 
-.panel .th-composer-wrap button.th-scroll-bottom:hover,
-.th-composer-wrap .th-scroll-bottom:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .panel .th-composer-wrap button.th-scroll-bottom:hover,
+  .th-composer-wrap .th-scroll-bottom:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    transform: translateY(-1px);
+  }
 }
 
 .panel .th-composer-wrap button.th-scroll-bottom:active,
@@ -3719,4 +3725,215 @@ body:not(.mode-theater) #extensionsMenu {
   .th-qr-mgr-row2 {
     grid-template-columns: 1fr;
   }
+}
+
+/* S3+S4: 思考耗时、高级采样折叠区、STscript 弹窗与 /sys 楼层、安全模式 */
+.theater-think-dur {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--line-subtle) 65%, transparent);
+}
+
+.th-adv-sampling {
+  margin: 10px 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm, 10px);
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+}
+
+.th-adv-sampling > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-soft);
+  user-select: none;
+}
+
+.th-adv-sampling[open] > summary {
+  margin-bottom: 10px;
+}
+
+.th-row.is-sys {
+  display: flex;
+  justify-content: center;
+  max-width: 820px;
+  width: 100%;
+  margin: 6px auto;
+}
+
+.th-sys-notice {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-soft);
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-2) 80%, transparent);
+  text-align: center;
+}
+
+.th-script-card {
+  max-width: 420px;
+  width: min(92vw, 420px);
+  animation: veyra-rise-in var(--duration-spring-gentle, 440ms) var(--ease-spring, ease) both;
+}
+
+.th-script-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.th-script-opt {
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: var(--r-sm, 10px);
+  border: 1px solid var(--line-strong);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: transform var(--duration-spring-snappy, 320ms) var(--ease-spring-snappy, ease), border-color var(--duration-fast, 150ms) var(--ease-smooth, ease);
+}
+
+.th-script-opt:active {
+  transform: scale(0.97);
+}
+
+.th-script-input {
+  width: 100%;
+  height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm, 10px);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-input, var(--card-bg));
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.th-script-popup-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  font-size: 13.5px;
+}
+
+.th-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.th-safe-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--warn, #b45309);
+  border: 1px solid color-mix(in srgb, var(--warn, #b45309) 40%, transparent);
+  background: color-mix(in srgb, var(--warn, #b45309) 12%, transparent);
+}
+
+.th-tools-safe-note {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--warn, #b45309);
+  background: color-mix(in srgb, var(--warn, #b45309) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn, #b45309) 30%, transparent);
+}
+
+.panel .th-ext-safe-card,
+.th-ext-safe-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.th-ext-safe-info {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.th-ext-safe-title {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+  margin: 0 0 6px;
+}
+
+.th-ext-safe-card .th-ext-safe-desc {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.panel .th-ext-safe-card label.th-ext-safe-ctrl,
+.th-ext-safe-card .th-ext-safe-ctrl {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.th-ext-safe-ctrl input[type="checkbox"] {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.th-safe-status {
+  font-size: 13px;
+  font-weight: 500;
+  transition: color var(--duration-fast, 150ms) var(--ease-smooth, ease);
+}
+
+.th-safe-status.is-on {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .panel .th-ext-safe-card,
+  .th-ext-safe-card {
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .panel .th-ext-safe-card label.th-ext-safe-ctrl,
+  .th-ext-safe-card .th-ext-safe-ctrl {
+    padding-top: 2px;
+  }
+}
+
+.th-ext-state.warn {
+  color: var(--warn, #b45309);
+}
+
+.th-ext-state.ok {
+  color: var(--ok, #15803d);
+}
+
+.th-ext-state.err {
+  color: var(--danger, #dc2626);
+}
+
+.th-ext-copy-err {
+  flex-shrink: 0;
 }

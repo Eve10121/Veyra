@@ -186,13 +186,117 @@
     return applied;
   }
 
+  const SAFE_MODE_KEY = 'veyra_theater_ext_safe_mode';
+
+  function readSafeModeFlag() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        return localStorage.getItem(SAFE_MODE_KEY) === '1';
+      }
+    } catch (_) { /* 忽略存储异常 */ }
+    return Boolean(root.__VEYRA_EXT_SAFE_MODE__);
+  }
+
+  function writeSafeModeFlag(enabled) {
+    const flag = Boolean(enabled);
+    root.__VEYRA_EXT_SAFE_MODE__ = flag;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        if (flag) localStorage.setItem(SAFE_MODE_KEY, '1');
+        else localStorage.removeItem(SAFE_MODE_KEY);
+      }
+    } catch (_) { /* 忽略存储异常 */ }
+    return flag;
+  }
+
   function createExtensionLoader() {
     let booted = false;
     let booting = null;
     let installed = [];
     let offlineModeActive = false;
+    let safeMode = readSafeModeFlag();
     const loadedIds = new Set();
     const loadErrors = new Map();
+
+    function recordLoadError(id, message) {
+      const key = String(id || '');
+      if (!key) return;
+      loadErrors.set(key, {
+        message: String(message || ''),
+        timestamp: Date.now(),
+      });
+    }
+
+    function getLoadErrorInfo(id) {
+      const entry = loadErrors.get(String(id || ''));
+      if (!entry) return null;
+      if (typeof entry === 'string') return { message: entry, timestamp: 0 };
+      return { message: entry.message, timestamp: entry.timestamp || 0 };
+    }
+
+    function getLoadError(id) {
+      const info = getLoadErrorInfo(id);
+      return info ? info.message : '';
+    }
+
+    function getStatusSummary(extId, enabledOverride) {
+      const key = String(extId || '');
+      const rec = installed.find((x) => String(x.id) === key);
+      const isEnabled = enabledOverride !== undefined ? Boolean(enabledOverride) : Boolean(rec && rec.enabled !== false);
+      const errInfo = getLoadErrorInfo(key);
+      if (safeMode) {
+        return {
+          id: key,
+          status: 'safe-mode',
+          label: '安全模式已跳过',
+          error: '',
+          timestamp: 0,
+        };
+      }
+      if (!isEnabled) {
+        return {
+          id: key,
+          status: 'disabled',
+          label: '已停用',
+          error: '',
+          timestamp: 0,
+        };
+      }
+      if (errInfo && errInfo.message) {
+        return {
+          id: key,
+          status: 'error',
+          label: '加载异常',
+          error: errInfo.message,
+          timestamp: errInfo.timestamp,
+        };
+      }
+      if (loadedIds.has(key)) {
+        return {
+          id: key,
+          status: 'ready',
+          label: '已就绪',
+          error: '',
+          timestamp: 0,
+        };
+      }
+      return {
+        id: key,
+        status: 'pending',
+        label: '未加载',
+        error: '',
+        timestamp: 0,
+      };
+    }
+
+    function setSafeMode(enabled) {
+      safeMode = writeSafeModeFlag(enabled);
+      return safeMode;
+    }
+
+    function isSafeMode() {
+      return safeMode;
+    }
 
     // —— 扩展前置条件：本地 jQuery 3.7.1 ——
     // 酒馆扩展普遍直接用 `$`；必须先挂好再 import 任何扩展模块。
@@ -236,6 +340,7 @@
     }
 
     async function loadSingleExtension(ext) {
+      if (safeMode) return;
       if (!ext || !ext.enabled || loadedIds.has(ext.id)) return;
       loadErrors.delete(ext.id);
       try {
@@ -248,7 +353,7 @@
         loadedIds.add(ext.id);
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
-        loadErrors.set(ext.id, msg);
+        recordLoadError(ext.id, msg);
         if (typeof console !== 'undefined' && console.error) {
           console.error(`[TheaterExt] 加载扩展 ${ext.id} 失败:`, err);
         }
@@ -425,6 +530,7 @@
     }
 
     async function loadOfflineExtension(item) {
+      if (safeMode) return;
       if (!item || loadedIds.has(item.id)) return;
       loadErrors.delete(item.id);
       try {
@@ -454,7 +560,7 @@
         loadedIds.add(item.id);
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
-        loadErrors.set(item.id, msg);
+        recordLoadError(item.id, msg);
         if (typeof console !== 'undefined' && console.error) {
           console.error(`[TheaterExt] 离线加载扩展 ${item.id} 失败:`, err);
         }
@@ -463,6 +569,7 @@
 
     /** 重新加载一条已缓存的扩展（手机端没有刷新按钮时的自愈入口）。 */
     async function reloadExtension(id) {
+      if (safeMode) return false;
       const key = String(id || '').trim();
       if (!key) return false;
       const records = await listCachedExtensionRecords();
@@ -473,7 +580,7 @@
       const item = buildOfflineExtensionPlan([record])[0];
       if (!item) {
         const jsPath = stripVer((record.meta || {}).js);
-        loadErrors.set(key, jsPath ? `离线包缺少入口文件 ${jsPath}` : '扩展记录缺少入口 js');
+        recordLoadError(key, jsPath ? `离线包缺少入口文件 ${jsPath}` : '扩展记录缺少入口 js');
         return false;
       }
       await loadOfflineExtension(item);
@@ -513,13 +620,17 @@
             id: record.id,
             enabled: record.enabled !== false,
           }));
+          if (safeMode) {
+            booted = true;
+            return installed;
+          }
           const plan = buildOfflineExtensionPlan(records);
           // 被计划跳过的记录要留下原因：否则手机上只会看到「有扩展但没按钮」
           const plannedIds = new Set(plan.map((item) => item.id));
           for (const record of records) {
             if (plannedIds.has(record.id)) continue;
             const jsPath = stripVer((record.meta || {}).js);
-            loadErrors.set(String(record.id), jsPath
+            recordLoadError(String(record.id), jsPath
               ? `离线包缺少入口文件 ${jsPath}，请重新同步或重装`
               : '扩展记录缺少入口 js，请重新同步或重装');
           }
@@ -553,6 +664,10 @@
           await ensureJQuery();
           await loadSettingsFirst();
           await fetchList();
+          if (safeMode) {
+            booted = true;
+            return installed;
+          }
           const enabled = installed
             .filter((x) => x && x.enabled)
             .sort((a, b) => (Number(a.loading_order) || 100) - (Number(b.loading_order) || 100));
@@ -626,6 +741,7 @@
     }
 
     function getEnabledInterceptors() {
+      if (safeMode) return [];
       return installed
         .filter((x) => x && x.enabled && x.generate_interceptor)
         .sort((a, b) => (Number(a.loading_order) || 100) - (Number(b.loading_order) || 100))
@@ -690,8 +806,12 @@
       unloadCachedExtension,
       reloadExtension,
       isOfflineMode: () => offlineModeActive,
+      isSafeMode,
+      setSafeMode,
       getInstalled: () => installed.slice(),
-      getLoadError: (id) => loadErrors.get(id) || '',
+      getLoadError,
+      getLoadErrorInfo,
+      getStatusSummary,
       isLoaded: (id) => loadedIds.has(id),
       getEnabledInterceptors,
     };

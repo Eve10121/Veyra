@@ -180,6 +180,8 @@
       editingMsgId: '',
       rawViewIds: new Set(),
       expandedHiddenIds: new Set(),
+      thinkOpenMap: new Map(),
+      thinkSessionId: '',
       continueUndoMap: new Map(),
       autoScrollPinned: true,
       settingsTab: 'api',
@@ -542,42 +544,34 @@
       return false;
     }
 
-    function renderBubbleHtml(expandedText, opts) {
-      const { card, session, msg, index, isStreaming } = opts;
-      if (msg && state.rawViewIds.has(msg.id)) {
-        return `<pre class="th-raw-text">${esc(expandedText)}</pre>`;
+    function formatThinkDuration(ms) {
+      const n = Number(ms) || 0;
+      if (n <= 0) return '';
+      if (n < 100) return '<0.1s';
+      if (n < 60000) return `${(n / 1000).toFixed(1)}s`;
+      const mins = Math.floor(n / 60000);
+      const secs = Math.round((n % 60000) / 1000);
+      return `${mins}m ${secs}s`;
+    }
+
+    function buildThinkSummaryHtml(len, opts) {
+      const o = opts || {};
+      if (o.streaming) {
+        const elapsed = o.elapsedMs > 0 ? ` ${formatThinkDuration(o.elapsedMs)}` : '';
+        return `深度思考（生成中…${elapsed}）`;
       }
+      const durText = o.durationMs > 0 ? `<span class="theater-think-dur">已思考 ${esc(formatThinkDuration(o.durationMs))}</span>` : '';
+      return `深度思考（约 ${len} 字）${durText}`;
+    }
+
+    function renderBubbleBodyOnlyHtml(displayText, opts) {
+      const { card, session, msg, index, isStreaming } = opts;
       const total = Array.isArray(session && session.messages) ? session.messages.length : 1;
       const depth = Math.max(0, total - 1 - (Number.isFinite(index) ? index : total - 1));
       const mdRender = (md) => transforms.applyDisplayTransforms(md, { card, session, msg, index });
-
-      // 思维链折叠：正文里的 <think>… 与流式回来的 reasoning 一起收进 <details>
-      let displayText = expandedText;
-      let thinkHtml = '';
-      if (msg && msg.role !== 'user' && transforms && typeof transforms.extractThinkBlocks === 'function') {
-        const split = transforms.extractThinkBlocks(expandedText);
-        const streamed = String((msg.reasoning || (msg.extra && msg.extra.reasoning)) || '').trim();
-        const reasoning = [streamed, split.reasoning].filter(Boolean).join('\n\n').trim();
-        const reasoningText = reasoning && regexRenderer?.applySourceRegexScripts
-          ? regexRenderer.applySourceRegexScripts(reasoning, collectRegexScripts(card), {
-            placement: 6, depth, charName: card?.data?.name, userName: userDisplayName(card, session),
-          }) : reasoning;
-        displayText = split.body || expandedText;
-        if (reasoningText) {
-          const label = (isStreaming || split.streaming) && !split.body
-            ? '深度思考（生成中…）'
-            : `深度思考（约 ${reasoningText.length} 字）`;
-          thinkHtml = '<details class="theater-think-block">' +
-            `<summary>${label}</summary>` +
-            `<div class="theater-think-body">${esc(reasoningText)}</div>` +
-          '</details>';
-        }
-      }
-
       const hOpts = state.helperOpts || { enabled: true, renderDepth: 0, streamRender: false };
       const depthBlocked = hOpts.renderDepth > 0 && depth >= hOpts.renderDepth;
       if (hOpts.enabled !== false && !depthBlocked && regexRenderer && typeof regexRenderer.renderMessageWithRegex === 'function') {
-        // 兼容已生成但漏写 <StatusPlaceHolderImpl/> 的历史 AI 楼层（跳过第 0 楼开场/初始化与流式中）
         if (!isStreaming && msg && msg.role === 'assistant' && Number(index) > 0
             && displayText && !/<StatusPlaceHolderImpl\s*\/?>/i.test(displayText)
             && cardNeedsStatusPlaceholder(card)) {
@@ -586,7 +580,7 @@
         const charName = (card && card.data && card.data.name) || '';
         const userName = userDisplayName(card, session);
         const allowSameOrigin = Boolean(card && card.data && card.data.extensions && card.data.extensions.veyra_trusted);
-        return thinkHtml + regexRenderer.renderMessageWithRegex(displayText, {
+        return regexRenderer.renderMessageWithRegex(displayText, {
           scripts: collectRegexScripts(card),
           role: (msg && msg.role) || 'assistant',
           isEdit: Boolean(msg?.extra?.regexEdited?.[msg.swipe_id || 0]),
@@ -600,7 +594,44 @@
           cardId: (card && card.id) || '',
         });
       }
-      return thinkHtml + mdRender(displayText);
+      return mdRender(displayText);
+    }
+
+    function renderBubbleHtml(expandedText, opts) {
+      const { card, session, msg, index, isStreaming } = opts;
+      if (msg && state.rawViewIds.has(msg.id)) {
+        return `<pre class="th-raw-text">${esc(expandedText)}</pre>`;
+      }
+      const total = Array.isArray(session && session.messages) ? session.messages.length : 1;
+      const depth = Math.max(0, total - 1 - (Number.isFinite(index) ? index : total - 1));
+
+      // 思维链折叠：正文里的 <think>… 与流式回来的 reasoning 一起收进 <details>（按 msg.id 记忆展开状态）
+      let displayText = expandedText;
+      let thinkHtml = '';
+      if (msg && msg.role !== 'user' && transforms && typeof transforms.extractThinkBlocks === 'function') {
+        const split = transforms.extractThinkBlocks(expandedText);
+        const streamed = String((msg.reasoning || (msg.extra && msg.extra.reasoning)) || '').trim();
+        const reasoning = [streamed, split.reasoning].filter(Boolean).join('\n\n').trim();
+        const reasoningText = reasoning && regexRenderer?.applySourceRegexScripts
+          ? regexRenderer.applySourceRegexScripts(reasoning, collectRegexScripts(card), {
+            placement: 6, depth, charName: card?.data?.name, userName: userDisplayName(card, session),
+          }) : reasoning;
+        displayText = split.body || expandedText;
+        if (reasoningText) {
+          const isOpen = Boolean(msg.id && state.thinkOpenMap.get(msg.id));
+          const durMs = Number(msg.reasoning_ms || (msg.extra && msg.extra.reasoning_ms)) || 0;
+          const summaryHtml = buildThinkSummaryHtml(reasoningText.length, {
+            streaming: Boolean((isStreaming || split.streaming) && !split.body),
+            durationMs: durMs,
+          });
+          thinkHtml = `<details class="theater-think-block" data-think-msg-id="${esc(msg.id || '')}"${isOpen ? ' open' : ''}>` +
+            `<summary>${summaryHtml}</summary>` +
+            `<div class="theater-think-body">${esc(reasoningText)}</div>` +
+          '</details>';
+        }
+      }
+
+      return thinkHtml + renderBubbleBodyOnlyHtml(displayText, opts);
     }
 
     try {
@@ -654,7 +685,7 @@
           lorebooks: state.lorebooks,
           // 手机离线：扩展的 generateRaw 走原生桥接，不依赖任何服务端接口
           completeFn: (offlineMode && T.offline && typeof T.offline.completeWithNative === 'function')
-            ? (msgs, sampling) => T.offline.completeWithNative(storage(), msgs, sampling)
+            ? (msgs, sampling, opts) => T.offline.completeWithNative(storage(), msgs, sampling, opts)
             : null,
           saveSessionFn: async (sess) => {
             const saved = await storage().saveSession(sess);
@@ -789,6 +820,10 @@
         persona: persona ? { name: persona.name, description: persona.description } : null,
       });
       stCompat.syncFromSession(session, card, state.cards, state.config);
+      if (session && session.id !== state.thinkSessionId) {
+        state.thinkOpenMap.clear();
+        state.thinkSessionId = session.id;
+      }
       if (emitChatChanged && session) {
         stCompat.emit(stCompat.EVENT_TYPES.CHAT_CHANGED, session.id);
       }
@@ -1230,7 +1265,11 @@
               `<div class="th-avatar">${avatarHtml}</div>` +
               '<div class="th-char-meta">' +
                 `<div class="th-char-name">${esc(charName)}</div>` +
-                '<div class="th-char-sub">独立剧场 · 零工具 · 记忆隔离</div>' +
+                '<div class="th-char-sub">独立剧场 · 零工具 · 记忆隔离' +
+                  ((extLoader && typeof extLoader.isSafeMode === 'function' && extLoader.isSafeMode())
+                    ? ' <span class="th-safe-badge">安全模式</span>'
+                    : '') +
+                '</div>' +
               '</div>' +
             '</div>' +
             '<div class="th-topbar-actions" id="thTopActions">' +
@@ -1270,6 +1309,9 @@
           '<div class="th-composer-wrap">' +
             '<button type="button" class="th-scroll-bottom" id="thScrollBottom" aria-label="回到底部" hidden>↓ 回到底部</button>' +
             '<div class="th-tools-pop" id="thToolsPop" role="dialog" aria-label="剧场工具" hidden>' +
+              ((extLoader && typeof extLoader.isSafeMode === 'function' && extLoader.isSafeMode())
+                ? '<div class="th-tools-safe-note">安全模式已开启：第三方扩展已临时禁用</div>'
+                : '') +
               '<button type="button" class="th-ctx-bar" id="thCtxBarBtn" title="点击打开实时提示词预览">' +
                 '<div class="th-ctx-bar-head">' +
                   '<span class="th-ctx-bar-title">实时上下文 · 点此预览</span>' +
@@ -1346,6 +1388,13 @@
       const charName = vars.charName;
       const userName = vars.userName;
       const isUser = msg.role === 'user';
+      if (msg.is_system && msg.role === 'system' && !msg.is_hidden) {
+        return (
+          `<div class="th-row is-sys" data-msg-id="${esc(msg.id)}" data-idx="${idx}">` +
+            `<div class="th-sys-notice">${esc(msg.content || '')}</div>` +
+          '</div>'
+        );
+      }
       const isHidden = typeof pipeline.isMessageHidden === 'function' && pipeline.isMessageHidden(msg);
       const speakerLabel = isUser ? userName : (msg.name || charName);
       if (isHidden && !state.expandedHiddenIds.has(msg.id)) {
@@ -1529,6 +1578,13 @@
       };
       state.autoScrollPinned = true;
       if (logEl) {
+        // 记忆 <details class="theater-think-block"> 的展开/折叠状态（toggle 不冒泡，必须用捕获阶段）
+        logEl.addEventListener('toggle', (ev) => {
+          const el = ev && ev.target;
+          if (!el || el.tagName !== 'DETAILS' || !el.classList.contains('theater-think-block')) return;
+          const mid = el.getAttribute('data-think-msg-id') || (el.closest('.th-row') && el.closest('.th-row').getAttribute('data-msg-id')) || '';
+          if (mid) state.thinkOpenMap.set(mid, Boolean(el.open));
+        }, true);
         logEl.onscroll = () => {
           const near = isLogNearBottom();
           if (near) {
@@ -1664,6 +1720,20 @@
             ? regexList.map((r) => `<div class="th-preview-chip"><span class="th-preview-chip-name">${esc(r.name || '正则规则')}</span><span class="th-preview-chip-meta">${esc(r.mode || 'prompt')} · ${r.hits || 1} 次</span></div>`).join('')
             : '<p class="muted">本次未命中请求阶段正则规则。</p>';
 
+          const sInfo = (c.samplingInfo && typeof c.samplingInfo === 'object') ? c.samplingInfo : null;
+          const sentEntries = sInfo && sInfo.sent ? Object.entries(sInfo.sent) : [];
+          const filteredKeys = sInfo && Array.isArray(sInfo.filtered) ? sInfo.filtered : [];
+          const samplingChips = sentEntries.map(([k, v]) => {
+            const valText = Array.isArray(v) ? JSON.stringify(v) : String(v);
+            return `<div class="th-preview-chip"><span class="th-preview-chip-name">${esc(k)}</span><span class="th-preview-chip-meta">${esc(valText)}</span></div>`;
+          }).join('');
+          const filteredHtml = filteredKeys.length
+            ? `<p class="th-preview-warn">已按渠道 <b>${esc(sInfo.provider || 'custom')}</b> 过滤掉不兼容参数：${filteredKeys.map((k) => esc(k)).join('、')}</p>`
+            : '';
+          const samplingSectionHtml = sInfo
+            ? `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>采样参数与渠道过滤（${esc(sInfo.provider || 'custom')}）</h4></div><div class="th-preview-chips">${samplingChips || '<p class="muted">无额外采样参数。</p>'}</div>${filteredHtml}</section>`
+            : '';
+
           const msgsHtml = (req.messages || []).map((m, i) => (
             '<div class="th-preview-msg">' +
               `<div class="th-preview-msg-head"><span class="th-preview-role is-${esc(m.role)}">${esc(m.role)}</span><span class="muted">#${i}${m.name ? ' · ' + esc(m.name) : ''} · ${String(m.content || '').length} 字</span></div>` +
@@ -1689,6 +1759,7 @@
                 '</section>' +
                 `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>命中世界书（${loreList.length}）</h4></div><div class="th-preview-chips">${loreHtml}</div></section>` +
                 `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>命中正则（${regexList.length}）</h4></div><div class="th-preview-chips">${regexHtml}</div></section>` +
+                samplingSectionHtml +
                 `<section class="th-preview-sec"><div class="th-preview-sec-head"><h4>完整请求消息（${(req.messages || []).length} 条${req.sampling && req.sampling.tools ? ` + ${req.sampling.tools.length} 工具` : ''}）</h4></div><div class="th-preview-msgs">${msgsHtml}</div></section>` +
               '</div>' +
             '</div>';
@@ -1795,6 +1866,245 @@
         document.addEventListener('keydown', onKey);
         renderMgr();
         document.body.appendChild(mask);
+      }
+
+      // ── STscript 交互弹窗（/buttons、/input、/popup，遵循 veyra-rise-in） ──
+      function openScriptButtonsModal(labels, promptText) {
+        return new Promise((resolve) => {
+          const prev = document.getElementById('thScriptModal');
+          if (prev) prev.remove();
+          const mask = document.createElement('div');
+          mask.id = 'thScriptModal';
+          mask.className = 'th-modal-mask';
+          const btnsHtml = (labels || []).map((lbl, i) => (
+            `<button type="button" class="th-script-opt" data-opt-idx="${i}">${esc(lbl)}</button>`
+          )).join('');
+          mask.innerHTML =
+            '<div class="th-modal-card th-script-card" role="dialog" aria-label="脚本选项">' +
+              `<div class="th-modal-head"><h3>${esc(promptText || '请选择')}</h3></div>` +
+              `<div class="th-modal-body"><div class="th-script-opts">${btnsHtml}</div></div>` +
+              '<div class="th-modal-foot"><button type="button" class="th-btn-sm" id="thScriptCancel">取消</button></div>' +
+            '</div>';
+          let settled = false;
+          const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener('keydown', onKey);
+            mask.remove();
+            resolve(val);
+          };
+          const onKey = (ev) => { if (ev.key === 'Escape') finish(''); };
+          mask.querySelectorAll('.th-script-opt').forEach((btn) => {
+            btn.onclick = () => finish(String(labels[Number(btn.dataset.optIdx)] ?? ''));
+          });
+          const cancelBtn = mask.querySelector('#thScriptCancel');
+          if (cancelBtn) cancelBtn.onclick = () => finish('');
+          mask.onclick = (ev) => { if (ev.target === mask) finish(''); };
+          document.addEventListener('keydown', onKey);
+          document.body.appendChild(mask);
+        });
+      }
+
+      function openScriptInputModal(promptText, defaultVal) {
+        return new Promise((resolve) => {
+          const prev = document.getElementById('thScriptModal');
+          if (prev) prev.remove();
+          const mask = document.createElement('div');
+          mask.id = 'thScriptModal';
+          mask.className = 'th-modal-mask';
+          mask.innerHTML =
+            '<div class="th-modal-card th-script-card" role="dialog" aria-label="脚本输入">' +
+              `<div class="th-modal-head"><h3>${esc(promptText || '请输入内容')}</h3></div>` +
+              '<div class="th-modal-body">' +
+                `<input type="text" id="thScriptInputField" class="th-script-input" value="${esc(defaultVal || '')}" placeholder="输入内容…" />` +
+              '</div>' +
+              '<div class="th-modal-foot">' +
+                '<button type="button" class="th-btn-sm" id="thScriptCancel">取消</button>' +
+                '<button type="button" class="primary th-btn-sm" id="thScriptOk">确定</button>' +
+              '</div>' +
+            '</div>';
+          const inputField = mask.querySelector('#thScriptInputField');
+          let settled = false;
+          const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener('keydown', onKey);
+            mask.remove();
+            resolve(val);
+          };
+          const onKey = (ev) => {
+            if (ev.key === 'Escape') finish('');
+            else if (ev.key === 'Enter') finish(inputField ? inputField.value : '');
+          };
+          const okBtn = mask.querySelector('#thScriptOk');
+          if (okBtn) okBtn.onclick = () => finish(inputField ? inputField.value : '');
+          const cancelBtn = mask.querySelector('#thScriptCancel');
+          if (cancelBtn) cancelBtn.onclick = () => finish('');
+          mask.onclick = (ev) => { if (ev.target === mask) finish(''); };
+          document.addEventListener('keydown', onKey);
+          document.body.appendChild(mask);
+          if (inputField) { inputField.focus(); inputField.select(); }
+        });
+      }
+
+      function openScriptPopupModal(text, title) {
+        return new Promise((resolve) => {
+          const prev = document.getElementById('thScriptModal');
+          if (prev) prev.remove();
+          const mask = document.createElement('div');
+          mask.id = 'thScriptModal';
+          mask.className = 'th-modal-mask';
+          mask.innerHTML =
+            '<div class="th-modal-card th-script-card" role="dialog" aria-label="脚本提示">' +
+              `<div class="th-modal-head"><h3>${esc(title || '提示')}</h3></div>` +
+              `<div class="th-modal-body"><p class="th-script-popup-text">${esc(text || '')}</p></div>` +
+              '<div class="th-modal-foot"><button type="button" class="primary th-btn-sm" id="thScriptOk">确定</button></div>' +
+            '</div>';
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener('keydown', onKey);
+            mask.remove();
+            resolve(true);
+          };
+          const onKey = (ev) => { if (ev.key === 'Escape' || ev.key === 'Enter') finish(); };
+          const okBtn = mask.querySelector('#thScriptOk');
+          if (okBtn) okBtn.onclick = finish;
+          mask.onclick = (ev) => { if (ev.target === mask) finish(); };
+          document.addEventListener('keydown', onKey);
+          document.body.appendChild(mask);
+        });
+      }
+
+      const countTokensForScript = (text) => {
+        const tc = T.tokenCounter;
+        if (tc && typeof tc.createCounter === 'function') {
+          const counter = tc.createCounter((state.config && state.config.model) || '');
+          return Math.ceil(counter.countText ? counter.countText(text) : counter.countMessage({ role: 'user', content: String(text || '') }));
+        }
+        const s = String(text || '');
+        const ascii = (s.match(/[\x00-\x7f]/g) || []).length;
+        return Math.ceil(ascii / 3) + (s.length - ascii);
+      };
+
+      const runScriptGenerate = async (cmd, promptText) => {
+        if (state.streaming) {
+          showStageToast(`当前正在生成中，已拒绝并发执行 /${cmd}`, 'warning', 'STscript');
+          return { ok: false, error: `当前正在生成中，已拒绝并发执行 /${cmd}` };
+        }
+        if (cmd === 'continue') {
+          await runContinue();
+          return { ok: true };
+        }
+        if (cmd === 'impersonate') {
+          await runImpersonate();
+          return { ok: true };
+        }
+        if (cmd === 'genraw') {
+          const tr = transport();
+          if (!tr || typeof tr.complete !== 'function') {
+            return { ok: false, error: '当前传输层不支持 /genraw' };
+          }
+          state.streaming = true;
+          updateSendBtn();
+          try {
+            const text = await tr.complete({
+              messages: [{ role: 'user', content: String(promptText || '') }],
+              sampling: {
+                model: (state.config && state.config.model) || undefined,
+                max_tokens: Number((state.config && state.config.max_tokens) || 1024),
+              },
+            });
+            return { ok: true, text: String(text || '') };
+          } catch (err) {
+            return { ok: false, error: (err && err.message) || String(err) };
+          } finally {
+            state.streaming = false;
+            updateSendBtn();
+          }
+        }
+        // /gen
+        if (promptText && String(promptText).trim()) {
+          if (inputEl) inputEl.value = String(promptText).trim();
+          await handleSend();
+        } else {
+          await runGeneration(null);
+        }
+        return { ok: true };
+      };
+
+      const runScriptSys = async (text) => {
+        const clean = String(text || '').trim();
+        if (!clean) return;
+        const sysMsg = {
+          id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role: 'system',
+          is_system: true,
+          content: clean,
+          created_at: Date.now(),
+        };
+        session.messages.push(sysMsg);
+        state.activeSession = await storage().saveSession(session);
+        session = state.activeSession;
+        renderMessages(card, session, { charName, userName, preserveScroll: false });
+        syncStContext(card, session, false);
+        refreshContextBar();
+      };
+
+      const runScriptDel = async (count) => {
+        const n = Math.max(1, Math.min(10, Math.trunc(Number(count) || 1)));
+        const before = session.messages.length;
+        const removed = Math.min(before, n);
+        if (removed <= 0) return 0;
+        session.messages.splice(before - removed, removed);
+        if (varUtils) {
+          const rolled = getFloorVariablesBefore(session, session.messages.length);
+          assignChatVarsFromMessage(session, rolled);
+        }
+        state.activeSession = await storage().saveSession(session);
+        session = state.activeSession;
+        renderMessages(card, session, { charName, userName, preserveScroll: true });
+        syncStContext(card, session, false);
+        if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_DELETED, session.messages.length);
+        if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+          regexRenderer.broadcastToIframes('message_deleted', session.messages.length, buildThSnapshot(card, session, Math.max(0, session.messages.length - 1)));
+        }
+        refreshContextBar();
+        return removed;
+      };
+
+      // 将 STscript 宿主回调注册到 stCompat（使快捷回复 slash 与扩展脚本共享完整命令集）
+      if (stCompat && typeof stCompat.configureHost === 'function') {
+        stCompat.configureHost({
+          onEcho: (text) => { if (statusEl) statusEl.textContent = String(text || '').trim(); },
+          onSetInput: (text) => {
+            if (!inputEl) return;
+            inputEl.value = String(text || '');
+            inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+            inputEl.focus();
+          },
+          onSend: async (text) => {
+            if (state.streaming) return { ok: false, error: '当前正在生成中，无法通过 /send 重复发送' };
+            if (!text || !String(text).trim()) return { ok: false, error: '/send 内容为空' };
+            if (inputEl) inputEl.value = String(text).trim();
+            await handleSend();
+            return { ok: true };
+          },
+          onTrigger: async () => {
+            if (state.streaming) return { ok: false, error: '当前正在生成中，无法通过 /trigger 重复触发' };
+            await runGeneration(null);
+            return { ok: true };
+          },
+          onButtons: openScriptButtonsModal,
+          onInput: openScriptInputModal,
+          onPopup: openScriptPopupModal,
+          onSys: runScriptSys,
+          onDel: runScriptDel,
+          countTokens: countTokensForScript,
+          isGenerating: () => Boolean(state.streaming),
+          onGenerate: runScriptGenerate,
+        });
       }
 
       // ── 悬浮工具卡片（Popover）与快捷回复渲染 ───────────────────────────
@@ -2155,6 +2465,82 @@
           return liveRow ? liveRow.querySelector('.th-bubble-body') : null;
         };
 
+        // 思考块耗时与无跳动独立增量更新（绝不在流式期间整块替换 <details> DOM）
+        let thinkStartedAt = 0;
+        let thinkEndedAt = 0;
+        const patchStreamThinkAndBody = (expanded, options) => {
+          const liveBody = getLiveBubbleBody();
+          if (!liveBody) return;
+          const opts = options || {};
+          const curIdx = findTargetIdx();
+          const idx = curIdx >= 0 ? curIdx : session.messages.length - 1;
+          const split = (transforms && typeof transforms.extractThinkBlocks === 'function')
+            ? transforms.extractThinkBlocks(expanded || '')
+            : { reasoning: '', body: expanded || '', streaming: false };
+          const streamed = String(targetMsg.reasoning || '').trim();
+          const reasoning = [streamed, split.reasoning].filter(Boolean).join('\n\n').trim();
+          const displayText = split.body || '';
+
+          if (reasoning && !thinkStartedAt) {
+            thinkStartedAt = Date.now();
+          }
+          if (thinkStartedAt && !thinkEndedAt && displayText.trim()) {
+            thinkEndedAt = Date.now();
+            targetMsg.reasoning_ms = Math.max(0, thinkEndedAt - thinkStartedAt);
+          }
+
+          if (reasoning) {
+            let detailsEl = liveBody.querySelector(':scope > details.theater-think-block');
+            if (!detailsEl) {
+              detailsEl = document.createElement('details');
+              detailsEl.className = 'theater-think-block';
+              detailsEl.setAttribute('data-think-msg-id', targetMsg.id || '');
+              if (targetMsg.id && state.thinkOpenMap.get(targetMsg.id)) detailsEl.open = true;
+              const sumEl = document.createElement('summary');
+              const bodyDiv = document.createElement('div');
+              bodyDiv.className = 'theater-think-body';
+              detailsEl.appendChild(sumEl);
+              detailsEl.appendChild(bodyDiv);
+              liveBody.insertBefore(detailsEl, liveBody.firstChild);
+            }
+            const sumEl = detailsEl.querySelector(':scope > summary');
+            const thinkBodyEl = detailsEl.querySelector(':scope > .theater-think-body');
+            const stillThinking = Boolean((opts.fromReasoning || split.streaming) && !displayText.trim());
+            const elapsedMs = thinkStartedAt ? Math.max(0, Date.now() - thinkStartedAt) : 0;
+            const summaryHtml = buildThinkSummaryHtml(reasoning.length, {
+              streaming: stillThinking,
+              elapsedMs,
+              durationMs: Number(targetMsg.reasoning_ms) || 0,
+            });
+            if (sumEl && sumEl.innerHTML !== summaryHtml) sumEl.innerHTML = summaryHtml;
+            if (thinkBodyEl && thinkBodyEl.textContent !== reasoning) {
+              const nearEnd = (thinkBodyEl.scrollHeight - thinkBodyEl.scrollTop - thinkBodyEl.clientHeight) <= 32;
+              thinkBodyEl.textContent = reasoning;
+              if (detailsEl.open && nearEnd) thinkBodyEl.scrollTop = thinkBodyEl.scrollHeight;
+            }
+          }
+
+          if (!opts.reasoningOnly) {
+            let mainEl = liveBody.querySelector(':scope > .th-stream-main');
+            if (!mainEl) {
+              mainEl = document.createElement('div');
+              mainEl.className = 'th-stream-main';
+              liveBody.appendChild(mainEl);
+            }
+            const bodySource = displayText || (reasoning ? '' : (expanded || ''));
+            mainEl.innerHTML = renderBubbleBodyOnlyHtml(bodySource, {
+              card,
+              session,
+              msg: targetMsg,
+              index: idx,
+              isStreaming: true,
+            });
+          }
+          if (state.autoScrollPinned && !opts.reasoningOnly) {
+            logEl.scrollTop = logEl.scrollHeight;
+          }
+        };
+
         const updateStreamBubble = (full) => {
           if (isStale()) return;
           targetMsg.content = full;
@@ -2165,20 +2551,8 @@
           if (curIdx >= 0 && session.messages[curIdx] !== targetMsg) {
             session.messages[curIdx] = targetMsg;
           }
-          const liveBody = getLiveBubbleBody();
-          if (liveBody) {
-            const expanded = pipeline.replaceMacros(full, { charName, userName });
-            liveBody.innerHTML = renderBubbleHtml(expanded, {
-              card,
-              session,
-              msg: targetMsg,
-              index: curIdx >= 0 ? curIdx : session.messages.length - 1,
-              isStreaming: true,
-            });
-            if (state.autoScrollPinned) {
-              logEl.scrollTop = logEl.scrollHeight;
-            }
-          }
+          const expanded = pipeline.replaceMacros(full, { charName, userName });
+          patchStreamThinkAndBody(expanded, { reasoningOnly: false });
         };
 
         await transport().stream({
@@ -2195,22 +2569,17 @@
             if (formatted) updateStreamBubble(formatted);
           },
           onReasoning(_piece, fullReasoning) {
-            // 思考过程单独存，气泡里折叠展示，不拼进正文
+            if (isStale()) return;
+            // 思考过程单独存，独立更新 <details> 节点，绝不重建正文或拍回用户展开态
             targetMsg.reasoning = fullReasoning;
-            const liveBody = getLiveBubbleBody();
-            if (liveBody) {
-              const expanded = pipeline.replaceMacros(targetMsg.content || '', { charName, userName });
-              const curIdx = findTargetIdx();
-              liveBody.innerHTML = renderBubbleHtml(expanded, {
-                card,
-                session,
-                msg: targetMsg,
-                index: curIdx >= 0 ? curIdx : session.messages.length - 1,
-                isStreaming: true,
-              });
-            }
+            const expanded = pipeline.replaceMacros(targetMsg.content || '', { charName, userName });
+            patchStreamThinkAndBody(expanded, { reasoningOnly: true, fromReasoning: true });
           },
           async onDone(rawFinalText, aborted, finalReasoning) {
+            if (thinkStartedAt && !thinkEndedAt) {
+              thinkEndedAt = Date.now();
+              targetMsg.reasoning_ms = Math.max(0, thinkEndedAt - thinkStartedAt);
+            }
             state.streaming = false;
             state.activeRequestId = '';
             updateSendBtn();
@@ -2314,17 +2683,30 @@
               const lastIdx = Math.max(0, session.messages.length - 1);
               const snap = buildThSnapshot(card, session, lastIdx);
               const finalVars = (session.chat_metadata && session.chat_metadata.variables) || {};
-              regexRenderer.broadcastToIframes('message_received', lastIdx, snap);
-              regexRenderer.broadcastToIframes('character_message_rendered', lastIdx, snap);
-              regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
+              if (aborted) {
+                regexRenderer.broadcastToIframes('generation_stopped', session.messages.length, snap);
+              } else {
+                if (!wasEmpty) {
+                  regexRenderer.broadcastToIframes('message_received', lastIdx, snap);
+                  regexRenderer.broadcastToIframes('character_message_rendered', lastIdx, snap);
+                }
+                regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
+              }
               regexRenderer.broadcastToIframes('variable_updated', finalVars, snap);
               // 通知状态栏 HTML 帧变量结算完成，避免再次触发脚本沙盒内的 mag_variable_update_ended
               regexRenderer.broadcastToIframes('mag_variable_update_ended', [finalVars, didApplyMvuVars], snap, '__runners__');
             }
             if (stCompat) {
               const msgIdx = Math.max(0, session.messages.length - 1);
-              stCompat.emit(stCompat.EVENT_TYPES.CHARACTER_MESSAGE_RENDERED, msgIdx);
-              stCompat.emit(stCompat.EVENT_TYPES.GENERATION_ENDED, session.messages.length);
+              if (aborted) {
+                stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STOPPED);
+              } else {
+                if (!wasEmpty) {
+                  stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_RECEIVED, msgIdx);
+                  stCompat.emit(stCompat.EVENT_TYPES.CHARACTER_MESSAGE_RENDERED, msgIdx);
+                }
+                stCompat.emit(stCompat.EVENT_TYPES.GENERATION_ENDED, session.messages.length);
+              }
             }
             if (wasEmpty && !aborted) {
               const emptyMsg = '模型返回了空内容（未输出正文或工具参数），请点重生成或检查模型设置';
@@ -2556,14 +2938,25 @@
                 syncStContext(card, session, false);
                 if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
                   const snap = buildThSnapshot(card, session, idx);
+                  regexRenderer.broadcastToIframes('message_updated', idx, snap);
                   regexRenderer.broadcastToIframes('character_message_rendered', idx, snap);
-                  regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
+                  regexRenderer.broadcastToIframes(aborted ? 'generation_stopped' : 'generation_ended', session.messages.length, snap);
                   regexRenderer.broadcastToIframes('variable_updated', (session.chat_metadata && session.chat_metadata.variables) || {}, snap);
+                }
+                if (stCompat) {
+                  stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_UPDATED, idx);
+                  if (aborted) {
+                    stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STOPPED);
+                  } else {
+                    stCompat.emit(stCompat.EVENT_TYPES.CHARACTER_MESSAGE_RENDERED, idx);
+                    stCompat.emit(stCompat.EVENT_TYPES.GENERATION_ENDED, session.messages.length);
+                  }
                 }
                 refreshContextBar();
               } else {
                 targetMsg.content = baseText;
                 targetMsg.swipes[swipeIdx] = baseText;
+                if (stCompat && aborted) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STOPPED);
               }
               if (statusEl) statusEl.textContent = aborted ? '已停止续写' : '续写完成（可点「撤回续写」恢复）';
             },
@@ -2576,6 +2969,7 @@
               targetMsg.content = baseText;
               targetMsg.swipes[swipeIdx] = baseText;
               updateSendBtn();
+              if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.GENERATION_STOPPED);
               const errMsg = `续写失败：${(err && err.message) || err}`;
               if (statusEl) statusEl.textContent = errMsg;
               showStageToast(errMsg, 'error', '续写失败');
@@ -2609,6 +3003,10 @@
         session = state.activeSession;
         upsertMessageRow(card, session, session.messages[idx] || msg, idx, { charName, userName }, false);
         syncStContext(card, session, false);
+        if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_UPDATED, idx);
+        if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
+          regexRenderer.broadcastToIframes('message_updated', idx, buildThSnapshot(card, session, idx));
+        }
         refreshContextBar();
         if (statusEl) statusEl.textContent = '已撤回最近一次续写';
       }
@@ -2862,6 +3260,27 @@
                   session.chat_metadata[field][key] = val;
                   varsMutated = true;
                 },
+                flushVar: (key, scope) => {
+                  if (!session.chat_metadata || typeof session.chat_metadata !== 'object') return;
+                  const field = scope === 'global' ? 'global_variables' : 'variables';
+                  if (key) {
+                    if (session.chat_metadata[field] && typeof session.chat_metadata[field] === 'object') {
+                      delete session.chat_metadata[field][key];
+                      varsMutated = true;
+                    }
+                  } else {
+                    session.chat_metadata[field] = {};
+                    varsMutated = true;
+                  }
+                },
+                onButtons: openScriptButtonsModal,
+                onInput: openScriptInputModal,
+                onPopup: openScriptPopupModal,
+                onSys: runScriptSys,
+                onDel: runScriptDel,
+                countTokens: countTokensForScript,
+                isGenerating: () => Boolean(state.streaming),
+                onGenerate: runScriptGenerate,
                 onEcho: (text) => {
                   if (statusEl) statusEl.textContent = String(text || '').trim();
                 },
@@ -3634,7 +4053,10 @@
           renderMessages(card, session, { charName, userName, preserveScroll: true });
         }
         syncStContext(card, session, false);
-        if (stCompat) stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_EDITED, editIndex);
+        if (stCompat) {
+          stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_EDITED, editIndex);
+          stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_UPDATED, editIndex);
+        }
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
           regexRenderer.broadcastToIframes('message_updated', editIndex, buildThSnapshot(card, session, editIndex));
         }
@@ -4954,7 +5376,27 @@
               `<label>Temperature<input type="number" id="thCfgTemp" step="0.05" min="0" max="2" value="${esc(cfg.temperature ?? 0.9)}" /></label>` +
               `<label>Top P<input type="number" id="thCfgTopP" step="0.05" min="0.05" max="1" value="${esc(cfg.top_p ?? 0.95)}" /></label>` +
               `<label>Max Tokens（0 或留空为不限）<input type="number" id="thCfgMaxTok" step="128" min="0" placeholder="不限" value="${esc(Number(cfg.max_tokens) > 0 ? cfg.max_tokens : '')}" /></label>` +
+              '<label>渠道类型（白名单过滤）<select id="thCfgProvider">' +
+                `<option value=""${!cfg.provider ? ' selected' : ''}>自动识别</option>` +
+                `<option value="openai"${cfg.provider === 'openai' ? ' selected' : ''}>OpenAI</option>` +
+                `<option value="deepseek"${cfg.provider === 'deepseek' ? ' selected' : ''}>DeepSeek</option>` +
+                `<option value="gemini"${cfg.provider === 'gemini' ? ' selected' : ''}>Gemini 兼容</option>` +
+                `<option value="claude"${cfg.provider === 'claude' ? ' selected' : ''}>Claude 兼容</option>` +
+                `<option value="custom"${cfg.provider === 'custom' ? ' selected' : ''}>自定义透传</option>` +
+              '</select></label>' +
             '</div>' +
+            '<details class="th-adv-sampling">' +
+              '<summary>高级采样参数（留空则不发送）</summary>' +
+              '<div class="form-grid">' +
+                `<label>Min P<input type="number" id="thCfgMinP" step="0.01" min="0" max="1" placeholder="未启用" value="${esc(cfg.min_p ?? '')}" /></label>` +
+                `<label>Top K<input type="number" id="thCfgTopK" step="1" min="0" max="1000" placeholder="未启用" value="${esc(cfg.top_k ?? '')}" /></label>` +
+                `<label>Repetition Penalty<input type="number" id="thCfgRepPen" step="0.05" min="0" max="4" placeholder="未启用" value="${esc(cfg.repetition_penalty ?? '')}" /></label>` +
+                `<label>Presence Penalty<input type="number" id="thCfgPresPen" step="0.05" min="-2" max="2" placeholder="未启用" value="${esc(cfg.presence_penalty ?? '')}" /></label>` +
+                `<label>Frequency Penalty<input type="number" id="thCfgFreqPen" step="0.05" min="-2" max="2" placeholder="未启用" value="${esc(cfg.frequency_penalty ?? '')}" /></label>` +
+                `<label>Seed<input type="number" id="thCfgSeed" step="1" placeholder="未启用" value="${esc(cfg.seed ?? '')}" /></label>` +
+              '</div>' +
+              `<label class="th-field-block"><span>Stop Strings（换行或逗号分隔）</span><textarea id="thCfgStops" rows="2" placeholder="例如：\\nUser:, </s>">${esc(Array.isArray(cfg.stop_strings) ? cfg.stop_strings.join('\n') : (cfg.stop_strings || ''))}</textarea></label>` +
+            '</details>' +
             '<div class="form-actions">' +
               '<button type="button" class="primary" id="thCfgApiSave">保存 API 配置</button>' +
               '<span class="status" id="thCfgApiSaveStatus"></span>' +
@@ -5009,6 +5451,23 @@
 
         // ── 页签 4：扩展（内置酒馆助手 + SillyTavern Git 扩展）──
         `<div class="th-set-pane" data-pane="extensions"${activeTab === 'extensions' ? '' : ' hidden'}>` +
+          (extLoader
+            ? (() => {
+                const isSafe = typeof extLoader.isSafeMode === 'function' && extLoader.isSafeMode();
+                return (
+                  '<div class="form-card th-ext-safe-card">' +
+                    '<div class="th-ext-safe-info">' +
+                      '<div class="th-ext-safe-title"><strong>安全模式</strong>（临时禁用全部第三方扩展）</div>' +
+                      '<p class="muted th-ext-safe-desc">开启后跳过所有第三方扩展加载、事件订阅与拦截器挂载，便于排查卡顿或角色卡异常。关闭后自动恢复原有启用清单（刷新或重进剧场完全生效）。</p>' +
+                    '</div>' +
+                    '<label class="th-ext-safe-ctrl" for="thExtSafeMode">' +
+                      `<span class="th-safe-status${isSafe ? ' is-on' : ' muted'}" id="thExtSafeStatus">${isSafe ? '已开启' : '未开启'}</span>` +
+                      `<input type="checkbox" id="thExtSafeMode"${isSafe ? ' checked' : ''} aria-label="安全模式（临时禁用全部第三方扩展）" />` +
+                    '</label>' +
+                  '</div>'
+                );
+              })()
+            : '') +
           helperCardHtml +
           (offlineMode
             ? '<div class="form-card">' +
@@ -6000,6 +6459,18 @@
             `<label>最大回复 Token（0 为不限）<input type="number" id="thPsMaxTok" step="128" min="0" placeholder="${esc(Number(cfg.max_tokens) > 0 ? String(cfg.max_tokens) : '不限')}" value="${esc(val('max_tokens'))}" /></label>` +
             `<label>上下文上限<input type="number" id="thPsMaxCtx" step="1024" min="512" max="1000000" placeholder="32768" value="${esc(val('max_context'))}" /></label>` +
           '</div>' +
+          '<details class="th-adv-sampling">' +
+            '<summary>高级采样参数（留空则继承全局或不发送）</summary>' +
+            '<div class="form-grid">' +
+              `<label>Min P<input type="number" id="thPsMinP" step="0.01" min="0" max="1" placeholder="未启用" value="${esc(val('min_p'))}" /></label>` +
+              `<label>Top K<input type="number" id="thPsTopK" step="1" min="0" max="1000" placeholder="未启用" value="${esc(val('top_k'))}" /></label>` +
+              `<label>Repetition Penalty<input type="number" id="thPsRepPen" step="0.05" min="0" max="4" placeholder="未启用" value="${esc(val('repetition_penalty'))}" /></label>` +
+              `<label>Presence Penalty<input type="number" id="thPsPresPen" step="0.05" min="-2" max="2" placeholder="未启用" value="${esc(val('presence_penalty'))}" /></label>` +
+              `<label>Frequency Penalty<input type="number" id="thPsFreqPen" step="0.05" min="-2" max="2" placeholder="未启用" value="${esc(val('frequency_penalty'))}" /></label>` +
+              `<label>Seed<input type="number" id="thPsSeed" step="1" placeholder="未启用" value="${esc(val('seed'))}" /></label>` +
+            '</div>' +
+            `<label class="th-field-block"><span>Stop Strings（换行或逗号分隔）</span><textarea id="thPsStops" rows="2" placeholder="未启用">${esc(Array.isArray(preset.stop_strings) ? preset.stop_strings.join('\n') : (preset.stop_strings || ''))}</textarea></label>` +
+          '</details>' +
           `<div class="th-ps-list">${rows || '<p class="muted">这个预设没有提示词块。</p>'}</div>` +
           '<div class="form-actions">' +
             '<button type="button" class="primary" id="thPsSaveParams">保存预设参数</button>' +
@@ -6091,11 +6562,24 @@
               const raw = String(el.value || '').trim();
               return raw === '' ? null : Number(raw);
             };
+            const readStops = (id) => {
+              const el = document.getElementById(id);
+              if (!el) return null;
+              const arr = String(el.value || '').split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean).slice(0, 16);
+              return arr.length ? arr : null;
+            };
             const next = Object.assign({}, preset, {
               temperature: readNum('thPsTemp'),
               top_p: readNum('thPsTopP'),
               max_tokens: readNum('thPsMaxTok'),
               max_context: readNum('thPsMaxCtx'),
+              min_p: readNum('thPsMinP'),
+              top_k: readNum('thPsTopK'),
+              repetition_penalty: readNum('thPsRepPen'),
+              presence_penalty: readNum('thPsPresPen'),
+              frequency_penalty: readNum('thPsFreqPen'),
+              seed: readNum('thPsSeed'),
+              stop_strings: readStops('thPsStops'),
             });
             await persistPreset(next, '采样参数已保存');
             return;
@@ -6201,22 +6685,29 @@
             const meta = record.meta || {};
             const enabledNow = record.enabled !== false && meta.enabled !== false;
             const canUpdate = canInstall && Boolean(String(meta.repo_url || '').trim());
-            const loadErr = (extLoader && typeof extLoader.getLoadError === 'function')
-              ? extLoader.getLoadError(record.id)
+            const summary = (extLoader && typeof extLoader.getStatusSummary === 'function')
+              ? extLoader.getStatusSummary(record.id, enabledNow)
+              : {
+                  status: !enabledNow ? 'disabled' : 'pending',
+                  label: !enabledNow ? '已停用' : '未加载',
+                  error: (extLoader && typeof extLoader.getLoadError === 'function') ? extLoader.getLoadError(record.id) : '',
+                  timestamp: 0,
+                };
+            const timeText = summary.timestamp ? new Date(summary.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+            const stateText = summary.error
+              ? `${summary.label}：${summary.error}${timeText ? `（${timeText}）` : ''}`
+              : summary.label;
+            const stateCls = summary.status === 'ready' ? 'ok' : (summary.status === 'error' ? 'err' : (summary.status === 'safe-mode' ? 'warn' : 'muted'));
+            const copyBtn = summary.error
+              ? `<button type="button" class="th-btn-sm th-ext-copy-err" data-ext-act="copy-err" data-ext-id="${esc(record.id)}">复制报错</button>`
               : '';
-            const isLoaded = (extLoader && typeof extLoader.isLoaded === 'function')
-              ? extLoader.isLoaded(record.id)
-              : false;
-            const stateText = !enabledNow
-              ? '未启用'
-              : (loadErr ? `加载失败：${loadErr}` : (isLoaded ? '已加载' : '未加载'));
-            const stateCls = !enabledNow ? 'muted' : (loadErr ? 'err' : (isLoaded ? 'ok' : 'muted'));
             return (
               `<div class="th-rx-item" data-ext-id="${esc(record.id)}">` +
                 `<label class="th-rx-toggle"><input type="checkbox" data-ext-act="toggle" data-ext-id="${esc(record.id)}"${enabledNow ? ' checked' : ''} />` +
                 `<span class="th-rx-name">${esc(meta.display_name || record.id)}</span></label>` +
                 `<span class="th-rx-meta">v${esc(meta.version || '0.0.0')}${meta.author ? ' · ' + esc(meta.author) : ''} · 离线包</span>` +
                 `<span class="th-ext-state ${stateCls}" data-ext-state="${esc(record.id)}">${esc(stateText)}</span>` +
+                copyBtn +
                 `<button type="button" class="th-btn-sm" data-ext-act="reload" data-ext-id="${esc(record.id)}">重载</button>` +
                 `<button type="button" class="th-btn-sm" data-ext-act="update" data-ext-id="${esc(record.id)}"${canUpdate ? '' : ' disabled title="这条是随电脑同步来的，缺少仓库地址"'}">更新</button>` +
                 `<button type="button" class="th-btn-sm danger" data-ext-act="uninstall" data-ext-id="${esc(record.id)}">卸载</button>` +
@@ -6304,6 +6795,16 @@
               }
               return;
             }
+            if (act === 'copy-err') {
+              const errText = (extLoader && typeof extLoader.getLoadError === 'function') ? extLoader.getLoadError(id) : '';
+              if (errText && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(errText).catch(() => {});
+                setExtStatus('已复制报错摘要', false);
+              } else if (errText) {
+                setExtStatus(errText, true);
+              }
+              return;
+            }
             if (act === 'reload') {
               if (!extLoader || typeof extLoader.reloadExtension !== 'function') {
                 setExtStatus('当前版本不支持重载，请更新 App', true);
@@ -6326,7 +6827,17 @@
               }
               return;
             }
-            if (act === 'update') {
+            if (act === 'copy-err') {
+              const errText = extLoader.getLoadError(id);
+              if (errText && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(errText).catch(() => {});
+                extStatusEl.textContent = '已复制报错摘要';
+                extStatusEl.className = 'status ok';
+              } else if (errText) {
+                extStatusEl.textContent = errText;
+                extStatusEl.className = 'status err';
+              }
+            } else if (act === 'update') {
               if (!canInstall) return;
               const records = await extStorage.listExtensions({ includeDeleted: true });
               const record = records.find((item) => String(item.id) === String(id));
@@ -6364,14 +6875,24 @@
               return;
             }
             extListEl.innerHTML = list.map((ext) => {
-              const err = extLoader.getLoadError(ext.id);
-              const errBadge = err ? `<span class="th-ext-err" title="${esc(err)}">加载异常：${esc(err.slice(0, 60))}</span>` : '';
+              const summary = (extLoader && typeof extLoader.getStatusSummary === 'function')
+                ? extLoader.getStatusSummary(ext.id, ext.enabled)
+                : { status: ext.enabled ? 'ready' : 'disabled', label: ext.enabled ? '已就绪' : '已停用', error: extLoader.getLoadError(ext.id), timestamp: 0 };
+              const timeText = summary.timestamp ? new Date(summary.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+              const stateText = summary.error
+                ? `${summary.label}：${summary.error.slice(0, 80)}${timeText ? `（${timeText}）` : ''}`
+                : summary.label;
+              const stateCls = summary.status === 'ready' ? 'ok' : (summary.status === 'error' ? 'err' : (summary.status === 'safe-mode' ? 'warn' : 'muted'));
+              const copyBtn = summary.error
+                ? `<button type="button" class="th-btn-sm th-ext-copy-err" data-ext-act="copy-err" data-ext-id="${esc(ext.id)}">复制报错</button>`
+                : '';
               return (
                 `<div class="th-rx-item" data-ext-id="${esc(ext.id)}">` +
                   `<label class="th-rx-toggle"><input type="checkbox" data-ext-act="toggle" data-ext-id="${esc(ext.id)}"${ext.enabled ? ' checked' : ''} />` +
                   `<span class="th-rx-name">${esc(ext.display_name || ext.id)}</span></label>` +
                   `<span class="th-rx-meta">v${esc(ext.version || '0.0.0')}${ext.author ? ' · ' + esc(ext.author) : ''}</span>` +
-                  errBadge +
+                  `<span class="th-ext-state ${stateCls}" title="${esc(summary.error || summary.label)}">${esc(stateText)}</span>` +
+                  copyBtn +
                   `<button type="button" class="th-btn-sm" data-ext-act="update" data-ext-id="${esc(ext.id)}">更新</button>` +
                   `<button type="button" class="th-btn-sm danger" data-ext-act="uninstall" data-ext-id="${esc(ext.id)}">卸载</button>` +
                 '</div>'
@@ -6427,7 +6948,17 @@
             if (!btn) return;
             const act = btn.dataset.extAct;
             const id = btn.dataset.extId;
-            if (act === 'update') {
+            if (act === 'copy-err') {
+              const errText = extLoader.getLoadError(id);
+              if (errText && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(errText).catch(() => {});
+                extStatusEl.textContent = '已复制报错摘要';
+                extStatusEl.className = 'status ok';
+              } else if (errText) {
+                extStatusEl.textContent = errText;
+                extStatusEl.className = 'status err';
+              }
+            } else if (act === 'update') {
               btn.disabled = true;
               extStatusEl.textContent = '正在更新扩展…';
               extStatusEl.className = 'status';
@@ -6459,6 +6990,29 @@
             }
           });
         }
+      }
+
+      const safeModeCb = document.getElementById('thExtSafeMode');
+      if (safeModeCb && extLoader && typeof extLoader.setSafeMode === 'function') {
+        safeModeCb.onchange = () => {
+          const enabled = extLoader.setSafeMode(safeModeCb.checked);
+          const stEl = document.getElementById('thExtSafeStatus');
+          if (stEl) {
+            stEl.textContent = enabled ? '已开启' : '未开启';
+            stEl.className = `th-safe-status${enabled ? ' is-on' : ' muted'}`;
+          }
+          showStageToast(
+            enabled ? '已开启安全模式，刷新或重进剧场后跳过全部第三方扩展' : '已关闭安全模式，刷新或重进剧场后恢复原扩展清单',
+            'info',
+            '安全模式'
+          );
+          const extListRefresh = document.getElementById('thExtList');
+          if (extListRefresh && !offlineMode) {
+            extLoader.fetchList().then(() => renderTheaterSettings()).catch(() => {});
+          } else if (offlineMode) {
+            renderTheaterSettings();
+          }
+        };
       }
 
       if (offlineMode && T.offline) {
@@ -6601,8 +7155,9 @@
             if (openAfter || menuOpen) openMenu(false);
           } catch (err) {
             if (seq !== fetchSeq) return;
-            if (!quiet) setModelBadge('拉取失败', 'is-bad', String((err && err.message) || err));
-            else setModelBadge('可手动输入', '');
+            const errFull = String((err && err.message) || err || '拉取失败');
+            if (!quiet) setModelBadge(errFull.length > 40 ? `${errFull.slice(0, 40)}…` : errFull, 'is-bad', errFull);
+            else setModelBadge('可手动输入', '', errFull);
           } finally {
             if (seq === fetchSeq && refreshBtn) refreshBtn.disabled = false;
           }
@@ -6682,6 +7237,39 @@
             if (!raw) return 0;
             const n = Math.trunc(Number(raw));
             return Number.isFinite(n) && n > 0 ? Math.min(1000000, n) : 0;
+          })(),
+          provider: (() => {
+            const el = document.getElementById('thCfgProvider');
+            return el ? String(el.value || '').trim() : '';
+          })(),
+          ...(() => {
+            const readOpt = (id) => {
+              const el = document.getElementById(id);
+              if (!el) return undefined;
+              const raw = String(el.value || '').trim();
+              if (!raw) return null;
+              const n = Number(raw);
+              return Number.isFinite(n) ? n : null;
+            };
+            const out = {};
+            const map = {
+              min_p: 'thCfgMinP',
+              top_k: 'thCfgTopK',
+              repetition_penalty: 'thCfgRepPen',
+              presence_penalty: 'thCfgPresPen',
+              frequency_penalty: 'thCfgFreqPen',
+              seed: 'thCfgSeed',
+            };
+            for (const [k, id] of Object.entries(map)) {
+              const v = readOpt(id);
+              if (v !== undefined) out[k] = v;
+            }
+            const stopsEl = document.getElementById('thCfgStops');
+            if (stopsEl) {
+              const arr = String(stopsEl.value || '').split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean).slice(0, 16);
+              out.stop_strings = arr.length ? arr : null;
+            }
+            return out;
           })(),
           user_name: (document.getElementById('thCfgUserName').value || '').trim() || '你',
           user_persona: document.getElementById('thCfgUserBio').value || '',

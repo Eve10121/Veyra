@@ -7,7 +7,9 @@
   'use strict';
 
   const SAMPLING_KEYS = new Set([
-    'temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty',
+    'temperature', 'top_p', 'top_k', 'min_p',
+    'repetition_penalty', 'frequency_penalty', 'presence_penalty',
+    'seed', 'stop_strings', 'stop', 'custom_stopping_strings',
     'max_tokens', 'openai_max_tokens', 'max_context', 'openai_max_context',
     'chat_completion_source', 'prompt_order', 'prompts', 'presets',
   ]);

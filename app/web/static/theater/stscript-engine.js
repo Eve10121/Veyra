@@ -3,8 +3,10 @@
 // 安全边界：
 // - 只执行白名单命令：/echo、/setinput、/send、/trigger、/pass、/getvar、/setvar、/addvar、
 //   /incvar、/decvar、/getglobalvar、/setglobalvar、/addglobalvar、/incglobalvar、
-//   /decglobalvar、/if、/run。
-// - 严格限制执行步数、嵌套深度、输入体积与单次 /send 次数；未实现命令返回明确诊断，绝不静默吞掉。
+//   /decglobalvar、/flushvar、/if、/run、/buttons、/input、/popup、/sys、/del、/len、
+//   /trimtokens、/gen、/genraw、/continue、/impersonate。
+// - 严格限制执行步数、嵌套深度、输入体积、单次 /send 与生成次数（MAX_GENERATIONS = 1）、
+//   /del 硬上限（MAX_DEL_COUNT = 10）；未实现命令返回明确诊断，绝不静默吞掉。
 // - 绝不调用 eval / new Function，也不开放主页面 DOM、文件系统或伙伴记忆权限。
 (function (root, factory) {
   const api = factory();
@@ -17,12 +19,17 @@
   const MAX_DEPTH = 8;
   const MAX_INPUT_CHARS = 32768;
   const MAX_SENDS = 1;
+  const MAX_GENERATIONS = 1;
+  const MAX_DEL_COUNT = 10;
 
   const SUPPORTED_COMMANDS = Object.freeze([
     'echo', 'setinput', 'send', 'trigger', 'pass',
     'getvar', 'setvar', 'addvar', 'incvar', 'decvar',
-    'getglobalvar', 'setglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar',
+    'getglobalvar', 'setglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushvar',
     'if', 'run',
+    'buttons', 'input', 'popup',
+    'sys', 'del', 'len', 'trimtokens',
+    'gen', 'genraw', 'continue', 'impersonate',
   ]);
 
   function splitPipeline(source) {
@@ -128,8 +135,8 @@
       return out;
     };
 
-    // 针对 /echo /setinput /send /pass 保留完整原始参数文本（仅识别前置具名参数后截断不破坏正文）
-    const textCommands = new Set(['echo', 'setinput', 'send', 'pass']);
+    // 针对 /echo /setinput /send /pass /sys 保留完整原始参数文本（仅识别前置具名参数后截断不破坏正文）
+    const textCommands = new Set(['echo', 'setinput', 'send', 'pass', 'sys']);
     if (textCommands.has(command)) {
       return { command, named, positional: rest, closures, rawArgs: rest };
     }
@@ -207,21 +214,65 @@
     return String(val);
   }
 
+  function parseLabelsList(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return [];
+    if (text.startsWith('[')) {
+      try {
+        const arr = JSON.parse(text);
+        if (Array.isArray(arr)) return arr.map((x) => String(x == null ? '' : x).trim()).filter(Boolean).slice(0, 12);
+      } catch (_) { /* 退回按逗号拆分 */ }
+    }
+    return text.split(/\s*[,，\n|]+\s*/).map((s) => unquote(s).trim()).filter(Boolean).slice(0, 12);
+  }
+
+  function defaultEstimateTokens(text) {
+    const s = String(text || '');
+    if (!s) return 0;
+    const ascii = (s.match(/[\x00-\x7f]/g) || []).length;
+    return Math.ceil(ascii / 3) + (s.length - ascii);
+  }
+
+  function trimTextToTokens(text, limit, direction, countFn) {
+    const src = String(text || '');
+    const maxTok = Math.max(0, Math.trunc(Number(limit) || 0));
+    if (!src || maxTok <= 0) return '';
+    const measure = typeof countFn === 'function' ? countFn : defaultEstimateTokens;
+    if (measure(src) <= maxTok) return src;
+    const fromStart = String(direction || 'end').toLowerCase() === 'start';
+    let lo = 0;
+    let hi = src.length;
+    let best = '';
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const slice = fromStart ? src.slice(src.length - mid) : src.slice(0, mid);
+      if (measure(slice) <= maxTok) {
+        best = slice;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
   async function execute(source, options) {
     const opts = options && typeof options === 'object' ? options : {};
     const maxSteps = Math.max(1, Math.min(MAX_STEPS, Number(opts.maxSteps) || MAX_STEPS));
     const maxDepth = Math.max(1, Math.min(MAX_DEPTH, Number(opts.maxDepth) || MAX_DEPTH));
     const maxSends = Math.max(0, Math.min(MAX_SENDS, opts.maxSends !== undefined ? Number(opts.maxSends) : MAX_SENDS));
+    const maxGenerations = Math.max(0, Math.min(MAX_GENERATIONS, opts.maxGenerations !== undefined ? Number(opts.maxGenerations) : MAX_GENERATIONS));
     const raw = String(source || '').trim();
-    if (!raw) return { ok: true, pipe: '', steps: 0, sends: 0, unsupported: [], error: '' };
+    if (!raw) return { ok: true, pipe: '', steps: 0, sends: 0, generations: 0, unsupported: [], error: '' };
     if (raw.length > MAX_INPUT_CHARS) {
-      return { ok: false, pipe: '', steps: 0, sends: 0, unsupported: [], error: 'STscript 命令长度超过上限' };
+      return { ok: false, pipe: '', steps: 0, sends: 0, generations: 0, unsupported: [], error: 'STscript 命令长度超过上限' };
     }
 
     const state = {
       pipe: opts.initialPipe !== undefined ? String(opts.initialPipe) : '',
       steps: 0,
       sends: 0,
+      generations: 0,
       unsupported: [],
     };
 
@@ -365,6 +416,117 @@
           state.pipe = String(next);
           continue;
         }
+        if (cmd === 'flushvar') {
+          const scopeRaw = interpolate(unquote(parsed.named.scope || '')).trim().toLowerCase();
+          const scope = scopeRaw === 'global' ? 'global' : 'chat';
+          const key = interpolate(unquote(parsed.named.key || parsed.positional || '')).trim();
+          if (typeof opts.flushVar === 'function') {
+            await opts.flushVar(key, scope);
+          } else if (key) {
+            await writeVar(key, '', scope);
+          }
+          state.pipe = '';
+          continue;
+        }
+        if (cmd === 'buttons') {
+          const labelsRaw = parsed.named.labels !== undefined ? interpolate(parsed.named.labels) : '';
+          const prompt = parsed.positional ? interpolate(unquote(parsed.positional)) : state.pipe;
+          const labels = parseLabelsList(labelsRaw || (!parsed.named.labels ? prompt : ''));
+          const displayPrompt = labelsRaw ? prompt : (parsed.named.title ? interpolate(parsed.named.title) : '请选择');
+          if (!labels.length) {
+            state.pipe = '';
+            continue;
+          }
+          if (typeof opts.onButtons === 'function') {
+            const chosen = await opts.onButtons(labels, displayPrompt);
+            state.pipe = chosen == null ? '' : String(chosen);
+          } else {
+            state.pipe = '';
+          }
+          continue;
+        }
+        if (cmd === 'input') {
+          const defaultVal = parsed.named.default !== undefined ? interpolate(parsed.named.default) : '';
+          const prompt = parsed.positional ? interpolate(unquote(parsed.positional)) : (state.pipe || '请输入内容');
+          if (typeof opts.onInput === 'function') {
+            const entered = await opts.onInput(prompt, defaultVal);
+            state.pipe = entered == null ? '' : String(entered);
+          } else {
+            state.pipe = '';
+          }
+          continue;
+        }
+        if (cmd === 'popup') {
+          const title = parsed.named.title !== undefined ? interpolate(parsed.named.title) : '提示';
+          const text = parsed.positional ? interpolate(unquote(parsed.positional)) : state.pipe;
+          state.pipe = text;
+          if (typeof opts.onPopup === 'function') {
+            await opts.onPopup(text, title);
+          }
+          continue;
+        }
+        if (cmd === 'sys') {
+          const text = parsed.positional ? interpolate(parsed.positional).trim() : state.pipe.trim();
+          state.pipe = text;
+          if (text && typeof opts.onSys === 'function') {
+            await opts.onSys(text);
+          }
+          continue;
+        }
+        if (cmd === 'del') {
+          const countRaw = parsed.positional ? interpolate(unquote(parsed.positional)).trim() : (state.pipe.trim() || '1');
+          const n = Number(countRaw);
+          if (!Number.isFinite(n) || Math.trunc(n) !== n || n < 1) {
+            throw new Error(`/del 需要 1 到 ${MAX_DEL_COUNT} 之间的整数`);
+          }
+          if (n > MAX_DEL_COUNT) {
+            throw new Error(`/del 单次最多删除 ${MAX_DEL_COUNT} 条消息（请求删除 ${n} 条已被拒绝）`);
+          }
+          if (typeof opts.onDel === 'function') {
+            const deleted = await opts.onDel(n);
+            state.pipe = deleted === undefined ? String(n) : String(deleted);
+          } else {
+            state.pipe = '0';
+          }
+          continue;
+        }
+        if (cmd === 'len') {
+          const target = parsed.positional !== '' ? interpolate(parsed.positional) : state.pipe;
+          state.pipe = String(String(target || '').length);
+          continue;
+        }
+        if (cmd === 'trimtokens') {
+          const limit = Number(interpolate(parsed.named.limit || '100'));
+          const direction = interpolate(parsed.named.direction || 'end');
+          const target = parsed.positional !== '' ? interpolate(parsed.positional) : state.pipe;
+          state.pipe = trimTextToTokens(target, limit, direction, opts.countTokens);
+          continue;
+        }
+        if (cmd === 'gen' || cmd === 'genraw' || cmd === 'continue' || cmd === 'impersonate') {
+          if (state.generations >= maxGenerations) {
+            throw new Error(`STscript 单次调用超出生成命令上限（${maxGenerations}）`);
+          }
+          const busy = typeof opts.isGenerating === 'function' ? Boolean(opts.isGenerating()) : Boolean(opts.isGenerating);
+          if (busy) {
+            throw new Error(`当前正在生成中，已拒绝并发执行 /${cmd}`);
+          }
+          state.generations += 1;
+          const promptText = parsed.positional ? interpolate(unquote(parsed.positional)) : state.pipe;
+          if (typeof opts.onGenerate === 'function') {
+            const genRes = await opts.onGenerate(cmd, promptText, parsed.named);
+            if (genRes && genRes.ok === false) {
+              throw new Error(genRes.error || `/${cmd} 执行失败`);
+            }
+            if (genRes && typeof genRes.text === 'string') {
+              state.pipe = genRes.text;
+            } else if (typeof genRes === 'string') {
+              state.pipe = genRes;
+            }
+          } else {
+            throw new Error(`当前环境不支持 /${cmd}`);
+          }
+          continue;
+        }
         if (cmd === 'if') {
           const left = interpolate(parsed.named.left !== undefined ? parsed.named.left : state.pipe);
           const rule = interpolate(parsed.named.rule || 'eq');
@@ -418,6 +580,7 @@
         pipe: state.pipe,
         steps: state.steps,
         sends: state.sends,
+        generations: state.generations,
         unsupported: state.unsupported,
         error: '',
       };
@@ -427,6 +590,7 @@
         pipe: state.pipe,
         steps: state.steps,
         sends: state.sends,
+        generations: state.generations,
         unsupported: state.unsupported,
         error: err && err.message ? String(err.message) : String(err),
       };
@@ -438,9 +602,12 @@
     MAX_DEPTH,
     MAX_INPUT_CHARS,
     MAX_SENDS,
+    MAX_GENERATIONS,
+    MAX_DEL_COUNT,
     SUPPORTED_COMMANDS,
     splitPipeline,
     parseSegment,
+    trimTextToTokens,
     execute,
   };
 });

@@ -482,6 +482,50 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
             except (TypeError, ValueError) as exc:
                 raise ValueError("max_tokens 必须是 0（不限）或正整数") from exc
             cfg["max_tokens"] = 0 if mt_val <= 0 else min(1_000_000, mt_val)
+    if "provider" in payload:
+        prov = str(payload.get("provider") or "").strip().lower()
+        cfg["provider"] = prov if prov in ("", "openai", "deepseek", "gemini", "claude", "custom") else ""
+    for fkey, low, high in (
+        ("min_p", 0.0, 1.0),
+        ("repetition_penalty", 0.0, 4.0),
+        ("presence_penalty", -2.0, 2.0),
+        ("frequency_penalty", -2.0, 2.0),
+    ):
+        if fkey in payload:
+            raw_v = payload.get(fkey)
+            if raw_v is None or raw_v == "":
+                cfg.pop(fkey, None)
+            else:
+                try:
+                    cfg[fkey] = max(low, min(high, float(raw_v)))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{fkey} 必须是 {low} 到 {high} 之间的数字") from exc
+    for ikey, low, high in (("top_k", 0, 1000), ("seed", -2147483648, 2147483647)):
+        if ikey in payload:
+            raw_v = payload.get(ikey)
+            if raw_v is None or raw_v == "":
+                cfg.pop(ikey, None)
+            else:
+                try:
+                    cfg[ikey] = max(low, min(high, int(raw_v)))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{ikey} 必须是整数") from exc
+    if "stop_strings" in payload:
+        raw_stops = payload.get("stop_strings")
+        if raw_stops is None or raw_stops == "" or raw_stops == []:
+            cfg.pop("stop_strings", None)
+        elif isinstance(raw_stops, list):
+            cleaned = [str(s).strip() for s in raw_stops if str(s or "").strip()][:16]
+            if cleaned:
+                cfg["stop_strings"] = cleaned
+            else:
+                cfg.pop("stop_strings", None)
+        elif isinstance(raw_stops, str):
+            cleaned = [s.strip() for s in re.split(r"[\r\n,]+", raw_stops) if s.strip()][:16]
+            if cleaned:
+                cfg["stop_strings"] = cleaned
+            else:
+                cfg.pop("stop_strings", None)
     if "user_name" in payload:
         cfg["user_name"] = str(payload["user_name"] or "").strip()[:60] or "你"
     if "user_persona" in payload:
@@ -610,16 +654,21 @@ def resolve_endpoint(bridge: Any = None) -> dict[str, Any]:
                 proxy_mode = str(getattr(comp_settings, "proxy_mode", proxy_mode) or proxy_mode)
                 proxy_url = str(getattr(comp_settings, "proxy_url", proxy_url) or proxy_url)
 
-    return {
+    out_ep: dict[str, Any] = {
         "base_url": base_url,
         "api_key": api_key,
         "model": model,
+        "provider": str(cfg.get("provider") or "").strip().lower(),
         "temperature": float(cfg.get("temperature", 0.9)),
         "top_p": float(cfg.get("top_p", 0.95)),
         "max_tokens": int(cfg.get("max_tokens", 2048)),
         "proxy_mode": proxy_mode,
         "proxy_url": proxy_url,
     }
+    for extra_k in ("min_p", "top_k", "repetition_penalty", "presence_penalty", "frequency_penalty", "seed", "stop_strings"):
+        if extra_k in cfg and cfg[extra_k] is not None and cfg[extra_k] != "":
+            out_ep[extra_k] = cfg[extra_k]
+    return out_ep
 
 
 def abort_request(request_id: str) -> bool:
@@ -700,18 +749,80 @@ def _sanitize_messages_for_llm(
     return out
 
 
-def _apply_sampling_extras(body: dict[str, Any], sampling: Any) -> None:
-    """把预设里的可选采样参数并进请求体（只覆盖传了非空值的字段）。"""
-    if not isinstance(sampling, dict):
-        return
-    for key in ("top_k", "frequency_penalty", "presence_penalty"):
-        raw = sampling.get(key)
-        if raw is None or raw == "":
+_PROVIDER_WHITELISTS: dict[str, set[str] | None] = {
+    "openai": {"temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "seed", "stop"},
+    "deepseek": {"temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop"},
+    "gemini": {"temperature", "top_p", "max_tokens", "stop"},
+    "claude": {"temperature", "top_p", "top_k", "max_tokens", "stop_sequences"},
+    "custom": None,
+}
+_DEEPSEEK_REASONER_BLOCKED = {"temperature", "top_p", "presence_penalty", "frequency_penalty", "top_k", "min_p", "repetition_penalty"}
+
+
+def detect_provider(base_url: str = "", model: str = "", explicit_provider: str = "") -> str:
+    exp = str(explicit_provider or "").strip().lower()
+    if exp in _PROVIDER_WHITELISTS:
+        return exp
+    url = str(base_url or "").strip().lower()
+    mdl = str(model or "").strip().lower()
+    if "anthropic" in url or "claude" in mdl:
+        return "claude"
+    if "deepseek" in url or "deepseek" in mdl:
+        return "deepseek"
+    if "generativelanguage.googleapis.com" in url or "gemini" in mdl:
+        return "gemini"
+    if re.match(r"^https?://api\.openai\.com(/|$)", url):
+        return "openai"
+    return "custom"
+
+
+def _apply_sampling_extras(body: dict[str, Any], sampling: Any, *, base_url: str = "", model: str = "", provider: str = "") -> list[str]:
+    """把预设里的可选采样参数并进请求体，并按渠道白名单裁剪不兼容键。返回被过滤的键列表。"""
+    if isinstance(sampling, dict):
+        for key in ("top_k", "seed"):
+            raw = sampling.get(key)
+            if raw is None or raw == "":
+                continue
+            try:
+                body[key] = int(raw)
+            except (TypeError, ValueError):
+                continue
+        for key in ("min_p", "repetition_penalty", "frequency_penalty", "presence_penalty"):
+            raw = sampling.get(key)
+            if raw is None or raw == "":
+                continue
+            try:
+                body[key] = float(raw)
+            except (TypeError, ValueError):
+                continue
+        stops = sampling.get("stop") if sampling.get("stop") is not None else sampling.get("stop_strings")
+        if isinstance(stops, list):
+            clean_stops = [str(s).strip() for s in stops if str(s or "").strip()][:16]
+            if clean_stops:
+                body["stop"] = clean_stops
+        elif isinstance(stops, str) and stops.strip():
+            clean_stops = [s.strip() for s in re.split(r"[\r\n,]+", stops) if s.strip()][:16]
+            if clean_stops:
+                body["stop"] = clean_stops
+
+    prov = detect_provider(base_url, model or str(body.get("model") or ""), provider)
+    mdl_lower = str(model or body.get("model") or "").strip().lower()
+    is_ds_reasoner = prov == "deepseek" and ("deepseek-reasoner" in mdl_lower or "reasoner" in mdl_lower)
+    allow = _PROVIDER_WHITELISTS.get(prov)
+    if prov == "claude" and "stop" in body:
+        body["stop_sequences"] = body.pop("stop")
+    filtered: list[str] = []
+    sampling_keys = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "frequency_penalty", "presence_penalty", "seed", "max_tokens", "stop", "stop_sequences")
+    for k in sampling_keys:
+        if k not in body:
             continue
-        try:
-            body[key] = int(raw) if key == "top_k" else float(raw)
-        except (TypeError, ValueError):
-            continue
+        if is_ds_reasoner and k in _DEEPSEEK_REASONER_BLOCKED:
+            body.pop(k, None)
+            filtered.append(k)
+        elif allow is not None and k not in allow:
+            body.pop(k, None)
+            filtered.append(k)
+    return filtered
 
 
 def stream_completion(
@@ -758,7 +869,11 @@ def stream_completion(
     }
     if max_tokens > 0:
         body["max_tokens"] = max(64, min(1_000_000, max_tokens))
-    _apply_sampling_extras(body, samp)
+    merged_samp = dict(samp)
+    for extra_k in ("min_p", "top_k", "repetition_penalty", "presence_penalty", "frequency_penalty", "seed", "stop_strings"):
+        if extra_k not in merged_samp and extra_k in ep:
+            merged_samp[extra_k] = ep[extra_k]
+    _apply_sampling_extras(body, merged_samp, base_url=ep["base_url"], model=model, provider=str(ep.get("provider") or ""))
     if isinstance(samp.get("reasoning_effort"), str) and samp["reasoning_effort"].strip():
         body["reasoning_effort"] = samp["reasoning_effort"].strip()
     if preset_tools:
@@ -1133,7 +1248,11 @@ def complete_once(
     }
     if max_tokens > 0:
         body["max_tokens"] = max(64, min(1_000_000, max_tokens))
-    _apply_sampling_extras(body, samp)
+    merged_samp = dict(samp)
+    for extra_k in ("min_p", "top_k", "repetition_penalty", "presence_penalty", "frequency_penalty", "seed", "stop_strings"):
+        if extra_k not in merged_samp and extra_k in ep:
+            merged_samp[extra_k] = ep[extra_k]
+    _apply_sampling_extras(body, merged_samp, base_url=ep["base_url"], model=model, provider=str(ep.get("provider") or ""))
     proxy_kw = net_proxy.httpx_kwargs(url, mode=ep["proxy_mode"], proxy_url=ep["proxy_url"])
     timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)
     make_client = client_factory or (lambda: httpx.Client(timeout=timeout, **proxy_kw))
@@ -1168,23 +1287,28 @@ def export_mobile_api_config(bridge: Any = None) -> dict[str, Any]:
 
 
 def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> dict[str, Any]:
-    """向服务商 /models 接口拉取当前 Key 可调用的模型列表（不落盘，不污染伙伴模式）。"""
+    """向服务商 /models 接口拉取当前 Key 可调用的模型列表（复用代理配置，不落盘不污染伙伴模式）。"""
     body = payload if isinstance(payload, dict) else {}
     use_companion = body.get("use_companion_api")
-    base_url = str(body.get("base_url") or "").strip().rstrip("/")
+    base_url = str(body.get("base_url") or "").strip()
     api_key = str(body.get("api_key") or "").strip()
+    cfg = _load_raw_config()
+    proxy_mode = str(cfg.get("proxy_mode") or "system").strip()
+    proxy_url = str(cfg.get("proxy_url") or "").strip()
 
     if use_companion is True or (use_companion is None and not base_url and not api_key):
         ep = resolve_endpoint(bridge=bridge)
-        base_url = str(ep.get("base_url") or "").strip().rstrip("/")
+        base_url = str(ep.get("base_url") or "").strip()
         api_key = str(ep.get("api_key") or "").strip()
+        proxy_mode = str(ep.get("proxy_mode") or proxy_mode).strip()
+        proxy_url = str(ep.get("proxy_url") or proxy_url).strip()
     else:
         if not base_url:
-            cfg = _load_raw_config()
-            base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
+            base_url = str(cfg.get("base_url") or "").strip()
         if not api_key:
-            api_key = _read_secret_key()
+            api_key = str(_load_secret().get("api_key") or "").strip()
 
+    base_url = re.sub(r"/chat/completions/?$", "", base_url, flags=re.IGNORECASE).rstrip("/")
     if not base_url:
         return {"ok": False, "error": "请先填写 API 地址", "models": []}
     if not api_key:
@@ -1198,8 +1322,9 @@ def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> di
     if "opencode.ai" in base_url.lower():
         headers["x-opencode-session"] = "veyra"
 
+    proxy_kw = net_proxy.httpx_kwargs(url, mode=proxy_mode, proxy_url=proxy_url)
     try:
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=15.0, **proxy_kw) as client:
             resp = client.get(url, headers=headers)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"连接失败：{exc}", "models": []}
@@ -1213,16 +1338,21 @@ def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> di
     except Exception:  # noqa: BLE001
         return {"ok": False, "error": "接口返回的不是有效 JSON", "models": []}
 
-    raw_items = data.get("data") if isinstance(data, dict) else data
-    if not isinstance(raw_items, list) and isinstance(data, dict):
-        raw_items = data.get("models")
+    raw_items: Any = None
+    if isinstance(data, list):
+        raw_items = data
+    elif isinstance(data, dict):
+        for field in ("data", "models", "result"):
+            if isinstance(data.get(field), list):
+                raw_items = data.get(field)
+                break
     if not isinstance(raw_items, list):
         return {"ok": False, "error": "接口未返回模型列表", "models": []}
 
     seen: set[str] = set()
     models: list[str] = []
     for item in raw_items:
-        mid = item if isinstance(item, str) else (item.get("id") or item.get("name") if isinstance(item, dict) else "")
+        mid = item if isinstance(item, str) else (item.get("id") or item.get("model") or item.get("name") if isinstance(item, dict) else "")
         clean = str(mid or "").strip()
         if clean and clean not in seen:
             seen.add(clean)

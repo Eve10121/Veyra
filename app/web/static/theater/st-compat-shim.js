@@ -242,10 +242,13 @@
     USER_MESSAGE_RENDERED: 'user_message_rendered',
     CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
     MESSAGE_SENT: 'message_sent',
+    MESSAGE_RECEIVED: 'message_received',
     GENERATION_STARTED: 'generation_started',
     GENERATION_ENDED: 'generation_ended',
+    GENERATION_STOPPED: 'generation_stopped',
     MESSAGE_SWIPED: 'message_swiped',
     MESSAGE_EDITED: 'message_edited',
+    MESSAGE_UPDATED: 'message_updated',
     MESSAGE_DELETED: 'message_deleted',
   });
 
@@ -1290,6 +1293,8 @@
       return Array.from(extensionPrompts.values());
     }
 
+    const DEFAULT_QUIET_TIMEOUT_MS = 60000;
+
     async function generateRaw(opts) {
       const options = opts || {};
       const msgs = [];
@@ -1313,22 +1318,80 @@
         sampling.max_tokens = Number(options.responseLength);
       }
 
-      if (typeof host.completeFn === 'function') {
-        return String(await host.completeFn(msgs, sampling) || '');
-      }
-      if (typeof fetch === 'function') {
-        const resp = await fetch('/api/theater/chat/complete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: msgs, sampling }),
-        });
-        const data = await resp.json();
-        if (!resp.ok || data.ok === false) {
-          throw new Error(data.error || `生成失败（HTTP ${resp.status}）`);
+      const timeoutMs = Math.max(1000, Math.min(180000, Number(options.timeoutMs) || DEFAULT_QUIET_TIMEOUT_MS));
+      const ctrl = new AbortController();
+      const extSignal = options.signal;
+      let onExtAbort = null;
+      if (extSignal) {
+        if (extSignal.aborted) {
+          const err = new Error('静默生成已取消');
+          err.name = 'AbortError';
+          throw err;
         }
-        return String(data.text || '');
+        onExtAbort = () => ctrl.abort();
+        extSignal.addEventListener('abort', onExtAbort, { once: true });
       }
-      throw new Error('当前环境不支持 generateRaw');
+      let timer = null;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`静默生成超时（${Math.round(timeoutMs / 1000)}s）`);
+          err.name = 'TimeoutError';
+          reject(err);
+          ctrl.abort();
+        }, timeoutMs);
+      });
+
+      const cleanup = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (extSignal && onExtAbort) extSignal.removeEventListener('abort', onExtAbort);
+      };
+
+      try {
+        if (typeof host.completeFn === 'function') {
+          const text = await Promise.race([
+            Promise.resolve(host.completeFn(msgs, sampling, { signal: ctrl.signal, timeoutMs })),
+            timeoutPromise,
+          ]);
+          return String(text || '');
+        }
+        if (typeof fetch === 'function') {
+          const runFetch = async () => {
+            const resp = await fetch('/api/theater/chat/complete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ messages: msgs, sampling }),
+              signal: ctrl.signal,
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.ok === false) {
+              throw new Error(data.error || `生成失败（HTTP ${resp.status}）`);
+            }
+            return String(data.text || '');
+          };
+          return await Promise.race([runFetch(), timeoutPromise]);
+        }
+        throw new Error('当前环境不支持 generateRaw');
+      } finally {
+        cleanup();
+      }
+    }
+
+    async function generateQuietPrompt(promptOrOpts, systemPrompt, skipWIAN, responseLength) {
+      if (promptOrOpts && typeof promptOrOpts === 'object') {
+        return generateRaw({
+          prompt: promptOrOpts.quietPrompt || promptOrOpts.prompt || '',
+          systemPrompt: promptOrOpts.systemPrompt || '',
+          responseLength: promptOrOpts.responseLength,
+          prefill: promptOrOpts.prefill,
+          timeoutMs: promptOrOpts.timeoutMs,
+          signal: promptOrOpts.signal,
+        });
+      }
+      return generateRaw({
+        prompt: String(promptOrOpts || ''),
+        systemPrompt: typeof systemPrompt === 'string' ? systemPrompt : '',
+        responseLength: Number.isFinite(Number(responseLength)) ? Number(responseLength) : undefined,
+      });
     }
 
     async function runGenerateInterceptors(interceptorNames, type) {
@@ -1407,6 +1470,7 @@
       saveSettingsDebounced,
       setExtensionPrompt,
       generateRaw,
+      generateQuietPrompt,
       substituteParams,
       executeSlashCommandsWithOptions: async (command, options) => {
         const rawCmd = String(command == null ? '' : command).trim();
@@ -1508,9 +1572,33 @@
             store[key] = val;
             mutated = true;
           },
+          flushVar: (key, scope) => {
+            const sess = host.activeSession;
+            if (!sess || typeof sess !== 'object') return;
+            if (!sess.chat_metadata || typeof sess.chat_metadata !== 'object') return;
+            const field = scope === 'global' ? 'global_variables' : 'variables';
+            if (key) {
+              if (sess.chat_metadata[field] && typeof sess.chat_metadata[field] === 'object') {
+                delete sess.chat_metadata[field][key];
+                mutated = true;
+              }
+            } else {
+              sess.chat_metadata[field] = {};
+              mutated = true;
+            }
+          },
           onEcho: opt.onEcho || host.onEcho,
           onSetInput: opt.onSetInput || host.onSetInput,
           onSend: opt.onSend || host.onSend,
+          onTrigger: opt.onTrigger || host.onTrigger,
+          onButtons: opt.onButtons || host.onButtons,
+          onInput: opt.onInput || host.onInput,
+          onPopup: opt.onPopup || host.onPopup,
+          onSys: opt.onSys || host.onSys,
+          onDel: opt.onDel || host.onDel,
+          countTokens: opt.countTokens || host.countTokens,
+          isGenerating: opt.isGenerating || host.isGenerating,
+          onGenerate: opt.onGenerate || host.onGenerate,
           onUnsupported: opt.onUnsupported || host.onUnsupportedSlash,
         });
         if (mutated) saveMetadataDebounced();
