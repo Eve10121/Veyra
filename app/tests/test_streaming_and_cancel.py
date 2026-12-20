@@ -196,7 +196,7 @@ async def test_describe_images_suspends_stream_sink(make_settings):
         async def aclose(self):
             return None
 
-    settings = make_settings(vision_describe=True)
+    settings = make_settings(vision_describe=True, vision_model="vision-test-model")
     vision = DummyVision()
     agent = Agent(settings, vision, vision_llm=vision)
 

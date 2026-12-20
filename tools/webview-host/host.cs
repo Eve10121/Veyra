@@ -139,6 +139,13 @@ static class Program
     static extern IntPtr GetForegroundWindow();
 
     static StreamWriter Log;
+    // ToolStripDropDownMenu restores DefaultPadding when it recalculates layout.
+    // Keep the last item clear of the scroll boundary; count this space in the spacers.
+    sealed class TrayMenuStrip : ContextMenuStrip
+    {
+        protected override Padding DefaultPadding { get { return new Padding(0, 2, 0, 2); } }
+    }
+
     static NotifyIcon Tray;
     static ContextMenuStrip TrayMenu;
     static PetWindow.PetMenuRenderer TrayMenuRenderer;
@@ -686,7 +693,7 @@ static class Program
         var item = new ToolStripMenuItem(text);
         item.AutoSize = false;
         item.Size = new Size(width, height);
-        item.Margin = new Padding(0);
+        item.Margin = Padding.Empty;
         item.Tag = new PetWindow.PetMenuTag
         {
             Action = action,
@@ -723,22 +730,45 @@ static class Program
         int sepH = Math.Max(10, (int)Math.Round(11f * scale));
 
         PetWindow.PetMenuRenderer renderer = new PetWindow.PetMenuRenderer(scale);
-        ContextMenuStrip menu = new ContextMenuStrip();
+        ContextMenuStrip menu = new TrayMenuStrip();
         menu.Renderer = renderer;
         menu.ShowImageMargin = false;
         menu.ShowCheckMargin = false;
         menu.AutoSize = false;
-        menu.Padding = new Padding(pad);
+        menu.LayoutStyle = ToolStripLayoutStyle.VerticalStackWithOverflow;
+        menu.Padding = new Padding(0, 2, 0, 2);
         menu.BackColor = PetWindow.PetMenuRenderer.MenuBack;
         menu.DropShadowEnabled = true;
 
         ToolStripMenuItem startup = null;
         ToolStripMenuItem restart = null;
+        ToolStripMenuItem firstItem = TrayItem("显示窗口", "show", "", itemW, itemH, false, false);
+        bool aligningWidths = false;
+        Action alignWidths = delegate
+        {
+            if (aligningWidths || menu.IsDisposed || menu.Disposing) return;
+            int left = Math.Max(0, firstItem.Bounds.Left);
+            int innerW = Math.Max(1, menu.ClientSize.Width - left * 2);
+            // Changing an item's width can trigger another LayoutCompleted.
+            aligningWidths = true;
+            try
+            {
+                foreach (ToolStripItem item in menu.Items)
+                {
+                    if (item.Width != innerW) item.Width = innerW;
+                }
+            }
+            finally { aligningWidths = false; }
+        };
+        int totalItemsHeight = menu.Padding.Vertical;
         menu.HandleCreated += delegate { PetWindow.ApplyMenuDwm(menu, renderer); };
         menu.Opening += delegate
         {
             renderer.HoveredItem = null;
             menu.Cursor = Cursors.Default;
+            Size fixedSize = new Size(itemW, totalItemsHeight);
+            if (menu.Size != fixedSize) menu.Size = fixedSize;
+            alignWidths();
             if (startup != null) startup.Checked = StartupEnabled();
             if (restart != null)
             {
@@ -757,7 +787,7 @@ static class Program
         menu.MouseMove += delegate(object s, MouseEventArgs me)
         {
             ToolStripItem hit = menu.GetItemAt(me.Location);
-            if (hit is ToolStripSeparator) hit = null;
+            if (!(hit is ToolStripMenuItem)) hit = null;
             if (!ReferenceEquals(hit, renderer.HoveredItem))
             {
                 renderer.HoveredItem = hit;
@@ -781,9 +811,17 @@ static class Program
             menu.Invalidate();
         };
 
-        ToolStripMenuItem show = TrayItem("显示窗口", "show", "", itemW, itemH, false, false);
-        show.Click += delegate { OpenWindow(form); };
-        menu.Items.Add(show);
+        Func<ToolStripLabel> spacer = delegate
+        {
+            return new ToolStripLabel("")
+            {
+                AutoSize = false, Size = new Size(itemW, pad - menu.Padding.Top),
+                Margin = Padding.Empty, Padding = Padding.Empty, Enabled = false
+            };
+        };
+        menu.Items.Add(spacer());
+        firstItem.Click += delegate { OpenWindow(form); };
+        menu.Items.Add(firstItem);
 
         ToolStripMenuItem reload = TrayItem("重新载入页面", "reload", null, itemW, itemH, false, false);
         reload.Click += delegate
@@ -817,7 +855,7 @@ static class Program
         ToolStripSeparator separator = new ToolStripSeparator();
         separator.AutoSize = false;
         separator.Size = new Size(itemW, sepH);
-        separator.Margin = new Padding(0);
+        separator.Margin = Padding.Empty;
         menu.Items.Add(separator);
 
         bool canRestart = RestartAvailable();
@@ -834,13 +872,14 @@ static class Program
         ToolStripMenuItem quit = TrayItem("退出", "quit", null, itemW, itemH, true, false);
         quit.Click += delegate { Quit(form, true); };
         menu.Items.Add(quit);
+        menu.Items.Add(spacer());
 
-        int totalItemsHeight = 0;
         foreach (ToolStripItem item in menu.Items)
         {
             totalItemsHeight += item.Height;
         }
-        menu.Size = new Size(itemW + pad * 2, totalItemsHeight + pad * 2);
+        menu.LayoutCompleted += delegate { alignWidths(); };
+        menu.Size = new Size(itemW, totalItemsHeight);
 
         TrayMenu = menu;
         TrayMenuRenderer = renderer;

@@ -270,6 +270,7 @@ def test_m7a_daily_with_bridge_runs_in_background_and_sync_stays_compatible():
         mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
         mock.patch.object(module, "_share_shot", return_value=""),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch("services.game_queue.record_external_run"),
     ):
         with game_lock.turn_scope("bg-m7a"):
             t0 = time.monotonic()

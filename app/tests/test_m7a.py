@@ -329,6 +329,7 @@ def test_m7a_daily_defaults_to_main_task():
         mock.patch.object(module, "set_pid"),
         mock.patch.object(module, "release"),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch.object(game_queue, "record_external_run"),
     ):
         text = module.m7a_daily("", ctx=_Ctx({"m7a_dir": str(folder), "shot_after_run": False}))
 
@@ -365,6 +366,7 @@ def test_m7a_daily_reports_step_failure_from_frames():
         mock.patch.object(module, "set_pid"),
         mock.patch.object(module, "release"),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch.object(game_queue, "record_external_run"),
     ):
         text = module.m7a_daily("", ctx=_Ctx({"m7a_dir": str(folder), "shot_after_run": False}))
 
@@ -403,6 +405,7 @@ def test_m7a_daily_same_turn_blocks_second_launch():
         mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
         mock.patch.object(module, "_share_shot", return_value=""),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch.object(game_queue, "record_external_run"),
     ):
         with game_lock.turn_scope("turn-same"):
             first = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
@@ -491,6 +494,7 @@ def test_m7a_daily_then_game_queue_run_same_turn_is_blocked():
         mock.patch.object(module, "_share_shot", return_value=""),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
         mock.patch.object(game_queue, "QUEUE", mgr),
+        mock.patch.object(game_queue, "record_external_run"),
     ):
         with game_lock.turn_scope("turn-queue"):
             daily_text = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
@@ -520,6 +524,7 @@ def test_m7a_daily_new_turn_can_run_again():
         mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
         mock.patch.object(module, "_share_shot", return_value=""),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch.object(game_queue, "record_external_run"),
     ):
         with game_lock.turn_scope("turn-1"):
             first = module.m7a_daily("", ctx=_failing_daily_ctx(folder))
@@ -555,6 +560,7 @@ def test_m7a_daily_nonzero_but_record_completed_reports_real_status():
         mock.patch.object(module, "_status_json", return_value={"first_run_completed": True, "game_path_exists": True}),
         mock.patch.object(module, "_share_shot", return_value=""),
         mock.patch.object(module, "run_json_events", side_effect=fake_run),
+        mock.patch.object(game_queue, "record_external_run"),
     ):
         with game_lock.turn_scope("turn-status"):
             text = module.m7a_daily("", ctx=_failing_daily_ctx(folder))

@@ -240,7 +240,7 @@ class Settings:
 
     # —— 看图（可指向另一家供应商）——
     vision_enabled: bool = True
-    vision_detail: str = "auto"
+    vision_detail: str = "high"
     vision_base_url: str = ""
     vision_api_key: str = ""
     # 阶段一：对话里让她自己决定什么时候看一眼屏幕
@@ -468,7 +468,7 @@ class Settings:
             vlm_image_width=_int(env, "VLM_IMAGE_WIDTH", 720),
             vision_describe=_bool(env, "VISION_DESCRIBE", True),
             vision_enabled=_bool(env, "VISION_ENABLED", True),
-            vision_detail=_str(env, "VISION_DETAIL", "auto"),
+            vision_detail=_str(env, "VISION_DETAIL", "high"),
             vision_base_url=_str(env, "VISION_BASE_URL"),
             vision_api_key=_str(env, "VISION_API_KEY"),
             screen_tool=_bool(env, "SCREEN_TOOL", True),

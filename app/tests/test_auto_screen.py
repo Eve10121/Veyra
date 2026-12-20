@@ -166,3 +166,22 @@ async def test_plain_chat_does_not_capture(make_settings):
     await harness.send("今天吃什么")
 
     assert phone.captures == 0
+
+
+async def test_event_broadcast_does_not_trigger_pre_actions(make_settings):
+    """扩展事件播报里的「截图」「打开」是结果摘要，不是主人操作指令。"""
+    phone = FakePhone()
+    llm = CountingLLM()
+    harness = build(make_settings, llm, phone)
+
+    await harness.send("（事件·明日方舟日常）日常跑完了……（截图已经发到聊天里了）")
+
+    assert phone.captures == 0
+    assert phone.launches == []
+    assert harness.channel.images == []
+
+    await harness.send("（事件·扩展）已经打开明日方舟并启动模拟器，顺便截图")
+
+    assert phone.captures == 0
+    assert phone.launches == []
+    assert harness.channel.images == []

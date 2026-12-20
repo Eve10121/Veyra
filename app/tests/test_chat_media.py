@@ -60,10 +60,15 @@ def test_decode_images_saves_refs():
         data_url = "data:image/png;base64," + base64.b64encode(PNG).decode("ascii")
         blocks, refs = _decode_images([data_url])
         assert len(blocks) == 1
+        assert blocks[0]["image_url"]["detail"] == "high"
         assert len(refs) == 1
         path = chat_media.resolve(refs[0]["id"])
         assert path is not None
         assert path.read_bytes() == PNG
+
+        low_blocks, low_refs = _decode_images([data_url], detail="low")
+        assert low_blocks[0]["image_url"]["detail"] == "low"
+        refs.extend(low_refs)
     finally:
         chat_media.MEDIA_DIR = old
         for ref in refs:
@@ -73,6 +78,19 @@ def test_decode_images_saves_refs():
                     path.unlink()
                 except OSError:
                     pass
+
+
+def test_settings_vision_detail_defaults_high_and_env_overrides():
+    from agent_core.config import Settings
+
+    assert Settings(api_key="sk-test-1234567890").vision_detail == "high"
+    assert Settings.from_env({"DEEPSEEK_API_KEY": "sk-test-1234567890"}).vision_detail == "high"
+    assert (
+        Settings.from_env(
+            {"DEEPSEEK_API_KEY": "sk-test-1234567890", "VISION_DETAIL": "low"}
+        ).vision_detail
+        == "low"
+    )
 
 
 def test_history_includes_media_urls():

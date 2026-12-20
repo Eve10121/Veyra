@@ -5014,7 +5014,8 @@ static class PetWindow
             bool isDanger = tag != null && tag.IsDanger;
             if (IsHot(e.Item))
             {
-                RectangleF rect = new RectangleF(2f, 1f, e.Item.Width - 4f, e.Item.Height - 2f);
+                float insetX = Math.Max(5f, (float)Math.Round(6f * _scale));
+                RectangleF rect = new RectangleF(insetX, 1f, e.Item.Width - insetX * 2f, e.Item.Height - 2f);
                 float r = Math.Max(5f, 6.5f * _scale);
                 Color fill = isDanger
                     ? (e.Item.Pressed ? DangerPressedBg : DangerHoverBg)
@@ -5040,7 +5041,7 @@ static class PetWindow
             var tag = e.Item.Tag as PetMenuTag;
             bool selected = IsHot(e.Item);
             bool isDanger = tag != null && tag.IsDanger;
-            int padX = Math.Max(10, (int)Math.Round(12f * _scale));
+            int padX = Math.Max(12, (int)Math.Round(14f * _scale));
             int w = e.Item.Width;
             int h = e.Item.Height;
 

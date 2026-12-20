@@ -20,6 +20,8 @@ import subprocess
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +34,28 @@ from services import game_lock
 from services import game_reports
 
 logger = logging.getLogger("game_queue")
+
+# 队列线程正在执行某一款游戏时置位：扩展日常工具据此跳过自己的「外部运行」回写，
+# 避免队列和扩展各写一条战报 / 各做一次收尾。
+_QUEUE_CALL_DEPTH: ContextVar[int] = ContextVar("game_queue_internal_call_depth", default=0)
+
+
+def in_queue_call() -> bool:
+    """当前是否处于 game_queue 内部调用扩展工具的上下文中。"""
+    try:
+        return int(_QUEUE_CALL_DEPTH.get() or 0) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@contextmanager
+def queue_internal_scope():
+    """标记当前上下文属于队列内部执行（支持嵌套）。"""
+    token = _QUEUE_CALL_DEPTH.set(int(_QUEUE_CALL_DEPTH.get() or 0) + 1)
+    try:
+        yield
+    finally:
+        _QUEUE_CALL_DEPTH.reset(token)
 
 CATALOG_DIR: Path = ASSETS_DIR / "games"
 STATE_FILE: Path = CONFIG_DIR / "games_state.json"
@@ -228,10 +252,16 @@ def _read_raw_state(state_file: Path | None = None) -> dict[str, Any]:
     games_map = data.get("games")
     if not isinstance(games_map, dict):
         games_map = {}
+    auto_cleanup = data.get("auto_cleanup")
+    if auto_cleanup is None:
+        # 兼容旧配置 / 用户口头叫法 auto_close
+        auto_cleanup = data.get("auto_close", True)
+    auto_cleanup = bool(auto_cleanup)
     return {
         "reset_hour": reset_hour,
         "auto_scanned": bool(data.get("auto_scanned", False)),
-        "auto_cleanup": bool(data.get("auto_cleanup", True)),
+        "auto_cleanup": auto_cleanup,
+        "auto_close": auto_cleanup,
         "games": games_map,
     }
 
@@ -239,8 +269,10 @@ def _read_raw_state(state_file: Path | None = None) -> dict[str, Any]:
 def _write_raw_state(state: dict[str, Any], state_file: Path | None = None) -> None:
     path = Path(state_file) if state_file is not None else STATE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(state)
+    payload.pop("auto_close", None)  # 只落盘规范键 auto_cleanup
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
 
 
@@ -269,10 +301,12 @@ def _sync_extension_entries(state: dict[str, Any], catalog: dict[str, dict[str, 
             "last_done_date": "",
         }
         next_order += 1
+    auto_cleanup = bool(state.get("auto_cleanup", state.get("auto_close", True)))
     return {
         "reset_hour": state["reset_hour"],
         "auto_scanned": bool(state.get("auto_scanned", False)),
-        "auto_cleanup": bool(state.get("auto_cleanup", True)),
+        "auto_cleanup": auto_cleanup,
+        "auto_close": auto_cleanup,
         "games": games_map,
     }
 
@@ -689,6 +723,7 @@ def save_queue_order(
     *,
     reset_hour: int | None = None,
     auto_cleanup: bool | None = None,
+    auto_close: bool | None = None,
     state_file: Path | None = None,
     catalog_dir: Path | None = None,
 ) -> tuple[bool, str]:
@@ -701,6 +736,8 @@ def save_queue_order(
                 state["reset_hour"] = max(0, min(23, int(reset_hour)))
             except (TypeError, ValueError):
                 return False, "每日刷新小时必须是 0 到 23 的整数。"
+        if auto_cleanup is None and auto_close is not None:
+            auto_cleanup = auto_close
         if auto_cleanup is not None:
             state["auto_cleanup"] = bool(auto_cleanup)
         games_map = state["games"]
@@ -734,6 +771,172 @@ def mark_done_today(
             entry["last_done_date"] = day
             _write_raw_state(state, state_file)
         return day
+
+
+def _resolve_managed_game_id(
+    query: str, state: dict[str, Any], cat: dict[str, dict[str, Any]]
+) -> str:
+    """把扩展里的锁名（arknights/starrail/...）或别名统一成管家里的 game_id。"""
+    raw = str(query or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    for item in cat.values():
+        names = {
+            str(item.get("id") or "").lower(),
+            str(item.get("lock_game") or "").lower(),
+            str(item.get("name") or "").lower(),
+            *(str(alias).lower() for alias in item.get("aliases") or []),
+        }
+        if low in names:
+            return str(item["id"])
+    for gid, entry in (state.get("games") or {}).items():
+        if str(gid).lower() == low:
+            return str(gid)
+        if isinstance(entry, dict) and str(entry.get("name") or "").lower() == low:
+            return str(gid)
+    return resolve_game_id(raw, list(cat.values())) or raw
+
+
+def _time_text(value: Any, fallback: datetime) -> str:
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    text = str(value or "").strip()
+    return text or fallback.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _time_datetime(value: Any, fallback: datetime) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text[:26], fmt)
+        except ValueError:
+            continue
+    return fallback
+
+
+def _queue_is_running() -> bool:
+    try:
+        check = getattr(QUEUE, "is_running", None)
+        if callable(check):
+            return bool(check())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        status = QUEUE.status()
+        if isinstance(status, dict) and status.get("running"):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return bool(getattr(QUEUE, "_running", False))
+
+
+def _external_cleanup_fn() -> Callable[..., list[str]]:
+    fn = getattr(QUEUE, "_cleanup_fn", None)
+    if fn is None or fn is _DEFAULT_CLEANUP_FN:
+        return _cleanup_after_game
+    return fn
+
+
+def record_external_run(
+    game_id: str,
+    *,
+    ok: bool,
+    summary: str,
+    started_at: Any = None,
+    finished_at: Any = None,
+    duration_s: float = 0.0,
+    exit_code: int = 0,
+    tail_logs: Any = None,
+    error: str = "",
+    run_cleanup: bool = True,
+) -> dict[str, Any]:
+    """对话里直接触发扩展日常工具后的统一收口（写战报 / 标完成 / 自动收尾）。
+
+    只在非 game_queue 内部调用时生效：队列自己已经完整写过战报、标过完成并做过
+    收尾，若扩展在队列内部再调一次会重复写两条战报。
+    """
+    if in_queue_call():
+        logger.debug("队列内部调用扩展日常，跳过外部运行回写：%s", game_id)
+        return {}
+    raw_id = str(game_id or "").strip()
+    if not raw_id:
+        return {}
+    cat = catalog_map()
+    state = load_state()
+    gid = _resolve_managed_game_id(raw_id, state, cat)
+    entry = (state.get("games") or {}).get(gid) or {}
+    manifest = _manifest_for_entry(gid, entry, cat)
+    name = str((manifest or {}).get("name") or entry.get("name") or gid)
+
+    now = datetime.now()
+    finished_dt = _time_datetime(finished_at, now)
+    started_dt = _time_datetime(started_at, finished_dt)
+    try:
+        duration = float(duration_s or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration <= 0.0 and started_at is not None and finished_at is not None:
+        duration = max(0.0, (finished_dt - started_dt).total_seconds())
+    bdate = business_date(now=finished_dt, reset_hour=state.get("reset_hour"))
+
+    report_path: Path | None = None
+    try:
+        report_path = game_reports.save_report(
+            {
+                "game_id": gid,
+                "name": name,
+                "business_date": bdate,
+                "started_at": _time_text(started_dt, finished_dt),
+                "finished_at": _time_text(finished_dt, finished_dt),
+                "duration_s": duration,
+                "ok": bool(ok),
+                "exit_code": exit_code,
+                "summary": summary,
+                "tail_logs": tail_logs or [],
+                "error": error,
+            },
+            now=finished_dt,
+        )
+    except Exception:  # noqa: BLE001 - 战报写失败不能影响对话结果
+        logger.warning("记录外部游戏运行战报失败（%s）", gid, exc_info=True)
+
+    if ok:
+        try:
+            mark_done_today(gid, now=finished_dt)
+        except Exception:  # noqa: BLE001
+            logger.warning("标记外部游戏运行完成失败（%s）", gid, exc_info=True)
+
+    cleaned: list[str] = []
+    auto_close = bool(state.get("auto_cleanup", state.get("auto_close", True)))
+    if run_cleanup and auto_close and not _queue_is_running() and manifest is not None:
+        try:
+            emu, _adb = _effective_emulator(manifest, entry)
+            cleaned = list(
+                _external_cleanup_fn()(
+                    manifest, entry, shutdown_emulator=bool(emu)
+                )
+                or []
+            )
+            if cleaned:
+                logger.info(
+                    "外部运行结束自动收尾（%s），已关闭：%s",
+                    gid,
+                    "、".join(cleaned),
+                )
+        except Exception:  # noqa: BLE001 - 收尾失败绝不能影响战报与返回
+            logger.debug("外部运行自动收尾异常（%s）", gid, exc_info=True)
+
+    return {
+        "game_id": gid,
+        "report": str(report_path) if report_path is not None else "",
+        "marked_done": bool(ok),
+        "cleaned": cleaned,
+    }
 
 
 def _is_entry_installed(manifest: dict[str, Any], entry: dict[str, Any], ext_map: dict[str, Any]) -> bool:
@@ -1104,7 +1307,8 @@ def _run_extension_adapter(manifest: dict[str, Any]) -> RunResult:
         )
 
     try:
-        raw = asyncio.run(target_tool.call({}))
+        with queue_internal_scope():
+            raw = asyncio.run(target_tool.call({}))
     except Exception as exc:  # noqa: BLE001
         return RunResult(
             ok=False,
@@ -1410,6 +1614,9 @@ def _cleanup_after_game(
     if closed:
         logger.info("游戏 %s 跑完自动收尾，已关闭：%s", manifest.get("id"), "、".join(closed))
     return closed
+
+
+_DEFAULT_CLEANUP_FN = _cleanup_after_game
 
 
 class GenericGameRunner:
@@ -1825,6 +2032,10 @@ class GameQueueManager:
         with self._lock:
             self._default_proactive = proactive
 
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
     def run_single(self, game_id: str, *, force: bool = True, proactive: Any = None, sync: bool = False) -> tuple[bool, str]:
         return self.start([game_id], force=force, proactive=proactive, sync=sync)
 
@@ -1916,7 +2127,8 @@ class GameQueueManager:
                         error="reentry_blocked",
                     )
                 else:
-                    result = self._execute_one(manifest, entry)
+                    with queue_internal_scope():
+                        result = self._execute_one(manifest, entry)
                 elapsed = round(time.monotonic() - t0, 1)
                 end_dt = self._now()
 
@@ -2118,6 +2330,7 @@ class GameQueueManager:
                 "reset_hour": state["reset_hour"],
                 "auto_scanned": bool(state.get("auto_scanned", False)),
                 "auto_cleanup": bool(state.get("auto_cleanup", True)),
+                "auto_close": bool(state.get("auto_cleanup", True)),
                 "done_today": done_today,
                 "total_in_queue": total_in_queue,
                 "live_logs": list(self._live_logs),
@@ -2193,12 +2406,12 @@ class GameQueueManager:
 
             if is_running:
                 status_badge = "running"
+            elif done_today:
+                status_badge = "done"
             elif not installed:
                 status_badge = "not_installed"
             elif item_needs_setup:
                 status_badge = "needs_setup"
-            elif done_today:
-                status_badge = "done"
             elif last_report and not last_report.get("ok"):
                 status_badge = "failed"
             else:

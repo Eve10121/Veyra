@@ -23,6 +23,7 @@ from typing import Any
 
 from services import bg_tasks
 from services import game_lock
+from services import game_queue
 
 logger = logging.getLogger("ext.okww")
 
@@ -616,6 +617,30 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
     def _worker(run_ctx, update_stage=None):
+        out_lines: list[str] = []
+        started_wall = datetime.now()
+
+        def _record_external(
+            ok: bool, text: str, exit_code: int, error: str = "", tail_logs=None
+        ) -> None:
+            """对话独立触发时回写管家（队列内部调用跳过，队列自己会写）。"""
+            if game_queue.in_queue_call():
+                return
+            try:
+                game_queue.record_external_run(
+                    "okww",
+                    ok=ok,
+                    summary=text,
+                    started_at=started_wall,
+                    finished_at=datetime.now(),
+                    duration_s=max(0.0, time.monotonic() - started),
+                    exit_code=exit_code,
+                    tail_logs=tail_logs if tail_logs is not None else out_lines,
+                    error=error,
+                )
+            except Exception:  # noqa: BLE001 - 回写失败不能影响日常结果
+                logger.debug("OKWW 外部运行回写失败", exc_info=True)
+
         if bridge is not None:
             try:
                 bridge.emit({"type": "event", "source": "okww", "text": f"开始跑鸣潮·{label}（{mode_note}），跑完发结果和截图"})
@@ -624,7 +649,6 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
         if callable(update_stage):
             update_stage("正在运行 OK-WW…")
         started = time.monotonic()
-        out_lines: list[str] = []
         proc: subprocess.Popen | None = None
         try:
             if bg_tasks.current_stopped():
@@ -655,6 +679,7 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                         tool="okww_daily",
                     )
                     _share_shot(run_ctx, conf)
+                    _record_external(False, timeout_text, -1, "timeout")
                     return {"text": timeout_text, "ok": False}
             else:
                 proc = subprocess.Popen(
@@ -690,6 +715,7 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                         tool="okww_daily",
                     )
                     _share_shot(run_ctx, conf)
+                    _record_external(False, timeout_text, -1, "timeout")
                     return {"text": timeout_text, "ok": False}
 
                 text_out = (stdout_bytes or b"").decode("utf-8", errors="replace")
@@ -715,6 +741,7 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                     status="success",
                     tool="okww_daily",
                 )
+                _record_external(True, result_text, 0)
                 return {"text": result_text, "ok": True}
 
             log_tail = _tail_log_lines(_log_file(root), max_lines=20)
@@ -728,6 +755,7 @@ def okww_daily(task: str = "daily", ctx: Any = None, sync: bool = False) -> str:
                 status="failed",
                 tool="okww_daily",
             )
+            _record_external(False, result_text, code, hint, log_tail or out_lines)
             return {"text": result_text, "ok": False}
         except Exception as exc:  # noqa: BLE001
             return {"text": f"启动 OK-WW 出错：{exc}", "ok": False}

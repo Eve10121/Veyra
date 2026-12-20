@@ -313,13 +313,14 @@ MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
-def _decode_images(raw) -> tuple[list[dict], list[dict]]:
+def _decode_images(raw, detail: str = "high") -> tuple[list[dict], list[dict]]:
     """把页面传来的 dataURL 列表转成模型要的 image block；坏的直接跳过。"""
     import base64
     import binascii
 
     from agent_core.images import sniff_mime, to_block
 
+    detail = str(detail or "high")
     blocks: list[dict] = []
     refs: list[dict] = []
     for item in (raw or [])[:MAX_IMAGES]:
@@ -335,7 +336,7 @@ def _decode_images(raw) -> tuple[list[dict], list[dict]]:
         if not data or len(data) > MAX_IMAGE_BYTES:
             continue
         mime = sniff_mime(data) or header[5:].split(";")[0]
-        blocks.append(to_block(data, mime))
+        blocks.append(to_block(data, mime, detail=detail))
         try:
             refs.append(chat_media.save(data, mime))
         except OSError:
@@ -381,7 +382,9 @@ def _decode_docs(raw) -> tuple[str, str, list[str]]:
 def send(handler) -> None:
     payload = read_json(handler)
     text = str(payload.get("text") or "").strip()
-    images, image_refs = _decode_images(payload.get("images"))
+    settings = getattr(getattr(handler, "bridge", None), "settings", None)
+    detail = str(getattr(settings, "vision_detail", "") or "high")
+    images, image_refs = _decode_images(payload.get("images"), detail=detail)
     doc_block, doc_chips, doc_errors = _decode_docs(payload.get("docs"))
     if not text and not images and not doc_block:
         json_reply(handler, {"error": "说点什么吧"}, 400)

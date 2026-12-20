@@ -69,8 +69,10 @@ async def test_agent_switches_model_only_with_image(make_settings):
 
 
 async def test_agent_uses_separate_vision_client(make_settings):
-    """配了独立视觉供应商时，带图的那一轮走它，文字仍走主模型。"""
-    settings = make_settings(rate_limit_seconds=0)
+    """配了独立视觉模型/供应商时，带图的那一轮先转述，再由主模型回话。"""
+    settings = make_settings(
+        rate_limit_seconds=0, vision_model="vision-test-model"
+    )
     main_llm = FakeLLM("普通回复", "哇好可爱的猫")
     vision_llm = FakeLLM("图里是一只猫")
 

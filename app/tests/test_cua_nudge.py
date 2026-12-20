@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import agent_setup
 from agent_core.engine import agent as agent_module
-from services import session_mode
+from services import session_mode, turn_guards
 
 
 class _Tools:
@@ -28,8 +28,12 @@ class _Self:
 
 
 class _Stim:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, extra_note: str = "") -> None:
         self.text = text
+        self.extra_note = extra_note
+
+
+EVENT_TEXT = "（事件·明日方舟日常）日常跑完了……（截图已经发到聊天里了）"
 
 
 def _install_fake_loop(reply: str):
@@ -89,3 +93,54 @@ async def test_cua_nudge_is_skipped_in_chat_mode():
         restore()
 
     assert len(seen[-1]) == 1
+
+
+async def test_event_broadcast_is_not_cua_view_only_and_skips_nudge():
+    """扩展事件播报（含「截图」字样）不是主人要截图，不触发 CUA 补话重跑。"""
+    assert turn_guards.cua_view_only(EVENT_TEXT) is False
+    seen, restore = _install_fake_loop("日常跑完了，截图我也发你了")
+    token = session_mode.set_current("work")
+    try:
+        agent_setup.enable_cua_nudge()
+        patched = agent_module.Agent._tool_loop
+        out = await patched(
+            _Self(),
+            _Stim(EVENT_TEXT),
+            [{"role": "user", "content": EVENT_TEXT}],
+            [],
+            actions=[],
+        )
+    finally:
+        session_mode.reset(token)
+        restore()
+
+    assert out == "日常跑完了，截图我也发你了"
+    assert len(seen) == 1, "事件播报不应被补话后二次重跑"
+    assert "你只是答应了，还没真的截" not in str(seen[-1])
+
+
+async def test_auto_shot_extra_note_skips_cua_nudge():
+    """渠道已自动附带截图提示时，不再催她截图。"""
+    seen, restore = _install_fake_loop("截图已经随这条消息发给你了")
+    token = session_mode.set_current("work")
+    note = (
+        "（系统提示：这条消息已经自动附带 1 张任务截图，会随你的回复一起发给主人。"
+        "你不需要调用截图工具，直接告诉主人结果并说明截图已附上即可，"
+        "不要说自己没有截图工具或无法截屏。）"
+    )
+    try:
+        agent_setup.enable_cua_nudge()
+        patched = agent_module.Agent._tool_loop
+        await patched(
+            _Self(),
+            _Stim("截图呢", extra_note=note),
+            [{"role": "user", "content": "截图呢"}],
+            [],
+            actions=[],
+        )
+    finally:
+        session_mode.reset(token)
+        restore()
+
+    assert len(seen) == 1, "自动附带截图提示时不应补话重跑"
+    assert "你只是答应了，还没真的截" not in str(seen[-1])

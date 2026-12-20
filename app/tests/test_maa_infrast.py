@@ -309,6 +309,7 @@ def test_maa_daily_reports_panel_disabled_steps_when_tasks_omitted():
         mock.patch.object(module, "set_pid"),
         mock.patch.object(module, "release"),
         mock.patch.object(module.subprocess, "Popen", return_value=_FakeProc()),
+        mock.patch("services.game_queue.record_external_run"),
     ):
         with game_lock.turn_scope("maa-1"):
             text = module.maa_daily("", ctx=_Ctx())

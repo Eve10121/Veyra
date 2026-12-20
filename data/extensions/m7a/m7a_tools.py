@@ -23,6 +23,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ if str(_APP) not in sys.path:
 
 from services import bg_tasks  # noqa: E402
 from services import chat_media  # noqa: E402
+from services import game_queue  # noqa: E402
 from services.child_events import run_json_events  # noqa: E402
 from services.game_lock import (  # noqa: E402
     cancel_run,
@@ -1072,6 +1074,27 @@ def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
     bridge = getattr(ctx, "bridge", None)
 
     def _worker(run_ctx, update_stage=None):
+        def _record_external(
+            ok: bool, text: str, exit_code: int, error: str = "", tail_logs=None
+        ) -> None:
+            """对话独立触发时回写管家（队列内部调用跳过，队列自己会写）。"""
+            if game_queue.in_queue_call():
+                return
+            try:
+                game_queue.record_external_run(
+                    "m7a",
+                    ok=ok,
+                    summary=text,
+                    started_at=datetime.fromtimestamp(started),
+                    finished_at=datetime.now(),
+                    duration_s=max(0.0, time.time() - started),
+                    exit_code=exit_code,
+                    tail_logs=tail_logs or [],
+                    error=error,
+                )
+            except Exception:  # noqa: BLE001 - 回写失败不能影响日常结果
+                logger.debug("M7A 外部运行回写失败", exc_info=True)
+
         try:
             if bridge is not None:
                 try:
@@ -1127,6 +1150,13 @@ def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                     status="timeout",
                     tool="m7a_daily",
                 )
+                _record_external(
+                    False,
+                    timeout_note,
+                    result.returncode if result.returncode is not None else -1,
+                    "timeout",
+                    result.tail,
+                )
                 return {"text": timeout_note, "ok": False}
 
             if not record:
@@ -1159,6 +1189,7 @@ def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                     status=record_status or "success",
                     tool="m7a_daily",
                 )
+                _record_external(True, text, 0, "", result.tail)
                 return {"text": text, "ok": True}
 
             detail = str(record.get("error") or record.get("reason") or "").strip()
@@ -1199,6 +1230,7 @@ def m7a_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                 status=record_status or ("completed" if record_completed else "failed"),
                 tool="m7a_daily",
             )
+            _record_external(False, text, code, detail or f"exit_code_{code}", result.tail)
             return {"text": text, "ok": False}
         finally:
             release(GAME)

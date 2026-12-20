@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +29,7 @@ logger = logging.getLogger("ext.maa")
 # 单独跑这个文件（调试/自测）时把仓库根的 app\ 补进去。
 try:
     from services import bg_tasks  # noqa: E402
+    from services import game_queue  # noqa: E402
     from services.game_lock import (  # noqa: E402
         alive,
         cancel_run,
@@ -43,6 +45,7 @@ try:
 except ImportError:  # pragma: no cover - 只在脱离宿主单独跑时走这里
     sys.path.insert(0, str(HERE.parents[2] / "app"))
     from services import bg_tasks  # noqa: E402
+    from services import game_queue  # noqa: E402
     from services.game_lock import (  # noqa: E402
         alive,
         cancel_run,
@@ -800,6 +803,25 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
             log_tail: list[str] = []
             lines: "queue.Queue[str]" = queue.Queue()
 
+            def _record_external(ok: bool, text: str, exit_code: int, error: str = "") -> None:
+                """对话独立触发时回写管家（队列内部调用跳过，队列自己会写）。"""
+                if game_queue.in_queue_call():
+                    return
+                try:
+                    game_queue.record_external_run(
+                        "maa",
+                        ok=ok,
+                        summary=text,
+                        started_at=datetime.fromtimestamp(started),
+                        finished_at=datetime.now(),
+                        duration_s=elapsed_s,
+                        exit_code=exit_code,
+                        tail_logs=log_tail,
+                        error=error,
+                    )
+                except Exception:  # noqa: BLE001 - 回写失败不能影响日常结果
+                    logger.debug("MAA 外部运行回写失败", exc_info=True)
+
             def _pump():
                 assert proc.stdout is not None
                 for line in proc.stdout:
@@ -899,6 +921,7 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                 text = (
                     f"没跑起来：{fatal}\n（用时 {minutes:.1f} 分钟，一步都没做）" + shot_note
                 )
+                _record_external(False, text, 1, fatal)
                 return {"text": text, "ok": False}
             if timed_out:
                 text = (
@@ -907,6 +930,7 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                     + (f"\n{params_note}" if params_note else "")
                     + shot_note
                 )
+                _record_external(False, text, -1, "timeout")
                 return {"text": text, "ok": False}
             if completed:
                 won = f"，刷了 {battles} 场" if battles else ""
@@ -919,6 +943,7 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                     + (f"\n{params_note}" if params_note else "")
                     + shot_note
                 )
+                _record_external(True, text, 0)
                 return {"text": text, "ok": True}
             # 进程自己退了但没收到 AllTasksCompleted
             detail = "；".join(log_tail[-3:]) if log_tail else ""
@@ -929,6 +954,7 @@ def maa_daily(tasks: str = "", ctx=None, sync: bool = False) -> str:
                 + (f"\n{params_note}" if params_note else "")
                 + shot_note
             )
+            _record_external(False, text, 1, "incomplete")
             return {"text": text, "ok": False}
         finally:
             release(GAME)

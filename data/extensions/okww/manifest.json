@@ -25,7 +25,7 @@
     "ok-ww",
     "wuthering waves"
   ],
-  "envPrompt": "你接了一个鸣潮自动化（OK-WW）扩展，能替 master 无头运行《鸣潮》的日常与专项任务：一键日常、无音区、凝素领域、模拟领域、梦魇聚落、刷声骸、声骸融合/强化等。\n- **这些工具只管《鸣潮》**。master 说明日方舟 / 星铁 / 绝区零 时绝对不要用它们。\n- 他说「挂个鸣潮日常」「清个鸣潮体力」「帮我跑鸣潮」这类话时，**直接调 `okww_daily`**，不要反问、不要让他先开游戏——OK-WW 自己会启动并接管游戏。\n- 但**如果他说得很泛**（就一句「挂个日常」）**而且装了不止一个游戏脚本**，先问一句「哪个游戏」。\n- 跑之前不用截图确认，也别用 `win_*` 去点游戏窗口或 OK-WW 界面。\n- 一轮日常通常几分钟到十几分钟，刷声骸或养成类任务可能更长。`okww_daily` 会等它跑完或超时才返回，这期间不要反复调用。\n- 可能会弹一次 UAC，提示 master 点「是」，不要自己想办法绕过。\n- 返回里出现「另一个游戏正在跑」说明共用锁被别的游戏占着，别重试也别去停它。\n- **失败只报一次**：把返回的原因转述给他，然后停下等他决定。\n- **他说「停了」「别跑了」就用 `okww_stop`**。\n- 它的任务设置都在 `working/configs/*.json` 里（如 `DailyTask.json`、`Basic Options.json`、`TacetTask.json`、`FarmEchoTask.json`）。他说要改某项时：先用 `okww_config` 查到确切的文件名和键名（**别猜键名**），再用 `okww_set` 改**那一项**（默认关着，没开就告诉他去「游戏」面板打开「允许她改鸣潮配置文件」），然后告诉他「旧值 → 新值」。一次只改他明确说的那一项。",
+  "envPrompt": "你接了一个鸣潮自动化（OK-WW）扩展，能替 master 无头运行《鸣潮》的日常与专项任务：一键日常、无音区、凝素领域、模拟领域、梦魇聚落、刷声骸、声骸融合/强化等。\n- **这些工具只管《鸣潮》**。master 说明日方舟 / 星铁 / 绝区零 时绝对不要用它们。\n- 他说「挂个鸣潮日常」这类普通日常、且没有额外定制参数时，优先调用 `game_queue_run` 并传 `games=\"okww\"`，让单跑与队列共用状态、战报和自动收尾；仅当主人明确要求临时自定义单次参数（如只刷声骸、只打某个专项任务）或高阶能力（查配置、改配置）时，才**直接调 `okww_daily`** 或对应 `okww_*` 工具。不要反问、不要让他先开游戏——OK-WW 自己会启动并接管游戏。\n- 但**如果他说得很泛**（就一句「挂个日常」）**而且装了不止一个游戏脚本**，先问一句「哪个游戏」。\n- 跑之前不用截图确认，也别用 `win_*` 去点游戏窗口或 OK-WW 界面。\n- 一轮日常通常几分钟到十几分钟，刷声骸或养成类任务可能更长。`okww_daily` 会等它跑完或超时才返回，这期间不要反复调用。\n- 可能会弹一次 UAC，提示 master 点「是」，不要自己想办法绕过。\n- 返回里出现「另一个游戏正在跑」说明共用锁被别的游戏占着，别重试也别去停它。\n- **失败只报一次**：把返回的原因转述给他，然后停下等他决定。\n- **他说「停了」「别跑了」就用 `okww_stop`**。\n- 它的任务设置都在 `working/configs/*.json` 里（如 `DailyTask.json`、`Basic Options.json`、`TacetTask.json`、`FarmEchoTask.json`）。他说要改某项时：先用 `okww_config` 查到确切的文件名和键名（**别猜键名**），再用 `okww_set` 改**那一项**（默认关着，没开就告诉他去「游戏」面板打开「允许她改鸣潮配置文件」），然后告诉他「旧值 → 新值」。一次只改他明确说的那一项。",
   "features": [
     {
       "key": "feat_daily",
@@ -99,7 +99,7 @@
     },
     {
       "name": "okww_daily",
-      "description": "跑《鸣潮》的自动化任务（默认一键日常 daily，无头运行不弹 OK-WW 主界面，直接读取 GUI 配置并跑完自动退出）。用户说「挂鸣潮日常」「清鸣潮体力」时直接调这个。",
+      "description": "跑《鸣潮》的自动化任务（默认一键日常 daily，无头运行不弹 OK-WW 主界面，直接读取 GUI 配置并跑完自动退出）。普通日常优先用 `game_queue_run`（games=\"okww\"）；仅当主人明确要求临时自定义单次参数（如只刷声骸、只打某个专项任务）或高阶能力时直接调本工具。",
       "parameters": {
         "task": "可选：任务代号（默认 daily）。日常类：daily（一键日常 DailyTask）、tacet（无音区 TacetTask）、forgery（凝素领域 ForgeryTask）、simulation（模拟领域 SimulationTask）、nightmare（梦魇聚落 NightmareNestTask）、multi（多账号日常 MultiAccountDailyTask）。耗时专项类（需开「允许跑耗时专项任务」）：echo（刷声骸 FarmEchoTask）、cultivation（养成材料 CultivationTask）、merge_echo（声骸融合 MergeEchoTask）、enhance_echo（声骸强化 EnhanceEchoTask）、garden（千道门扉 GardenTask）。"
       },

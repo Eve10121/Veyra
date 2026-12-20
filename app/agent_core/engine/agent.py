@@ -35,6 +35,26 @@ from .tools import ToolRegistry
 logger = logging.getLogger("veyra.agent")
 
 
+def _norm_vision_base(url: str) -> str:
+    value = str(url or "").strip().lower().rstrip("/")
+    if value.endswith("/chat/completions"):
+        value = value[: -len("/chat/completions")].rstrip("/")
+    return value
+
+
+def _vision_is_main_model(settings) -> bool:
+    """主模型与视觉模型是否实际指向同一服务商的同一模型。"""
+    same_provider = (not settings.has_separate_vision) or (
+        _norm_vision_base(settings.vision_base_url)
+        == _norm_vision_base(settings.base_url)
+    )
+    same_model = (
+        str(settings.vision_model or "").strip()
+        == str(settings.model or "").strip()
+    )
+    return same_provider and same_model
+
+
 class Agent:
     """一轮对话。渠道把 Stimulus 递进来，Agent 把 Reply 递出去。"""
 
@@ -76,7 +96,7 @@ class Agent:
 
         # 1. 看图：先把图片转成 block，必要时让视觉模型转述一遍
         image_blocks = list(stim.images)
-        if image_blocks:
+        if image_blocks and not _vision_is_main_model(self.settings):
             tc.image_note = await self.describe_images(image_blocks, text)
             if tc.image_note is not None:
                 image_blocks = []
@@ -89,19 +109,23 @@ class Agent:
             content = f"{content}\n{extra_note}"
         # 这一轮做过的事（自动执行 + 工具调用），只活在这一次 turn 里
         actions: list[tuple[str, str]] = []
-        auto_note = await self.pre.auto_power(stim, text, conversation, actions)
+        auto_note = ""
         auto_png: bytes | None = None
-        if not auto_note:
-            # 先看是不是「打开某个应用」，它比截图优先
-            auto_note, auto_png = await self.pre.auto_app(
-                stim, text, conversation, actions, channel
-            )
-        if not auto_note:
-            auto_note, auto_png = await self.pre.auto_screen(
-                stim, text, conversation, actions, channel
-            )
-        if not auto_note:
-            auto_note = await self.pre.auto_search(stim, text, conversation, actions)
+        # 系统/扩展事件播报不是主人下的指令：事件摘要里的「截图」「打开」等词
+        # 不能误触发自动开机/开应用/截图/搜索。
+        if not str(text or "").lstrip().startswith("（事件·"):
+            auto_note = await self.pre.auto_power(stim, text, conversation, actions)
+            if not auto_note:
+                # 先看是不是「打开某个应用」，它比截图优先
+                auto_note, auto_png = await self.pre.auto_app(
+                    stim, text, conversation, actions, channel
+                )
+            if not auto_note:
+                auto_note, auto_png = await self.pre.auto_screen(
+                    stim, text, conversation, actions, channel
+                )
+            if not auto_note:
+                auto_note = await self.pre.auto_search(stim, text, conversation, actions)
         if auto_note:
             content = f"{auto_note}\n{content}"
         reply_note = ctx.reply_context(self.bili_browser, stim.reply_id or "")
@@ -124,13 +148,19 @@ class Agent:
         if recall_note:
             content = f"{content}\n{recall_note}"
         if tc.image_note:
-            content = (
-                f"（对方发来一张图片：{tc.image_note}）\n"
-                "（画面你已经看到了，不用复述图里有什么，"
-                "就像平时聊天那样接一句：可以是你的反应、联想，或者问对方一句）"
-            )
+            image_block = f"（对方发来一张图片：{tc.image_note}）"
             if text.strip():
-                content += f"\n{text}"
+                image_block += (
+                    "\n（以上是图片内容的转述，请结合对方的提问直接、准确作答；"
+                    "涉及文字、数值或界面细节时严格以转述为准，不要编造）"
+                )
+            else:
+                image_block += (
+                    "\n（画面你已经看到了，不用复述图里有什么，"
+                    "就像平时聊天那样接一句：可以是你的反应、联想，或者问对方一句）"
+                )
+            # 前置到已有 content，保留时间、记忆召回、动作记录与 extra_note
+            content = f"{image_block}\n{content}"
         tc.content = content
         tc.auto_note = auto_note
         tc.auto_png = auto_png
@@ -245,25 +275,41 @@ class Agent:
     async def describe_images(self, blocks: list[dict], text: str) -> str | None:
         """先让模型"看图说话"，拿到一段客观描述，再回到正常对话流程。
 
-        即便没有独立的视觉模型也用这一套：图片直接喂给聊天模型时，
-        它容易只顾着描述画面、接不上上下文。先拆成两步就稳了。
+        主模型与视觉模型实际指向同一服务商且同一模型时，直接把原图随完整上下文
+        发给主模型，不再做二手转述；只有视觉模型与主模型不同且开启转述时才走这里。
 
-        返回 None 表示没走这条链路（关闭了描述）。
+        返回 None 表示没走这条链路（直接保留原图，或关闭了描述）。
         """
-        if not self.settings.vision_describe:
+        settings = self.settings
+        if _vision_is_main_model(settings):
+            return None
+        if not settings.vision_describe:
             return None
 
-        prompt = (
-            "请把这张图片的内容如实转述出来，供另一个人参考。\n"
-            "如果图里有文字（题目、截图、文档、聊天记录、表格）：\n"
-            "- 逐字完整抄下来，保留换行、题号、选项、公式符号\n"
-            "- 不要概括，不要省略，不要改写，不要解题\n"
-            "如果是人物/场景/表情包：\n"
-            "- 三句话以内说清画面就行\n"
-            "只转述，不评价，不加语气词。"
-        )
-        if text.strip():
-            prompt += f"\n（对方配的文字：{text.strip()[:100]}）"
+        question = str(text or "").strip()
+        if question:
+            prompt = (
+                "请把图片内容如实转述出来，供另一个人参考。\n"
+                f"对方的问题/指令：{question[:500]}\n"
+                "请紧扣对方的问题重点观察，并完整提取相关细节，不要笼统概括成三句话：\n"
+                "- 如果是界面截图：逐项说明界面元素、按钮/开关状态、数值、报错信息，"
+                "以及关键内容的布局位置；\n"
+                "- 如果图里有文字（题目、截图、文档、聊天记录、表格）："
+                "逐字完整抄下来，保留换行、题号、选项、公式符号，不要概括，不要省略，"
+                "不要改写，不要解题；\n"
+                "- 如果是多张图片：分别说明每张图的要点以及图片之间的差异；\n"
+                "只转述客观内容，不评价，不加语气词。"
+            )
+        else:
+            prompt = (
+                "请把这张图片的内容如实转述出来，供另一个人参考。\n"
+                "如果图里有文字（题目、截图、文档、聊天记录、表格）：\n"
+                "- 逐字完整抄下来，保留换行、题号、选项、公式符号\n"
+                "- 不要概括，不要省略，不要改写，不要解题\n"
+                "如果是人物/场景/表情包：\n"
+                "- 简明说清画面细节（人物、动作、场景、表情等）\n"
+                "只转述，不评价，不加语气词。"
+            )
 
         client = self.vision_llm or self.llm
         model = None if self.vision_llm is not None else self.settings.vision_model
@@ -272,13 +318,13 @@ class Agent:
         ]
         stream_token = set_stream_sink(None)
         try:
-            described = await client.chat(messages, model=model, max_tokens=900)
+            described = await client.chat(messages, model=model, max_tokens=2048)
         except LLMError as exc:
             logger.warning("图片描述失败：%s", exc)
             return "图片没看清"
         finally:
             reset_stream_sink(stream_token)
-        cleaned = (described or "").strip()[:1500]
+        cleaned = (described or "").strip()[:4000]
         return cleaned or "图片没看清"
 
     def _report_tool_blocked(self, name: str, message: str) -> None:

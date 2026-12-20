@@ -294,10 +294,24 @@ CUA_ACTION_HINTS = (
 )
 
 
+_EVENT_PREFIX = "（事件·"
+
+
+def _is_event_text(text: str) -> bool:
+    """系统/扩展事件播报不是主人发出的桌面操作指令。"""
+    return str(text or "").lstrip().startswith(_EVENT_PREFIX)
+
+
+def _has_auto_shot_note(stim) -> bool:
+    """渠道已随消息自动附带截图时，本轮自带提示，别再催她截图。"""
+    note = str(getattr(stim, "extra_note", "") or "")
+    return "自动附带" in note and "截图" in note
+
+
 def cua_view_only(text: str) -> bool:
     """这句话是不是"只要看一眼"（截图/给我看），没有动作要求。"""
     line = str(text or "").strip()
-    if not line:
+    if not line or line.startswith(_EVENT_PREFIX):
         return False
     if not any(word in line for word in CUA_VIEW_HINTS):
         return False
@@ -370,9 +384,12 @@ def enable_cua_nudge(*, force: bool = False) -> bool:
             return True
 
         async def patched(self, stim, messages, image_blocks, **kwargs):  # noqa: ANN001
+            said = str(getattr(stim, "text", "") or "")
+            # 系统/扩展事件播报不是主人下的指令；渠道已自动附带截图时也别补话重跑
+            if _is_event_text(said) or _has_auto_shot_note(stim):
+                return await original(self, stim, messages, image_blocks, **kwargs)
             if session_mode.is_chat():
                 return await original(self, stim, messages, image_blocks, **kwargs)
-            said = str(getattr(stim, "text", "") or "")
             text = await original(self, stim, messages, image_blocks, **kwargs)
             spoken = str(text or "").strip()
             if not spoken:
