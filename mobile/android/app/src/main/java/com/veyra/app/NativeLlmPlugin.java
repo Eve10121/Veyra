@@ -204,7 +204,7 @@ public class NativeLlmPlugin extends Plugin {
             conn.setDoInput(true);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("Accept", "text/event-stream, application/json, */*");
 
             boolean hasUa = false;
             if (headersObj != null) {
@@ -224,6 +224,7 @@ public class NativeLlmPlugin extends Plugin {
                 conn.setRequestProperty("User-Agent", "Veyra/1.0");
             }
 
+            long startedAt = System.currentTimeMillis();
             byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream out = conn.getOutputStream()) {
@@ -232,6 +233,9 @@ public class NativeLlmPlugin extends Plugin {
             }
 
             int status = conn.getResponseCode();
+            String contentType = conn.getContentType();
+            String location = conn.getHeaderField("Location");
+            long contentLen = conn.getContentLengthLong();
             if (status >= 400) {
                 String errBody = readError(conn.getErrorStream());
                 String msg = "模型接口返回错误（HTTP " + status + "）"
@@ -240,6 +244,16 @@ public class NativeLlmPlugin extends Plugin {
                 return;
             }
 
+            boolean sawToolCalls = false;
+            boolean sawSseData = false;
+            int totalLines = 0;
+            int commentLines = 0;
+            String firstComment = "";
+            int sseChunkCount = 0;
+            StringBuilder sseSample = new StringBuilder();
+            StringBuilder nonSseBody = new StringBuilder();
+            String streamError = "";
+
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -247,56 +261,111 @@ public class NativeLlmPlugin extends Plugin {
                     if (slot.aborted.get()) {
                         break;
                     }
+                    totalLines += 1;
                     String trimmed = line.trim();
-                    if (trimmed.isEmpty() || trimmed.startsWith(":")) {
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    if (trimmed.startsWith(":")) {
+                        commentLines += 1;
+                        if (firstComment.isEmpty()) {
+                            firstComment = trimmed.length() > 120 ? trimmed.substring(0, 120) : trimmed;
+                        }
                         continue;
                     }
                     if (!trimmed.startsWith("data:")) {
+                        if (nonSseBody.length() < 65536) {
+                            nonSseBody.append(line).append('\n');
+                        }
                         continue;
                     }
+                    sawSseData = true;
                     String dataStr = trimmed.substring(5).trim();
                     if ("[DONE]".equals(dataStr)) {
                         break;
                     }
+                    sseChunkCount += 1;
+                    if (sseSample.length() < 300) {
+                        if (sseSample.length() > 0) sseSample.append(" | ");
+                        sseSample.append(dataStr.length() > 140 ? dataStr.substring(0, 140) : dataStr);
+                    }
                     try {
                         JSONObject chunk = new JSONObject(dataStr);
-                        JSONArray choices = chunk.optJSONArray("choices");
-                        if (choices == null || choices.length() == 0) {
-                            continue;
+                        String chunkErr = extractErrorMessage(chunk);
+                        if (!chunkErr.isEmpty()) {
+                            streamError = chunkErr;
+                            break;
                         }
-                        JSONObject first = choices.optJSONObject(0);
-                        if (first == null) {
-                            continue;
-                        }
-                        JSONObject delta = first.optJSONObject("delta");
-                        if (delta == null) {
-                            continue;
-                        }
-                        if (!delta.isNull("content")) {
-                            String piece = delta.optString("content", "");
-                            if (!piece.isEmpty()) {
-                                full.append(piece);
-                                emitDelta(requestId, piece);
-                            }
-                        }
-                        // 思考模型：reasoning_content / reasoning 单独累计，不拼进正文
-                        String reasoningPiece = delta.isNull("reasoning_content")
-                                ? "" : delta.optString("reasoning_content", "");
-                        if (reasoningPiece.isEmpty()) {
-                            reasoningPiece = delta.isNull("reasoning")
-                                    ? "" : delta.optString("reasoning", "");
-                        }
-                        if (!reasoningPiece.isEmpty()) {
-                            reasoning.append(reasoningPiece);
-                            emitReasoning(requestId, reasoningPiece);
-                        }
-                        JSONArray toolCalls = delta.optJSONArray("tool_calls");
-                        if (toolCalls != null && toolCalls.length() > 0) {
-                            emitToolCalls(requestId, toolCalls.toString());
+                        if (consumeChoiceChunk(requestId, chunk, full, reasoning)) {
+                            sawToolCalls = true;
                         }
                     } catch (Exception ignored) {
                         // 跳过非标准心跳或残缺帧
                     }
+                }
+            }
+
+            if (!streamError.isEmpty() && full.length() == 0 && reasoning.length() == 0 && !sawToolCalls) {
+                emitError(requestId, "模型接口返回错误：" + streamError);
+                return;
+            }
+
+            if (!slot.aborted.get() && sawSseData && full.length() == 0 && reasoning.length() == 0 && !sawToolCalls) {
+                String sample = sseSample.toString().trim();
+                emitError(requestId, "模型流式返回了空内容（HTTP " + status + "，共 " + sseChunkCount + " 帧）"
+                        + (sample.isEmpty() ? "" : "：" + sample));
+                return;
+            }
+
+            if (!slot.aborted.get() && !sawSseData && full.length() == 0 && reasoning.length() == 0 && !sawToolCalls) {
+                String rawResp = nonSseBody.toString().trim();
+                if (!rawResp.isEmpty()) {
+                    try {
+                        JSONObject parsed = new JSONObject(rawResp);
+                        String jsonErr = extractErrorMessage(parsed);
+                        if (!jsonErr.isEmpty()) {
+                            emitError(requestId, "模型接口返回错误：" + jsonErr);
+                            return;
+                        }
+                        if (consumeChoiceChunk(requestId, parsed, full, reasoning)) {
+                            sawToolCalls = true;
+                        }
+                    } catch (Exception ignored) {
+                        // 非 JSON 原始文本，下面给出可读诊断
+                    }
+                    if (full.length() == 0 && reasoning.length() == 0 && !sawToolCalls) {
+                        String snippet = rawResp.replaceAll("\\s+", " ");
+                        if (snippet.length() > 220) {
+                            snippet = snippet.substring(0, 220) + "…";
+                        }
+                        emitError(requestId, "模型接口返回了非流式/异常响应：" + snippet);
+                        return;
+                    }
+                } else {
+                    long elapsed = Math.max(0L, System.currentTimeMillis() - startedAt);
+                    StringBuilder diag = new StringBuilder();
+                    diag.append("模型返回了空响应体（HTTP ").append(status)
+                            .append("，耗时 ").append(elapsed).append("ms")
+                            .append("，请求 ").append(payload.length).append("B")
+                            .append("，总行 ").append(totalLines);
+                    if (commentLines > 0) {
+                        diag.append("，注释行 ").append(commentLines);
+                    }
+                    if (contentType != null && !contentType.isEmpty()) {
+                        diag.append("，CT=").append(contentType);
+                    }
+                    if (contentLen >= 0) {
+                        diag.append("，CL=").append(contentLen);
+                    }
+                    if (location != null && !location.isEmpty()) {
+                        diag.append("，Location=").append(location);
+                    }
+                    diag.append("）");
+                    if (!firstComment.isEmpty()) {
+                        diag.append(" 注释：").append(firstComment);
+                    }
+                    emitError(requestId, diag.toString());
+                    return;
                 }
             }
 
@@ -317,6 +386,86 @@ public class NativeLlmPlugin extends Plugin {
                 }
             }
         }
+    }
+
+    private boolean consumeChoiceChunk(String requestId, JSONObject chunk,
+                                       StringBuilder full, StringBuilder reasoning) {
+        if (chunk == null) {
+            return false;
+        }
+        JSONArray choices = chunk.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) {
+            return false;
+        }
+        JSONObject first = choices.optJSONObject(0);
+        if (first == null) {
+            return false;
+        }
+        JSONObject delta = first.optJSONObject("delta");
+        if (delta == null) {
+            delta = first.optJSONObject("message");
+        }
+        if (delta == null) {
+            return false;
+        }
+        if (!delta.isNull("content")) {
+            String piece = delta.optString("content", "");
+            if (!piece.isEmpty()) {
+                full.append(piece);
+                emitDelta(requestId, piece);
+            }
+        }
+        // 思考模型：reasoning_content / reasoning 单独累计，不拼进正文
+        String reasoningPiece = delta.isNull("reasoning_content")
+                ? "" : delta.optString("reasoning_content", "");
+        if (reasoningPiece.isEmpty()) {
+            reasoningPiece = delta.isNull("reasoning")
+                    ? "" : delta.optString("reasoning", "");
+        }
+        if (!reasoningPiece.isEmpty()) {
+            reasoning.append(reasoningPiece);
+            emitReasoning(requestId, reasoningPiece);
+        }
+        boolean sawTools = false;
+        JSONArray toolCalls = delta.optJSONArray("tool_calls");
+        if (toolCalls != null && toolCalls.length() > 0) {
+            emitToolCalls(requestId, toolCalls.toString());
+            sawTools = true;
+        } else {
+            JSONObject fnCall = delta.optJSONObject("function_call");
+            if (fnCall != null) {
+                try {
+                    JSONObject wrapped = new JSONObject();
+                    wrapped.put("index", 0);
+                    wrapped.put("function", fnCall);
+                    JSONArray arr = new JSONArray();
+                    arr.put(wrapped);
+                    emitToolCalls(requestId, arr.toString());
+                    sawTools = true;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return sawTools;
+    }
+
+    private String extractErrorMessage(JSONObject obj) {
+        if (obj == null || obj.isNull("error")) {
+            return "";
+        }
+        Object err = obj.opt("error");
+        if (err instanceof JSONObject) {
+            JSONObject errObj = (JSONObject) err;
+            String msg = errObj.optString("message", "").trim();
+            if (!msg.isEmpty()) {
+                return msg;
+            }
+            return errObj.toString();
+        }
+        if (err instanceof String) {
+            return ((String) err).trim();
+        }
+        return "";
     }
 
     private String readError(InputStream errStream) {

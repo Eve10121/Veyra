@@ -94,6 +94,14 @@
         });
       },
 
+      async testConnection(payload) {
+        return requestJson('/api/theater/config/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+        });
+      },
+
       // ── 世界书（Lorebook / World Info）──
       async listLorebooks(opts) {
         const includeDeleted = Boolean(opts && opts.includeDeleted);

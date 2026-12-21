@@ -722,7 +722,219 @@
         models.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
         return { ok: true, models };
       },
+
+      async testConnection(payload) {
+        const opts = (payload && typeof payload === 'object') ? payload : {};
+        const cfg = await this.getConfig();
+        const baseUrl = String(opts.base_url || cfg.base_url || '').trim();
+        const apiKey = String(opts.api_key || '').trim() || (await secretStore.getKey());
+        const model = String(opts.model || cfg.model || '').trim();
+        if (!baseUrl) return { ok: false, error: '请先填写 API 地址' };
+        if (!apiKey) return { ok: false, error: '请先填写 API Key' };
+        if (!model) return { ok: false, error: '请先填写模型名' };
+
+        const url = completionsUrl(baseUrl);
+        const headers = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'text/event-stream, application/json, */*',
+        };
+        if (baseUrl.toLowerCase().includes('opencode.ai')) {
+          headers['x-opencode-session'] = 'veyra';
+        }
+        const reqBody = JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: '请只回复 OK' }],
+          max_tokens: 512,
+          stream: true,
+        });
+
+        const t0 = Date.now();
+        const nativePlugin = capPlugin('NativeLlm');
+        let status = 0;
+        let rawText = '';
+        let via = 'fetch';
+        try {
+          if (nativePlugin && typeof nativePlugin.request === 'function') {
+            via = 'native';
+            const res = await nativePlugin.request({ url, method: 'POST', headers, body: reqBody });
+            status = Number(res && res.status) || 0;
+            rawText = String((res && res.body) || '');
+          } else {
+            const resp = await fetch(url, { method: 'POST', headers, body: reqBody });
+            status = resp.status;
+            rawText = await resp.text();
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            status,
+            elapsed_ms: Date.now() - t0,
+            url,
+            model,
+            via,
+            error: `连接失败：${(err && err.message) || err}`,
+          };
+        }
+
+        const elapsed_ms = Date.now() - t0;
+        const trimmedRaw = rawText.trim();
+        if (status >= 400) {
+          return {
+            ok: false,
+            status,
+            elapsed_ms,
+            url,
+            model,
+            via,
+            error: `HTTP ${status}：${trimmedRaw.slice(0, 260) || '请求失败'}`,
+            raw_sample: trimmedRaw.slice(0, 320),
+          };
+        }
+
+        let sse_chunks = 0;
+        let contentText = '';
+        let reasoningText = '';
+        let finish_reason = '';
+        let streamErr = '';
+        const lines = rawText.split(/\r?\n/);
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (dataStr === '[DONE]') break;
+          sse_chunks += 1;
+          try {
+            const chunk = JSON.parse(dataStr);
+            if (chunk && chunk.error) {
+              streamErr = typeof chunk.error === 'string'
+                ? chunk.error
+                : String(chunk.error.message || JSON.stringify(chunk.error));
+              break;
+            }
+            const c0 = chunk && Array.isArray(chunk.choices) ? chunk.choices[0] : null;
+            if (c0 && c0.finish_reason) finish_reason = String(c0.finish_reason);
+            const delta = c0 && (c0.delta || c0.message);
+            if (delta && typeof delta === 'object') {
+              if (typeof delta.content === 'string') contentText += delta.content;
+              if (typeof delta.reasoning_content === 'string') reasoningText += delta.reasoning_content;
+              else if (typeof delta.reasoning === 'string') reasoningText += delta.reasoning;
+            }
+          } catch (_) { /* 跳过非 JSON 心跳 */ }
+        }
+
+        if (sse_chunks === 0 && trimmedRaw) {
+          try {
+            const obj = JSON.parse(trimmedRaw);
+            if (obj && obj.error) {
+              streamErr = typeof obj.error === 'string'
+                ? obj.error
+                : String(obj.error.message || JSON.stringify(obj.error));
+            } else {
+              const c0 = obj && Array.isArray(obj.choices) ? obj.choices[0] : null;
+              if (c0 && c0.finish_reason) finish_reason = String(c0.finish_reason);
+              const msg = c0 && (c0.message || c0.delta);
+              if (msg && typeof msg === 'object') {
+                if (typeof msg.content === 'string') contentText += msg.content;
+                if (typeof msg.reasoning_content === 'string') reasoningText += msg.reasoning_content;
+                else if (typeof msg.reasoning === 'string') reasoningText += msg.reasoning;
+              }
+            }
+          } catch (_) { /* 保留原始样本给用户诊断 */ }
+        }
+
+        const cleanContent = contentText.trim();
+        const cleanReasoning = reasoningText.trim();
+        if (streamErr && !cleanContent) {
+          return {
+            ok: false,
+            status,
+            elapsed_ms,
+            url,
+            model,
+            via,
+            sse_chunks,
+            error: `上游报错：${streamErr}`,
+            raw_sample: trimmedRaw.slice(0, 320),
+          };
+        }
+        if (!cleanContent && !cleanReasoning) {
+          return {
+            ok: false,
+            status,
+            elapsed_ms,
+            url,
+            model,
+            via,
+            sse_chunks,
+            finish_reason,
+            error: '连接成功但模型返回了空内容',
+            raw_sample: trimmedRaw.slice(0, 320) || '（响应体完全为空，0 字节）',
+          };
+        }
+        return {
+          ok: true,
+          status,
+          elapsed_ms,
+          url,
+          model,
+          via,
+          sse_chunks,
+          finish_reason,
+          content_preview: cleanContent.slice(0, 120),
+          reasoning_len: cleanReasoning.length,
+        };
+      },
     };
+  }
+
+  const THINK_BLOCK_RE = /<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi;
+  const THINK_OPEN_TAIL_RE = /<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$/i;
+
+  function stripThinkBlocks(text) {
+    const value = String(text == null ? '' : text);
+    if (!value) return '';
+    let cleaned = value.replace(THINK_BLOCK_RE, '');
+    cleaned = cleaned.replace(THINK_OPEN_TAIL_RE, '');
+    return cleaned !== value ? cleaned.trim() : value;
+  }
+
+  function sanitizeMessagesForLlm(rawMessages, preservePresetTools) {
+    if (!Array.isArray(rawMessages)) {
+      return [];
+    }
+    const preserve = Boolean(preservePresetTools);
+    const allowedRoles = preserve
+      ? new Set(['system', 'user', 'assistant', 'tool'])
+      : new Set(['system', 'user', 'assistant']);
+    const out = [];
+    for (const item of rawMessages) {
+      if (!item || typeof item !== 'object') continue;
+      const role = String(item.role || '').trim().toLowerCase();
+      if (!allowedRoles.has(role)) continue;
+      const hasToolCalls = preserve && Array.isArray(item.tool_calls) && item.tool_calls.length > 0;
+      const hasThoughtSig = preserve && Boolean(item.thoughtSignature);
+      let content = item.content == null ? '' : String(item.content);
+      if (role === 'assistant' && !hasThoughtSig && !hasToolCalls) {
+        content = stripThinkBlocks(content);
+      }
+      if (!content && role === 'system' && !hasToolCalls) continue;
+      const msg = { role };
+      if (content || !hasToolCalls) {
+        msg.content = content;
+      }
+      if (typeof item.name === 'string' && /^[a-zA-Z0-9_]{1,64}$/.test(item.name)) {
+        msg.name = item.name;
+      }
+      if (preserve) {
+        if (hasToolCalls) msg.tool_calls = item.tool_calls;
+        if (item.tool_call_id) msg.tool_call_id = String(item.tool_call_id);
+        if (item.name) msg.name = String(item.name);
+        if (item.thoughtSignature) msg.thoughtSignature = String(item.thoughtSignature);
+      }
+      out.push(msg);
+    }
+    return out;
   }
 
   // ── 原生流式传输桥（Android NativeLlmPlugin，绕过 WebView CORS）──────────
@@ -732,6 +944,8 @@
     if (!baseUrl || !model) {
       throw new Error('请先在「剧场设置」中填写 API 地址、API Key 和模型名');
     }
+    const preservePresetTools = Boolean(sampling && Array.isArray(sampling.tools) && sampling.tools.length);
+    const cleanMessages = sanitizeMessagesForLlm(messages, preservePresetTools);
     const url = completionsUrl(baseUrl);
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -740,7 +954,7 @@
     }
     const body = {
       model,
-      messages,
+      messages: cleanMessages,
       temperature: Number.isFinite(Number(sampling && sampling.temperature)) ? Number(sampling.temperature) : 0.9,
       top_p: Number.isFinite(Number(sampling && sampling.top_p)) ? Number(sampling.top_p) : 0.95,
       stream: true,
@@ -988,8 +1202,14 @@
               }
               try {
                 const chunk = JSON.parse(dataStr);
-                const delta = chunk && chunk.choices && chunk.choices[0]
-                  && chunk.choices[0].delta;
+                if (chunk && chunk.error) {
+                  const errMsg = typeof chunk.error === 'string'
+                    ? chunk.error
+                    : String((chunk.error && chunk.error.message) || JSON.stringify(chunk.error));
+                  throw new Error(`模型接口返回错误：${errMsg}`);
+                }
+                const choice0 = chunk && chunk.choices && chunk.choices[0];
+                const delta = choice0 && (choice0.delta || choice0.message);
                 if (delta && typeof delta === 'object') {
                   const reasoning = typeof delta.reasoning_content === 'string' && delta.reasoning_content
                     ? delta.reasoning_content
@@ -1005,9 +1225,16 @@
                   }
                   if (Array.isArray(delta.tool_calls) && delta.tool_calls.length && onToolCalls) {
                     onToolCalls(delta.tool_calls);
+                  } else if (delta.function_call && typeof delta.function_call === 'object' && onToolCalls) {
+                    onToolCalls([{ index: 0, function: delta.function_call }]);
                   }
                 }
-              } catch (_) { /* 跳过心跳 */ }
+              } catch (parseErr) {
+                if (parseErr && parseErr.message && parseErr.message.startsWith('模型接口返回错误：')) {
+                  throw parseErr;
+                }
+                /* 跳过心跳 */
+              }
             }
           }
           if (!finished && onDone) onDone(acc, false, accReasoning);
@@ -1069,6 +1296,7 @@
         }
       },
     };
+    return transport;
   }
 
   // ── Phase 3：与电脑端双向增量同步 + 一键导入电脑端剧场 API 配置 ──────────
@@ -1361,6 +1589,7 @@
     PREF_API_KEY,
     DEFAULT_OFFLINE_CONFIG,
     completionsUrl,
+    sanitizeMessagesForLlm,
     buildDirectRequest,
     completeWithNative,
     planExtensionSync,

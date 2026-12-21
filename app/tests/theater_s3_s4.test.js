@@ -317,3 +317,35 @@ test('extension safe mode skips mount and interceptors without losing enabled st
     delete require.cache[extPath];
   }
 });
+
+// ── 5. 离线直连消息清理与 PC 端对齐 ──────────────────────────────────────────
+
+test('offline sanitizeMessagesForLlm strips think blocks, drops empty system, preserves preset tools', () => {
+  const offline = require('../web/static/theater/theater-offline.js');
+  const raw = [
+    { role: 'system', content: '' },
+    { role: 'system', content: '系统设定', extraField: 'should-drop' },
+    { role: 'assistant', content: '<think>内心独白</think>\n真正正文' },
+    { role: 'tool', content: '工具输出', tool_call_id: 'call_1', name: 'fmt' },
+    { role: 'user', content: '继续' },
+  ];
+
+  const plain = offline.sanitizeMessagesForLlm(raw, false);
+  assert.equal(plain.length, 3);
+  assert.equal(plain[0].role, 'system');
+  assert.equal('extraField' in plain[0], false);
+  assert.equal(plain[1].content, '真正正文');
+  assert.equal(plain[2].role, 'user');
+
+  const withTools = offline.sanitizeMessagesForLlm(raw, true);
+  assert.equal(withTools.length, 4);
+  assert.equal(withTools[2].role, 'tool');
+  assert.equal(withTools[2].tool_call_id, 'call_1');
+
+  const tr = offline.createNativeLlmTransport({ getConfig: async () => ({}) });
+  assert.ok(tr, 'createNativeLlmTransport must return transport instance');
+  assert.equal(tr.kind, 'native-llm');
+  assert.equal(typeof tr.stream, 'function');
+  assert.equal(typeof tr.complete, 'function');
+  assert.equal(typeof tr.abort, 'function');
+});

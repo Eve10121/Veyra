@@ -5399,8 +5399,10 @@
             '</details>' +
             '<div class="form-actions">' +
               '<button type="button" class="primary" id="thCfgApiSave">保存 API 配置</button>' +
+              '<button type="button" class="th-btn-sm" id="thCfgApiTest">测试连接</button>' +
               '<span class="status" id="thCfgApiSaveStatus"></span>' +
             '</div>' +
+            '<div class="th-api-test-box" id="thCfgApiTestBox" hidden></div>' +
           '</div>' +
         '</div>' +
 
@@ -6290,11 +6292,27 @@
           return;
         }
         personaListEl.innerHTML = personas.map((persona) => {
-          const bindOptions = (state.cards || []).map((card) => {
-            const cardName = (card.data && card.data.name) || card.id;
-            const sel = persona.bound_card_ids.indexOf(String(card.id)) >= 0 ? ' selected' : '';
-            return `<option value="${esc(card.id)}"${sel}>${esc(cardName)}</option>`;
-          }).join('');
+          const boundIds = Array.isArray(persona.bound_card_ids)
+            ? persona.bound_card_ids.map((id) => String(id))
+            : [];
+          const cards = state.cards || [];
+          let selectedCount = 0;
+          const bindChips = cards.length
+            ? cards.map((card) => {
+              const cardId = String(card.id);
+              const cardName = (card.data && card.data.name) || cardId;
+              const isSelected = boundIds.indexOf(cardId) >= 0;
+              if (isSelected) selectedCount += 1;
+              return (
+                `<button type="button" class="th-persona-bind-chip${isSelected ? ' is-selected' : ''}" ` +
+                `data-persona-act="toggle-card" data-card-id="${esc(cardId)}" ` +
+                `aria-pressed="${isSelected ? 'true' : 'false'}">` +
+                  `<span class="th-persona-bind-mark" aria-hidden="true">${isSelected ? '✓' : ''}</span>` +
+                  `<span class="th-persona-bind-label">${esc(cardName)}</span>` +
+                '</button>'
+              );
+            }).join('')
+            : '<span class="muted">暂无角色卡</span>';
           return (
             `<div class="th-persona-item" data-persona-id="${esc(persona.id)}">` +
               '<div class="th-persona-head">' +
@@ -6303,9 +6321,13 @@
                 '<button type="button" class="th-btn-sm danger" data-persona-act="del">删除</button>' +
               '</div>' +
               `<textarea rows="2" data-persona-field="description" placeholder="这个马甲的设定 / 身份（会进 {{persona}} 与预设的玩家人设槽）">${esc(persona.description)}</textarea>` +
-              `<label class="th-persona-bind"><span>绑定角色卡（可多选）</span>` +
-                `<select multiple size="3" data-persona-field="bound_card_ids">${bindOptions}</select>` +
-              '</label>' +
+              '<div class="th-persona-bind">' +
+                '<div class="th-persona-bind-head">' +
+                  '<span>绑定角色卡（可多选）</span>' +
+                  `<span class="th-persona-bind-count${selectedCount > 0 ? ' has-selected' : ''}">${selectedCount > 0 ? `已选 ${selectedCount} 张` : '未绑定'}</span>` +
+                '</div>' +
+                `<div class="th-persona-bind-chips" role="group" aria-label="绑定角色卡">${bindChips}</div>` +
+              '</div>' +
             '</div>'
           );
         }).join('');
@@ -6380,6 +6402,27 @@
         });
 
         personaListEl.addEventListener('click', async (ev) => {
+          const toggleChip = ev.target.closest('button[data-persona-act="toggle-card"]');
+          if (toggleChip) {
+            const item = toggleChip.closest('.th-persona-item');
+            const personaId = item ? item.dataset.personaId : '';
+            const cardId = String(toggleChip.dataset.cardId || '');
+            if (!personaId || !cardId) return;
+            const personas = currentPersonas();
+            const target = personas.find((p) => p.id === personaId);
+            if (!target) return;
+            const prevIds = Array.isArray(target.bound_card_ids)
+              ? target.bound_card_ids.map((id) => String(id))
+              : [];
+            const exists = prevIds.indexOf(cardId) >= 0;
+            target.bound_card_ids = exists
+              ? prevIds.filter((id) => id !== cardId)
+              : prevIds.concat([cardId]);
+            target.updated_at = Date.now();
+            await persistPersonas(personas, undefined, '马甲已保存');
+            return;
+          }
+
           const btn = ev.target.closest('button[data-persona-act="del"]');
           if (!btn) return;
           const item = btn.closest('.th-persona-item');
@@ -7305,6 +7348,79 @@
       const apiSaveBtn = document.getElementById('thCfgApiSave');
       if (apiSaveBtn) {
         apiSaveBtn.onclick = () => saveAllTheaterSettings(document.getElementById('thCfgApiSaveStatus'));
+      }
+      const apiTestBtn = document.getElementById('thCfgApiTest');
+      const apiTestBox = document.getElementById('thCfgApiTestBox');
+      if (apiTestBtn && apiTestBox) {
+        apiTestBtn.onclick = async () => {
+          if (!storage() || typeof storage().testConnection !== 'function') {
+            apiTestBox.hidden = false;
+            apiTestBox.className = 'th-api-test-box is-err';
+            apiTestBox.textContent = '当前环境不支持测试连接';
+            return;
+          }
+          const useCompEl = document.getElementById('thUseComp');
+          const baseEl = document.getElementById('thCfgBase');
+          const keyEl = document.getElementById('thCfgKey');
+          const modelEl = document.getElementById('thCfgModel');
+          const payload = {
+            use_companion_api: offlineMode ? false : Boolean(useCompEl && useCompEl.checked),
+            base_url: String((baseEl && baseEl.value) || '').trim(),
+            api_key: String((keyEl && keyEl.value) || '').trim(),
+            model: String((modelEl && modelEl.value) || '').trim(),
+          };
+          apiTestBtn.disabled = true;
+          const prevLabel = apiTestBtn.textContent;
+          apiTestBtn.textContent = '测试中…';
+          apiTestBox.hidden = false;
+          apiTestBox.className = 'th-api-test-box';
+          apiTestBox.textContent = '正在向模型接口发送测试对话，请稍候…';
+          try {
+            const res = await storage().testConnection(payload);
+            const parts = [];
+            if (res && res.ok) {
+              apiTestBox.className = 'th-api-test-box is-ok';
+              const meta = [
+                res.status ? `HTTP ${res.status}` : '',
+                Number.isFinite(res.elapsed_ms) ? `${res.elapsed_ms}ms` : '',
+                res.sse_chunks > 0 ? `流式 ${res.sse_chunks} 帧` : '非流式 JSON',
+                res.via ? `通道 ${res.via}` : '',
+              ].filter(Boolean).join(' · ');
+              parts.push(`<div class="th-api-test-title">连接成功（${esc(meta || 'OK')}）</div>`);
+              if (res.model) parts.push(`<div class="th-api-test-meta">模型：${esc(res.model)}${res.finish_reason ? ` · 结束原因：${esc(res.finish_reason)}` : ''}</div>`);
+              if (res.content_preview) {
+                parts.push(`<div class="th-api-test-meta">返回正文：${esc(res.content_preview)}</div>`);
+              } else if (res.reasoning_len > 0) {
+                parts.push(`<div class="th-api-test-meta">仅收到思考内容（${res.reasoning_len} 字），正文为空</div>`);
+              }
+              if (res.reasoning_len > 0 && res.content_preview) {
+                parts.push(`<div class="th-api-test-meta">思考内容：${res.reasoning_len} 字</div>`);
+              }
+            } else {
+              apiTestBox.className = 'th-api-test-box is-err';
+              const meta = [
+                res && res.status ? `HTTP ${res.status}` : '',
+                res && Number.isFinite(res.elapsed_ms) ? `${res.elapsed_ms}ms` : '',
+                res && Number.isFinite(res.sse_chunks) ? `SSE ${res.sse_chunks} 帧` : '',
+                res && res.via ? `通道 ${res.via}` : '',
+              ].filter(Boolean).join(' · ');
+              parts.push(`<div class="th-api-test-title">测试失败：${esc((res && res.error) || '未知错误')}</div>`);
+              if (meta) parts.push(`<div class="th-api-test-meta">${esc(meta)}</div>`);
+              if (res && res.url) parts.push(`<div class="th-api-test-meta">地址：${esc(res.url)}</div>`);
+              if (res && res.model) parts.push(`<div class="th-api-test-meta">模型：${esc(res.model)}${res.finish_reason ? ` · finish_reason=${esc(res.finish_reason)}` : ''}</div>`);
+              if (res && res.raw_sample) {
+                parts.push(`<pre class="th-api-test-raw">${esc(res.raw_sample)}</pre>`);
+              }
+            }
+            apiTestBox.innerHTML = parts.join('');
+          } catch (err) {
+            apiTestBox.className = 'th-api-test-box is-err';
+            apiTestBox.textContent = `测试失败：${(err && err.message) || String(err)}`;
+          } finally {
+            apiTestBtn.disabled = false;
+            apiTestBtn.textContent = prevLabel;
+          }
+        };
       }
       const presetSaveBtn = document.getElementById('thCfgPresetSave');
       if (presetSaveBtn) {

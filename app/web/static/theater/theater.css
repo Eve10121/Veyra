@@ -1640,21 +1640,149 @@ body.mode-theater .app > header {
 
 .th-persona-bind {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   font-size: 12px;
   color: var(--muted);
 }
 
-.th-persona-bind select {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 6px;
+.th-persona-bind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.th-persona-bind-count {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.th-persona-bind-count.has-selected {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.th-persona-bind-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 8px;
   border-radius: 8px;
   border: 1px solid var(--line-strong);
   background: var(--surface-input);
+}
+
+.panel .th-persona-bind-chip,
+.th-persona-bind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-bg);
   color: var(--text);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background var(--duration-spring-snappy, 180ms) var(--ease-spring, ease),
+    border-color var(--duration-spring-snappy, 180ms) var(--ease-spring, ease),
+    color var(--duration-spring-snappy, 180ms) var(--ease-spring, ease),
+    transform var(--duration-spring-snappy, 180ms) var(--ease-spring, ease);
+}
+
+.panel .th-persona-bind-chip:active,
+.th-persona-bind-chip:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) {
+  .panel .th-persona-bind-chip:hover,
+  .th-persona-bind-chip:hover {
+    border-color: var(--accent);
+  }
+}
+
+.panel .th-persona-bind-chip.is-selected,
+.th-persona-bind-chip.is-selected {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.th-persona-bind-mark {
+  display: none;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.th-persona-bind-chip.is-selected .th-persona-bind-mark {
+  display: inline;
+}
+
+.th-persona-bind-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* API 测试连接诊断面板 */
+.th-api-test-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.th-api-test-box.is-ok {
+  border-left-color: var(--good);
+  background: color-mix(in srgb, var(--good) 8%, var(--surface-input));
+}
+
+.th-api-test-box.is-err {
+  border-left-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 8%, var(--surface-input));
+}
+
+.th-api-test-title {
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
+.th-api-test-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.th-api-test-raw {
+  margin: 6px 0 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 140px;
+  overflow-y: auto;
 }
 
 /* 酒馆预设：提示词块列表 */

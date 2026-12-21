@@ -1359,3 +1359,187 @@ def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> di
             models.append(clean)
     models.sort(key=str.lower)
     return {"ok": True, "models": models}
+
+
+def test_connection(payload: dict[str, Any] | None = None, bridge: Any = None) -> dict[str, Any]:
+    """发一条极简对话探针，返回 HTTP 状态、耗时、正文/思考字数与异常原始响应，便于排查空回复。"""
+    body = payload if isinstance(payload, dict) else {}
+    use_companion = body.get("use_companion_api")
+    base_url = str(body.get("base_url") or "").strip()
+    api_key = str(body.get("api_key") or "").strip()
+    model = str(body.get("model") or "").strip()
+    cfg = _load_raw_config()
+    proxy_mode = str(cfg.get("proxy_mode") or "system").strip()
+    proxy_url = str(cfg.get("proxy_url") or "").strip()
+
+    if use_companion is True or (use_companion is None and not base_url and not api_key):
+        ep = resolve_endpoint(bridge=bridge)
+        base_url = str(ep.get("base_url") or "").strip()
+        api_key = str(ep.get("api_key") or "").strip()
+        if not model:
+            model = str(ep.get("model") or "").strip()
+        proxy_mode = str(ep.get("proxy_mode") or proxy_mode).strip()
+        proxy_url = str(ep.get("proxy_url") or proxy_url).strip()
+    else:
+        if not base_url:
+            base_url = str(cfg.get("base_url") or "").strip()
+        if not api_key:
+            api_key = str(_load_secret().get("api_key") or "").strip()
+        if not model:
+            model = str(cfg.get("model") or "").strip()
+
+    if not base_url:
+        return {"ok": False, "error": "请先填写 API 地址"}
+    if not api_key:
+        return {"ok": False, "error": "请先填写 API Key"}
+    if not model:
+        return {"ok": False, "error": "请先填写模型名"}
+
+    url = completions_url(base_url)
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "text/event-stream, application/json, */*",
+    }
+    if "opencode.ai" in base_url.lower():
+        headers["x-opencode-session"] = "veyra"
+
+    req_body = {
+        "model": model,
+        "messages": [{"role": "user", "content": "请只回复 OK"}],
+        "max_tokens": 512,
+        "stream": True,
+    }
+    proxy_kw = net_proxy.httpx_kwargs(url, mode=proxy_mode, proxy_url=proxy_url)
+    t0 = time.monotonic()
+    status = 0
+    sse_chunks = 0
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    finish_reason = ""
+    raw_lines: list[str] = []
+    stream_err = ""
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(connect=15.0, read=45.0, write=15.0, pool=10.0), **proxy_kw) as client:
+            with client.stream("POST", url, headers=headers, json=req_body) as resp:
+                status = resp.status_code
+                if status >= 400:
+                    detail = resp.read().decode("utf-8", errors="replace").strip()[:320]
+                    return {
+                        "ok": False,
+                        "status": status,
+                        "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                        "url": url,
+                        "model": model,
+                        "error": f"HTTP {status}：{detail or '请求失败'}",
+                        "raw_sample": detail,
+                    }
+                for raw_line in resp.iter_lines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    if len(raw_lines) < 8:
+                        raw_lines.append(line[:240])
+                    if line.startswith(":"):
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    sse_chunks += 1
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if isinstance(chunk, dict) and chunk.get("error"):
+                        err_val = chunk["error"]
+                        stream_err = err_val.get("message") if isinstance(err_val, dict) else str(err_val)
+                        break
+                    choices = chunk.get("choices") if isinstance(chunk, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    c0 = choices[0] if isinstance(choices[0], dict) else {}
+                    if c0.get("finish_reason"):
+                        finish_reason = str(c0["finish_reason"])
+                    delta = c0.get("delta") if isinstance(c0.get("delta"), dict) else c0.get("message")
+                    if not isinstance(delta, dict):
+                        continue
+                    r_piece = delta.get("reasoning_content") or delta.get("reasoning")
+                    if isinstance(r_piece, str) and r_piece:
+                        reasoning_parts.append(r_piece)
+                    c_piece = delta.get("content")
+                    if isinstance(c_piece, str) and c_piece:
+                        content_parts.append(c_piece)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "status": status,
+            "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            "url": url,
+            "model": model,
+            "error": f"连接失败：{exc}",
+        }
+
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    raw_joined = "\n".join(raw_lines)
+    # 若非 SSE（直接回了普通 JSON），尝试整体解析
+    if sse_chunks == 0 and raw_joined.strip():
+        try:
+            obj = json.loads(raw_joined)
+            if isinstance(obj, dict) and obj.get("error"):
+                err_val = obj["error"]
+                stream_err = err_val.get("message") if isinstance(err_val, dict) else str(err_val)
+            elif isinstance(obj, dict) and isinstance(obj.get("choices"), list) and obj["choices"]:
+                c0 = obj["choices"][0] if isinstance(obj["choices"][0], dict) else {}
+                if c0.get("finish_reason"):
+                    finish_reason = str(c0["finish_reason"])
+                msg = c0.get("message") if isinstance(c0.get("message"), dict) else c0.get("delta")
+                if isinstance(msg, dict):
+                    if isinstance(msg.get("content"), str):
+                        content_parts.append(msg["content"])
+                    r_val = msg.get("reasoning_content") or msg.get("reasoning")
+                    if isinstance(r_val, str):
+                        reasoning_parts.append(r_val)
+        except ValueError:
+            pass
+
+    content_text = "".join(content_parts).strip()
+    reasoning_text = "".join(reasoning_parts).strip()
+    if stream_err and not content_text:
+        return {
+            "ok": False,
+            "status": status,
+            "elapsed_ms": elapsed_ms,
+            "url": url,
+            "model": model,
+            "sse_chunks": sse_chunks,
+            "error": f"上游报错：{stream_err}",
+            "raw_sample": raw_joined[:320],
+        }
+
+    if not content_text and not reasoning_text:
+        return {
+            "ok": False,
+            "status": status,
+            "elapsed_ms": elapsed_ms,
+            "url": url,
+            "model": model,
+            "sse_chunks": sse_chunks,
+            "finish_reason": finish_reason,
+            "error": "连接成功但模型返回了空内容",
+            "raw_sample": raw_joined[:320],
+        }
+
+    return {
+        "ok": True,
+        "status": status,
+        "elapsed_ms": elapsed_ms,
+        "url": url,
+        "model": model,
+        "sse_chunks": sse_chunks,
+        "finish_reason": finish_reason,
+        "content_preview": content_text[:120],
+        "reasoning_len": len(reasoning_text),
+    }
