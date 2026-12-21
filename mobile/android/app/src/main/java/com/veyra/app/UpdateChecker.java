@@ -42,8 +42,13 @@ final class UpdateChecker {
     // 进程活着时最多每 5 分钟查一次（以前是 1 小时：电脑刚打完包、手机又在后台挂着时，
     // 回前台那次检查会被节流掉，看起来像「没收到更新推送」）。进程被杀重开时会立刻查。
     private static final long THROTTLE_MS = 5L * 60L * 1000L;
+    private static final int LOCAL_TIMEOUT_MS = 3000;
     private static final String GITHUB_LATEST =
             "https://api.github.com/repos/Eve10121/Veyra/releases/latest";
+    private static final String GITHUB_WEB_LATEST =
+            "https://github.com/Eve10121/Veyra/releases/latest";
+    private static final String GITHUB_DOWNLOAD_FMT =
+            "https://github.com/Eve10121/Veyra/releases/download/%s/Veyra-%s-android.apk";
     private static final String UA = "Veyra-Android";
 
     private static long lastCheckAt = 0L;
@@ -58,6 +63,10 @@ final class UpdateChecker {
     interface OnRelease {
         /** 没有新版本 / 没配地址 / 查失败都回调 null。 */
         void onRelease(Release release);
+    }
+
+    interface OnManualResult {
+        void onResult(Release release, String message);
     }
 
     /** 下载进度回调：都在主线程执行。 */
@@ -115,24 +124,36 @@ final class UpdateChecker {
     }
 
     static void check(Activity activity, OnRelease callback) {
-        final Context app = activity.getApplicationContext();
-        final String raw = serverUrl(app);
         long now = System.currentTimeMillis();
         if (now - lastCheckAt < THROTTLE_MS) {
             return;
         }
         lastCheckAt = now;
+        runCheck(activity, (release, message) -> callback.onRelease(release));
+    }
+
+    /** 手动检查更新：跳过 5 分钟节流，并返回可读状态文案。 */
+    static void checkNow(Activity activity, OnManualResult callback) {
+        lastCheckAt = System.currentTimeMillis();
+        runCheck(activity, callback);
+    }
+
+    private static void runCheck(Activity activity, OnManualResult callback) {
+        final Context app = activity.getApplicationContext();
+        final String raw = serverUrl(app);
         final int mine = currentVersionCode(app);
-        trace(app, "check start mine=" + mine + " url=" + raw);
+        final String mineName = currentVersionName(app);
+        trace(app, "check start mine=" + mine + " (" + mineName + ") url=" + raw);
         new Thread(() -> {
             Release found = null;
+            String lastErr = "";
             if (raw != null && !raw.trim().isEmpty()) {
                 try {
                     String base = Sse.baseUrl(raw);
                     String token = Sse.tokenFrom(raw);
                     trace(app, "parsed base=" + base + " token=" + (token == null ? "null" : "ok"));
                     if (base != null && token != null) {
-                        JSONObject obj = getJson(base + "/api/app/version", token);
+                        JSONObject obj = getJson(base + "/api/app/version", token, LOCAL_TIMEOUT_MS);
                         trace(app, "version resp=" + obj);
                         if (obj != null && obj.optBoolean("available")) {
                             int code = obj.optInt("versionCode", 0);
@@ -151,57 +172,117 @@ final class UpdateChecker {
                 }
             }
             if (found == null) {
-                // 电脑上没托管新包（或还没连电脑）时，退回 GitHub Releases
-                found = fetchGithub(app);
+                // 电脑上没托管新包（或还没连电脑）时，退回 GitHub Releases（先 API，限流/失败则走网页重定向免限流）
+                try {
+                    found = fetchGithub(app);
+                } catch (Exception exc) {
+                    lastErr = exc.getMessage() != null ? exc.getMessage() : exc.getClass().getSimpleName();
+                }
             }
             final Release result = found;
-            trace(app, "check done -> "
-                    + (result == null ? "无更新" : ("v" + result.versionName)));
-            new Handler(Looper.getMainLooper()).post(() -> callback.onRelease(result));
+            final String msg;
+            if (result != null) {
+                msg = "发现新版本 v" + result.versionName;
+            } else if (!lastErr.isEmpty()) {
+                msg = "检查更新失败：" + lastErr;
+            } else {
+                msg = "已是最新版本（v" + (mineName.isEmpty() ? "?" : mineName) + " / " + mine + "）";
+            }
+            trace(app, "check done -> " + msg);
+            new Handler(Looper.getMainLooper()).post(() -> callback.onResult(result, msg));
         }, "veyra-update-check").start();
     }
 
-    /** GitHub Releases 兜底：只有 tag，没有 versionCode；APK 用公开的 browser_download_url。 */
-    private static Release fetchGithub(Context app) {
+    /** GitHub Releases 兜底：优先 API（含更新日志），遇 403 限流或失败时自动走网页 302 重定向免限流通道。 */
+    private static Release fetchGithub(Context app) throws Exception {
+        Exception apiErr = null;
         try {
-            JSONObject obj = getJson(GITHUB_LATEST, null);
-            if (obj == null || obj.optBoolean("draft") || obj.optBoolean("prerelease")) {
-                return null;
-            }
-            String tag = obj.optString("tag_name", "");
-            String current = currentVersionName(app);
-            trace(app, "github latest=" + tag + " current=" + current);
-            if (!isNewer(tag, current)) {
-                return null;
-            }
-            JSONArray assets = obj.optJSONArray("assets");
-            String apkUrl = "";
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.optJSONObject(i);
-                    if (asset == null) {
-                        continue;
-                    }
-                    String name = asset.optString("name", "");
-                    if (name.toLowerCase(Locale.US).endsWith(".apk")) {
-                        apkUrl = asset.optString("browser_download_url", "");
-                        break;
+            JSONObject obj = getJson(GITHUB_LATEST, null, 8000);
+            if (obj != null && !obj.optBoolean("draft") && !obj.optBoolean("prerelease")) {
+                String tag = obj.optString("tag_name", "");
+                String current = currentVersionName(app);
+                trace(app, "github api latest=" + tag + " current=" + current);
+                if (!isNewer(tag, current)) {
+                    return null;
+                }
+                JSONArray assets = obj.optJSONArray("assets");
+                String apkUrl = "";
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject asset = assets.optJSONObject(i);
+                        if (asset == null) {
+                            continue;
+                        }
+                        String name = asset.optString("name", "");
+                        if (name.toLowerCase(Locale.US).endsWith(".apk")) {
+                            apkUrl = asset.optString("browser_download_url", "");
+                            break;
+                        }
                     }
                 }
-            }
-            if (apkUrl.isEmpty()) {
+                if (!apkUrl.isEmpty()) {
+                    Release found = new Release();
+                    found.versionCode = 0;
+                    found.versionName = tag.replaceFirst("^[vV]", "");
+                    found.notes = obj.optString("body", "");
+                    found.url = apkUrl;
+                    return found;
+                }
                 trace(app, "github release has no apk asset");
                 return null;
             }
+        } catch (Exception exc) {
+            apiErr = exc;
+            trace(app, "github api fail " + exc);
+        }
+
+        // api.github.com 在公共 VPN 出口极易触发 403 未认证限流，自动改走 github.com 302 重定向
+        try {
+            return fetchGithubViaRedirect(app);
+        } catch (Exception redirErr) {
+            trace(app, "github redirect fail " + redirErr);
+            throw (apiErr != null ? apiErr : redirErr);
+        }
+    }
+
+    /** 免限流兜底：请求 github.com/.../releases/latest 的 302 Location 提取最新 tag。 */
+    private static Release fetchGithubViaRedirect(Context app) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(GITHUB_WEB_LATEST).openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("HEAD");
+        conn.setRequestProperty("User-Agent", UA);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
+        try {
+            int code = conn.getResponseCode();
+            String loc = conn.getHeaderField("Location");
+            trace(app, "github redirect status=" + code + " loc=" + loc);
+            if (loc == null || loc.isEmpty()) {
+                return null;
+            }
+            int idx = loc.lastIndexOf("/tag/");
+            if (idx < 0) {
+                return null;
+            }
+            String tag = loc.substring(idx + 5).trim();
+            int q = tag.indexOf('?');
+            if (q >= 0) tag = tag.substring(0, q);
+            int hash = tag.indexOf('#');
+            if (hash >= 0) tag = tag.substring(0, hash);
+            String current = currentVersionName(app);
+            trace(app, "github redirect latest=" + tag + " current=" + current);
+            if (tag.isEmpty() || !isNewer(tag, current)) {
+                return null;
+            }
+            String cleanVer = tag.replaceFirst("^[vV]", "");
             Release found = new Release();
             found.versionCode = 0;
-            found.versionName = tag.replaceFirst("^[vV]", "");
-            found.notes = obj.optString("body", "");
-            found.url = apkUrl;
+            found.versionName = cleanVer;
+            found.notes = "检测到 GitHub 新版本 v" + cleanVer + "（免限流通道），点击立即更新下载安装。";
+            found.url = String.format(Locale.US, GITHUB_DOWNLOAD_FMT, tag, cleanVer);
             return found;
-        } catch (Exception exc) {
-            trace(app, "github check fail " + exc);
-            return null;
+        } finally {
+            conn.disconnect();
         }
     }
 
@@ -353,15 +434,15 @@ final class UpdateChecker {
         activity.startActivity(it);
     }
 
-    private static JSONObject getJson(String url, String token) throws Exception {
+    private static JSONObject getJson(String url, String token, int timeoutMs) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setRequestProperty("User-Agent", UA);
         conn.setRequestProperty("Accept", "application/vnd.github+json");
         if (token != null) {
             conn.setRequestProperty("X-Auth-Token", token);
         }
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(8000);
+        conn.setConnectTimeout(timeoutMs);
+        conn.setReadTimeout(timeoutMs);
         try {
             if (conn.getResponseCode() != 200) {
                 return null;

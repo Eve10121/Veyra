@@ -1,5 +1,5 @@
 {
-    "versionCode":  155,
+    "versionCode":  156,
     "versionName":  "0.4.17",
-    "notes":  "修复手机离线端通道回退空回复、马甲绑定角色卡多选高亮，并新增剧场 API 测试连接诊断"
+    "notes":  "Android 更新检查新增免限流 GitHub 重定向兜底与手动检查更新按钮"
 }

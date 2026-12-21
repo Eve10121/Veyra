@@ -5198,6 +5198,8 @@
       const savedPcUrl = (offlineMode && T.offline && T.offline.getSavedPcServerUrl)
         ? await T.offline.getSavedPcServerUrl()
         : '';
+      const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
+      const canCheckAppUpdate = Boolean(androidNet && typeof androidNet.checkUpdateNow === 'function');
       const syncCardHtml = offlineMode
         ? '<div class="form-card">' +
             '<h3 class="sub">与电脑端双向增量同步</h3>' +
@@ -5206,6 +5208,7 @@
             '<div class="form-actions" style="flex-wrap:wrap">' +
               '<button type="button" class="primary" id="thSyncNow">立即双向同步</button>' +
               '<button type="button" class="th-btn-sm" id="thImportPcApi">一键导入电脑端 API 配置</button>' +
+              (canCheckAppUpdate ? '<button type="button" class="th-btn-sm" id="thCheckAppUpdate">检查 App 更新</button>' : '') +
               '<span class="status" id="thSyncStatus"></span>' +
             '</div>' +
           '</div>'
@@ -5222,7 +5225,6 @@
       // 手机端是否能直接装扩展：需要 Capacitor 的 NativeExtInstaller 原生插件
       const directInstaller = offlineMode ? nativeExtInstaller() : null;
       // Android App 注入的 VeyraAndroidNet：电脑在线时也能一键横跳到本地离线剧场
-      const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
       const canGoOfflineTheater = Boolean(!offlineMode && androidNet
         && typeof androidNet.openOfflineTheater === 'function');
       const activeTab = ['api', 'preset', 'lorebook', 'extensions', 'user'].includes(state.settingsTab)
@@ -5343,8 +5345,9 @@
             ? '<div class="form-card th-device-switch">' +
                 '<h3 class="sub">手机本地剧场</h3>' +
                 '<p class="muted">当前是手机 App 打开的电脑页面；点下面可直接切到手机内置的离线剧场（电脑在线时也能用，随时能切回来）。</p>' +
-                '<div class="form-actions">' +
+                '<div class="form-actions" style="flex-wrap:wrap">' +
                   '<button type="button" class="primary" id="thGoOfflineTheater">切换至手机离线剧场</button>' +
+                  (canCheckAppUpdate ? '<button type="button" class="th-btn-sm" id="thCheckAppUpdate">检查 App 更新</button>' : '') +
                 '</div>' +
               '</div>'
             : '') +
@@ -6263,6 +6266,14 @@
         goOfflineBtn.onclick = () => {
           try {
             androidNet.openOfflineTheater();
+          } catch (_) { /* 非 Android 环境忽略 */ }
+        };
+      }
+      const checkUpdateBtn = document.getElementById('thCheckAppUpdate');
+      if (checkUpdateBtn && canCheckAppUpdate) {
+        checkUpdateBtn.onclick = () => {
+          try {
+            androidNet.checkUpdateNow();
           } catch (_) { /* 非 Android 环境忽略 */ }
         };
       }

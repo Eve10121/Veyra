@@ -110,6 +110,26 @@ public class MainActivity extends BridgeActivity {
                             }
                         });
                     }
+
+                    /** 手动立即检查 App 更新（跳过 5 分钟节流，含免限流 GitHub 兜底）。 */
+                    @android.webkit.JavascriptInterface
+                    public void checkUpdateNow() {
+                        runOnUiThread(() -> {
+                            showSwitchBanner("正在检查更新…");
+                            UpdateChecker.checkNow(MainActivity.this, (release, message) -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                if (release != null) {
+                                    UpdateDialog.show(MainActivity.this, release);
+                                } else {
+                                    android.widget.Toast.makeText(
+                                            getApplicationContext(),
+                                            message != null && !message.isEmpty() ? message : "已是最新版本",
+                                            android.widget.Toast.LENGTH_SHORT
+                                    ).show();
+                                }
+                            });
+                        });
+                    }
                 }, "VeyraAndroidNet");
             }
         } catch (Exception exc) {
