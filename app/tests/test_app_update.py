@@ -10,6 +10,7 @@ from services import app_update
 
 
 def test_app_version_matches_pyproject():
+    import json
     from version import APP_VERSION
 
     root = Path(__file__).resolve().parents[2]
@@ -17,6 +18,11 @@ def test_app_version_matches_pyproject():
     assert re.search(
         rf'(?m)^version\s*=\s*"{re.escape(APP_VERSION)}"', text
     ), f"pyproject.toml 的 version 与 app/version.py 的 {APP_VERSION} 不一致"
+    mobile_meta = json.loads((root / "mobile" / "version.json").read_text(encoding="utf-8-sig"))
+    assert str(mobile_meta.get("versionName") or "").strip() == APP_VERSION, (
+        f"mobile/version.json 的 versionName ({mobile_meta.get('versionName')}) "
+        f"与 app/version.py 的 {APP_VERSION} 不一致"
+    )
 
 
 def test_bump_version_helpers():

@@ -1,5 +1,5 @@
 {
     "versionCode":  156,
-    "versionName":  "0.4.17",
-    "notes":  "Android 更新检查新增免限流 GitHub 重定向兜底与手动检查更新按钮"
+    "versionName":  "0.4.18",
+    "notes":  "同步电脑端与手机端版本号至 0.4.18，包含免限流 GitHub 更新兜底与手动检查更新按钮"
 }
