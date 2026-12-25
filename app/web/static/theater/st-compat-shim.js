@@ -411,7 +411,7 @@
   function applyUpdateVariableBlock(baseVars, rawText) {
     const next = cloneDeep(isPlainObject(baseVars) ? baseVars : {});
     const text = String(rawText || '');
-    if (!text) return { changed: false, variables: next };
+    if (!text) return { changed: false, applied: false, variables: next };
 
     const blockRe = /<(?:UpdateVariable|update_variable)\b[^>]*>([\s\S]*?)<\/(?:UpdateVariable|update_variable)>/gi;
     let changed = false;
@@ -526,7 +526,7 @@
       }
     }
 
-    return { changed, variables: next };
+    return { changed, applied: changed, variables: next };
   }
 
   /**

@@ -2071,6 +2071,7 @@ function buildFakePngWithTextChunk(keyword, text) {
       '</JSONPatch>\n</UpdateVariable>';
     const res = stCompatMod.variables.applyUpdateVariableBlock(base, msgText);
     assert.strictEqual(res.changed, true);
+    assert.strictEqual(res.applied, true);
     assert.strictEqual(res.variables.stat_data.世界.当前时间, '2024/9/27 18:42');
     assert.strictEqual(res.variables.stat_data.小程序.帖子列表.length, 2);
     assert.strictEqual(res.variables.stat_data.小程序.帖子列表[1].client, '林溪');

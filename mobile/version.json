@@ -1,5 +1,5 @@
 {
-    "versionCode":  169,
+    "versionCode":  170,
     "versionName":  "0.4.19",
-    "notes":  "统一状态栏与底部导航栏背景，消除系统栏与界面色差"
+    "notes":  "修复 MVU 更新标记，恢复任务结算脚本的上一楼状态读取"
 }
