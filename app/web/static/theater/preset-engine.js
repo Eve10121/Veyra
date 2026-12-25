@@ -110,14 +110,33 @@
   }
 
   /** 取当前预设的顺序表：优先 character_id === 100001，其次数组最后一项，最后退回 prompts 原顺序。 */
-  function resolvePromptOrder(preset) {
+  function isFlatOrder(raw) {
+    return Array.isArray(raw) && raw.length > 0 && raw.every((item) =>
+      item && typeof item === 'object' && !Array.isArray(item)
+      && item.character_id === undefined && item.order === undefined
+      && (item.identifier || item.id));
+  }
+
+  /** 取某作用域的提示词顺序。options.cardId 为 Veyra 卡片 id；不传则取默认顺序。 */
+  function resolvePromptOrder(preset, options) {
     const raw = Array.isArray(preset && preset.prompt_order) ? preset.prompt_order : [];
-    let picked = null;
-    if (raw.length && raw.every((item) => item && typeof item === 'object' && !Array.isArray(item) && item.identifier)) {
-      return normalizeOrderList(raw);
+    const cardId = options && options.cardId !== undefined && options.cardId !== null
+      ? String(options.cardId) : '';
+    if (!raw.length) {
+      const prompts = Array.isArray(preset && preset.prompts) ? preset.prompts : [];
+      return prompts
+        .filter((p) => p && (p.identifier || p.id))
+        .map((p) => ({ identifier: String(p.identifier || p.id), enabled: p.enabled !== false }));
     }
+    if (isFlatOrder(raw)) return normalizeOrderList(raw);
+    if (cardId) {
+      const exact = raw.find((item) => item && typeof item === 'object' && !Array.isArray(item)
+        && item.character_id !== undefined && String(item.character_id) === cardId);
+      if (exact) return normalizeOrderList(Array.isArray(exact.order) ? exact.order : []);
+    }
+    let picked = null;
     for (const item of raw) {
-      if (item && typeof item === 'object' && Number(item.character_id) === 100001) {
+      if (item && typeof item === 'object' && !Array.isArray(item) && Number(item.character_id) === 100001) {
         picked = item;
         break;
       }
@@ -129,6 +148,62 @@
     return prompts
       .filter((p) => p && (p.identifier || p.id))
       .map((p) => ({ identifier: String(p.identifier || p.id), enabled: p.enabled !== false }));
+  }
+
+  /**
+   * 写入指定作用域的顺序，返回新的 prompt_order 数组。
+   * 默认作用域保持旧的扁平数组；存在角色专属覆盖时使用酒馆的 {character_id, order} 结构。
+   */
+  function setPromptOrderForScope(preset, order, options) {
+    const normalized = normalizeOrderList(order);
+    const cardId = options && options.cardId !== undefined && options.cardId !== null
+      ? String(options.cardId) : '';
+    const raw = Array.isArray(preset && preset.prompt_order) ? preset.prompt_order : [];
+    const flat = raw.length === 0 || isFlatOrder(raw);
+    if (!cardId) {
+      // 默认作用域且没有其它角色专属项时保持旧格式。
+      if (flat) return normalized;
+      let found = false;
+      const scoped = raw.map((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+        const isDefault = String(item.character_id) === '100001' || item.character_id === undefined;
+        if (!found && isDefault) {
+          found = true;
+          return Object.assign({}, item, { character_id: 100001, order: normalized });
+        }
+        return item;
+      });
+      if (!found) scoped.unshift({ character_id: 100001, order: normalized });
+      return scoped;
+    }
+    const scoped = flat
+      ? [{ character_id: 100001, order: normalizeOrderList(raw) }]
+      : raw.slice();
+    const idx = scoped.findIndex((item) => item && typeof item === 'object' && !Array.isArray(item)
+      && item.character_id !== undefined && String(item.character_id) === cardId);
+    if (idx >= 0) {
+      scoped[idx] = Object.assign({}, scoped[idx], { character_id: cardId, order: normalized });
+    } else {
+      scoped.push({ character_id: cardId, order: normalized });
+    }
+    return scoped;
+  }
+
+  /** 删除某张卡片的专属顺序（用于重置为默认）。 */
+  function removePromptOrderForScope(preset, cardId) {
+    const raw = Array.isArray(preset && preset.prompt_order) ? preset.prompt_order : [];
+    const id = cardId === undefined || cardId === null ? '' : String(cardId);
+    if (!id || isFlatOrder(raw)) return raw.slice();
+    return raw.filter((item) => !(item && typeof item === 'object' && !Array.isArray(item)
+      && item.character_id !== undefined && String(item.character_id) === id));
+  }
+
+  function hasPromptOrderForScope(preset, cardId) {
+    const raw = Array.isArray(preset && preset.prompt_order) ? preset.prompt_order : [];
+    const id = cardId === undefined || cardId === null ? '' : String(cardId);
+    if (!id || isFlatOrder(raw)) return false;
+    return raw.some((item) => item && typeof item === 'object' && !Array.isArray(item)
+      && item.character_id !== undefined && String(item.character_id) === id);
   }
 
   /** 兼容酒馆「预设大全」导出（{ presets: { name: {...} } }）。 */
@@ -322,7 +397,8 @@
       if (identifier) promptMap.set(identifier, p);
     }
 
-    const order = resolvePromptOrder(preset);
+    const settings = opts.settings || {};
+    const order = resolvePromptOrder(preset, { cardId: opts.cardId || (card && card.id) || settings.cardId || '' });
     const depthGroup = [];
     const chain = [];
     let activeIdentifier = '';
@@ -330,7 +406,6 @@
 
     // 第一遍：先把所有深度插入（injection_position === 1）收齐，
     // 因为它们的顺序位置可能排在 chatHistory 之后，但插入动作必须在展开历史时完成。
-    const settings = opts.settings || {};
     const resolveContent = (prompt) => {
       const own = String(prompt.content || '');
       const main = prompt.identifier === 'main';
@@ -372,6 +447,17 @@
           role: normalizeRole(prompt.role),
           content: String(substitute(resolveContent(prompt)) || ''),
         });
+      }
+    }
+
+    const pinExamples = (opts.settings && opts.settings.pin_examples === true)
+      || preset.pin_examples === true || rawFormat.pin_examples === true;
+    if (pinExamples) {
+      const chatIdx = enabledEntries.findIndex(({ item }) => item.identifier === 'chatHistory');
+      const exIdx = enabledEntries.findIndex(({ item }) => item.identifier === 'dialogueExamples' || item.identifier === 'dialogExamples');
+      if (chatIdx >= 0 && exIdx > chatIdx) {
+        const [examples] = enabledEntries.splice(exIdx, 1);
+        enabledEntries.splice(chatIdx, 0, examples);
       }
     }
 
@@ -800,6 +886,67 @@
     return target;
   }
 
+  /**
+   * 解析酒馆 settings.json（或其 power_user/world_info_settings 片段），
+   * 只提取 Veyra 剧场有对应语义的设置，返回 saveConfig 可直接合并的 patch。
+   */
+  function parseSillyTavernSettings(raw) {
+    const root = (raw && typeof raw === 'object') ? raw : {};
+    const settings = (root.settings && typeof root.settings === 'object' && !root.power_user && !root.world_info_settings)
+      ? root.settings : root;
+    const wi = (settings.world_info_settings && typeof settings.world_info_settings === 'object')
+      ? settings.world_info_settings : settings;
+    const power = (settings.power_user && typeof settings.power_user === 'object') ? settings.power_user : {};
+    const oai = (settings.oai_settings && typeof settings.oai_settings === 'object') ? settings.oai_settings : {};
+    const patch = {};
+    const bool = (key, source) => {
+      if (source && Object.prototype.hasOwnProperty.call(source, key)) {
+        patch[key] = Boolean(source[key]);
+      }
+    };
+    const int = (key, source, low, high) => {
+      if (!source || !Object.prototype.hasOwnProperty.call(source, key)) return;
+      const n = Math.trunc(Number(source[key]));
+      if (Number.isFinite(n)) patch[key] = Math.max(low, Math.min(high, n));
+    };
+    const hasWorld = Object.prototype.hasOwnProperty.call(wi, 'world_info_budget')
+      || Object.prototype.hasOwnProperty.call(wi, 'world_info_recursive')
+      || Object.prototype.hasOwnProperty.call(wi, 'world_info_min_activations')
+      || Object.prototype.hasOwnProperty.call(wi, 'world_info_budget_cap');
+    if (hasWorld) {
+      int('world_info_budget', wi, 0, 100);
+      int('world_info_budget_cap', wi, 0, 2000000);
+      int('world_info_min_activations', wi, 0, 100000);
+      int('world_info_min_activations_depth_max', wi, 0, 100000);
+      int('world_info_max_recursion_steps', wi, 0, 10000);
+      int('world_info_character_strategy', wi, 0, 2);
+      bool('world_info_recursive', wi);
+      bool('world_info_case_sensitive', wi);
+      bool('world_info_match_whole_words', wi);
+      bool('world_info_use_group_scoring', wi);
+      bool('world_info_include_names', wi);
+      bool('world_info_overflow_alert', wi);
+      // 酒馆的 world_info_budget 始终是全局百分比；显式导入后开启 Veyra 的全局预算开关。
+      patch.world_info_use_global_budget = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(power, 'pin_examples')) {
+      patch.pin_examples = Boolean(power.pin_examples);
+    }
+    if (Object.prototype.hasOwnProperty.call(power, 'prefer_character_prompt')) {
+      patch.prefer_character_prompt = Boolean(power.prefer_character_prompt);
+    }
+    if (Object.prototype.hasOwnProperty.call(power, 'prefer_character_jailbreak')) {
+      patch.prefer_character_jailbreak = Boolean(power.prefer_character_jailbreak);
+    }
+    // 酒馆默认系统提示（仅在启用且非空时映射，避免清空用户已有的 Veyra 覆盖）。
+    if (power.sysprompt && power.sysprompt.enabled !== false
+      && typeof power.sysprompt.content === 'string' && power.sysprompt.content.trim()) {
+      patch.system_override = power.sysprompt.content.slice(0, 100000);
+    }
+    const applied = Object.keys(patch).length;
+    return { patch, applied, recognized: hasWorld || applied > 0 || Boolean(oai) };
+  }
+
   return {
     SAMPLING_KEYS,
     presetSampling,
@@ -813,6 +960,10 @@
     parseSillyTavernPreset,
     coercePreset,
     resolvePromptOrder,
+    setPromptOrderForScope,
+    removePromptOrderForScope,
+    hasPromptOrderForScope,
+    parseSillyTavernSettings,
     buildMessagesWithPreset,
     extractPresetRegexScripts,
     mergeRegexScripts,

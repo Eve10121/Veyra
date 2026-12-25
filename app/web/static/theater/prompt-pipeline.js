@@ -268,6 +268,12 @@
       if (!lastCharMessage && m.role === 'assistant') lastCharMessage = txt;
       if (lastMessage && lastUserMessage && lastCharMessage) break;
     }
+    const lastRawMsg = rawSessionMsgs.length ? rawSessionMsgs[rawSessionMsgs.length - 1] : null;
+    const lastSwipeId = lastRawMsg
+      ? ((Array.isArray(lastRawMsg.swipes) && lastRawMsg.swipes.length) ? lastRawMsg.swipes.length : 1)
+      : '';
+    const currentSwipeId = lastRawMsg ? (Number(lastRawMsg.swipe_id) || 0) + 1 : '';
+    const firstVisibleIndex = rawSessionMsgs.findIndex((m) => m && !isMessageHidden(m));
     const vars = {
       charName,
       userName,
@@ -277,6 +283,15 @@
       lastUserMessage,
       lastCharMessage,
       lastMessage,
+      chatMessages: rawSessionMsgs,
+      chatId: String(session.id || (session.chat_metadata && session.chat_metadata.main_chat) || ''),
+      lastSwipeId,
+      currentSwipeId,
+      firstIncludedMessageId: firstVisibleIndex >= 0 ? firstVisibleIndex : '',
+      firstDisplayedMessageId: firstVisibleIndex >= 0 ? firstVisibleIndex : '',
+      lastGenerationType: String(opts.lastGenerationType ?? opts.generationType ?? 'normal'),
+      inputText: opts.inputText,
+      isMobile: opts.isMobile,
     };
 
     const budget = requestBudget(opts);
@@ -285,11 +300,48 @@
     const globalMacroVarsInput = dryRun
       ? cloneForDryRun(opts.globalMacroVars ?? session.chat_metadata?.global_variables)
       : (opts.globalMacroVars ?? session.chat_metadata?.global_variables);
-    const runtime = macros.createRuntime({ ...vars, outlets, cardData, model: settings.model,
-      maxPrompt: opts.preset?.max_context ?? settings.max_context, lastSwipeId: rawSessionMsgs.at(-1)?.swipe_id,
-      random: opts.random, now: opts.now, extensions: opts.macroExtensions,
+    const scopeRef = typeof globalThis !== 'undefined' ? globalThis : null;
+    const extLoader = scopeRef && scopeRef.VeyraTheater && scopeRef.VeyraTheater.extensions;
+    const extensionEnabled = typeof opts.extensionEnabled === 'function'
+      ? opts.extensionEnabled
+      : (name) => {
+        if (!extLoader || typeof extLoader.getInstalled !== 'function') return false;
+        const needle = String(name || '').trim().toLowerCase();
+        if (!needle) return false;
+        const list = extLoader.getInstalled() || [];
+        return list.some((item) => {
+          if (!item || item.enabled === false) return false;
+          const names = [item.id, item.display_name, item.name, item.displayName]
+            .map((x) => String(x || '').trim().toLowerCase());
+          if (!names.includes(needle)) return false;
+          if (item.id && typeof extLoader.isLoaded === 'function') return Boolean(extLoader.isLoaded(item.id));
+          return true;
+        });
+      };
+    const maxContextRaw = Number(opts.preset?.max_context ?? opts.preset?.openai_max_context ?? settings.max_context);
+    const maxResponseRaw = Number(opts.preset?.openai_max_tokens ?? opts.preset?.max_tokens ?? settings.max_tokens);
+    const maxContext = Number.isFinite(maxContextRaw) && maxContextRaw > 0 ? Math.trunc(maxContextRaw) : undefined;
+    const maxResponse = Number.isFinite(maxResponseRaw) && maxResponseRaw > 0 ? Math.trunc(maxResponseRaw) : 0;
+    const runtime = macros.createRuntime({
+      ...vars,
+      outlets,
+      cardData,
+      model: settings.model,
+      maxPrompt: maxContext ? Math.max(0, maxContext - maxResponse) : undefined,
+      maxContext,
+      maxResponse,
+      random: opts.random,
+      now: opts.now,
+      extensions: opts.macroExtensions,
       suppressEjsWarning: Boolean(opts.suppressEjsWarning),
-      macroVars: macroVarsInput, globalMacroVars: globalMacroVarsInput });
+      macroVars: macroVarsInput,
+      globalMacroVars: globalMacroVarsInput,
+      extensionEnabled,
+      instructConfig: opts.instructConfig ?? settings.instruct ?? {},
+      instructEnabled: opts.instructEnabled ?? settings.instruct_enabled ?? Boolean(opts.instructConfig || settings.instruct),
+      preferCharacterPrompt: opts.preferCharacterPrompt ?? settings.prefer_character_prompt,
+      systemPrompt: opts.systemPrompt ?? settings.system_override,
+    });
     const macro = s => runtime.expand(s).trim();
 
     // 发给模型前执行的 promptOnly 正则（全局 + 预设 + 角色卡）
@@ -346,26 +398,51 @@
       if (typeof evaluate === 'function') {
         const allBooksForMeta = hasCardBook ? books.concat([cardBook]) : books;
         const depths = allBooksForMeta.map((b) => Number(b && b.scan_depth) || 0);
-        // token_budget 0 = 不限制（酒馆约定）；若世界书均未显式配置正数预算，默认不截断（0），
-        // 避免把大角色卡自带世界书里的核心人设档案截断丢失。
-        const budgetValues = allBooksForMeta
-          .map((b) => {
-            const raw = b ? b.token_budget : undefined;
-            if (raw === undefined || raw === null || raw === '') return NaN;
-            return Number(raw);
-          })
-          .filter((num) => Number.isFinite(num) && num >= 0);
-        const tokenBudget = (!budgetValues.length || budgetValues.indexOf(0) >= 0)
-          ? 0
-          : Math.max(512, ...budgetValues);
+        const maxContextForWi = Number(opts.preset?.max_context ?? opts.preset?.openai_max_context ?? settings.max_context);
+        const budgetInfo = engine && typeof engine.resolveWorldInfoBudget === 'function'
+          ? engine.resolveWorldInfoBudget(allBooksForMeta, { settings, maxContext: maxContextForWi })
+          : { tokenBudget: 0, source: 'book' };
+        const tokenBudget = budgetInfo.tokenBudget;
+        const maxRecursionSteps = Math.max(0, Math.trunc(Number(settings.world_info_max_recursion_steps) || 0));
         const rawLoreState = opts.loreState ?? engine?.restoreSwipeTimers?.(rawSessionMsgs, session.chat_metadata?.loreState) ?? session.chat_metadata?.loreState;
+        const scanData = {
+          userName,
+          characterName: charName,
+          personaDescription: userBio,
+          characterDescription: String(cardData.description || ''),
+          characterPersonality: String(cardData.personality || ''),
+          characterDepthPrompt: String(
+            (cardData.extensions && cardData.extensions.depth_prompt && cardData.extensions.depth_prompt.prompt) || '',
+          ),
+          scenario: String(cardData.scenario || ''),
+          creatorNotes: String(cardData.creator_notes ?? cardData.creatorcomment ?? ''),
+          cardId: String(card.id || ''),
+          cardName: charName,
+          cardTags: Array.isArray(cardData.tags) ? cardData.tags : [],
+        };
+        const useGlobalBudget = settings.world_info_use_global_budget === true;
+        const recursiveEnabled = settings.world_info_recursive !== false
+          && allBooksForMeta.some((b) => !b || b.recursive_scanning !== false);
         lore = evaluate({
           books,
           card,
           messages: sessionMsgs,
           scanDepth: Math.max(4, ...depths),
           tokenBudget,
-          recursiveScanning: allBooksForMeta.some((b) => !b || b.recursive_scanning !== false),
+          budgetSource: budgetInfo.source,
+          recursiveScanning: recursiveEnabled,
+          maxRecursionSteps,
+          minActivations: Math.max(0, Math.trunc(Number(settings.world_info_min_activations) || 0)),
+          minActivationsDepthMax: Math.max(0, Math.trunc(Number(settings.world_info_min_activations_depth_max) || 0)),
+          caseSensitive: Boolean(settings.world_info_case_sensitive),
+          matchWholeWords: Boolean(settings.world_info_match_whole_words),
+          useGroupScoring: Boolean(settings.world_info_use_group_scoring),
+          includeNames: settings.world_info_include_names !== false,
+          characterStrategy: Number.isFinite(Number(settings.world_info_character_strategy))
+            ? Number(settings.world_info_character_strategy)
+            : 1,
+          scanData,
+          originalBudget: useGlobalBudget ? tokenBudget : undefined,
           random: opts.random,
           state: dryRun ? cloneForDryRun(rawLoreState) : rawLoreState,
           substituteParams: text => applyPromptRegex(runtime.expand(text), 'system', 0, null, 5),
@@ -379,6 +456,7 @@
       const providerInfo = filterSamplingForProvider(result.sampling || {}, {
         provider: settings.provider || '',
         baseUrl: settings.base_url || '',
+        apiProtocol: settings.api_protocol || 'auto',
         model: (result.sampling && result.sampling.model) || settings.model || '',
       });
       result.sampling = providerInfo.sampling;
@@ -489,6 +567,7 @@
         const built = presetEngine.buildMessagesWithPreset({
           preset: presetObj,
           card,
+          cardId: String(card.id || ''),
           historyMessages,
           userPersona: persona,
           lorebookResult: lore,
@@ -788,9 +867,17 @@
     const opts = options && typeof options === 'object' ? options : {};
     const src = (rawSampling && typeof rawSampling === 'object') ? rawSampling : {};
     const provider = detectProvider(opts.baseUrl, opts.model || src.model, opts.provider);
+    const apiProtocol = String(opts.apiProtocol || '').trim().toLowerCase();
+    const urlLower = String(opts.baseUrl || '').trim().toLowerCase();
+    const protocol = (apiProtocol === 'anthropic' || apiProtocol === 'gemini' || apiProtocol === 'openai')
+      ? apiProtocol
+      : (urlLower.includes('anthropic.com') ? 'anthropic'
+        : (urlLower.includes('generativelanguage.googleapis.com') && !urlLower.includes('/openai') ? 'gemini' : 'openai'));
     const modelLower = String(opts.model || src.model || '').trim().toLowerCase();
     const isDeepSeekReasoner = provider === 'deepseek' && (modelLower.includes('deepseek-reasoner') || modelLower.includes('reasoner'));
-    const allow = PROVIDER_WHITELISTS[provider];
+    let allow = PROVIDER_WHITELISTS[provider];
+    if (protocol === 'anthropic') allow = new Set(['temperature', 'top_p', 'top_k', 'max_tokens', 'stop', 'stop_sequences']);
+    else if (protocol === 'gemini') allow = new Set(['temperature', 'top_p', 'max_tokens', 'stop', 'seed']);
 
     const out = {};
     const sent = {};
@@ -817,7 +904,7 @@
       }
       if (Array.isArray(v) && !v.length) continue;
       let targetKey = k;
-      if (provider === 'claude' && k === 'stop') {
+      if (protocol === 'anthropic' && k === 'stop') {
         targetKey = 'stop_sequences';
       }
       if (isDeepSeekReasoner && DEEPSEEK_REASONER_BLOCKED.has(targetKey)) {
@@ -832,7 +919,7 @@
       sent[targetKey] = v;
     }
 
-    return { provider, sampling: out, sent, filtered };
+    return { provider, protocol, sampling: out, sent, filtered };
   }
 
   return {

@@ -1000,7 +1000,35 @@
       const charName = getCharName();
       const userName = getUserName();
       const personaText = getUserPersonaText();
-      return String(content || '')
+      const text = String(content || '');
+      const pipeline = root && root.VeyraTheater && root.VeyraTheater.promptPipeline;
+      if (pipeline && typeof pipeline.replaceMacros === 'function') {
+        try {
+          const card = host.activeCard;
+          const cardData = (card && card.data && typeof card.data === 'object') ? card.data : {};
+          const session = host.activeSession;
+          const msgs = (session && Array.isArray(session.messages)) ? session.messages : [];
+          const meta = (session && session.chat_metadata && typeof session.chat_metadata === 'object') ? session.chat_metadata : {};
+          const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+          return pipeline.replaceMacros(text, {
+            charName,
+            userName,
+            personaDescription: personaText,
+            cardData,
+            messageVariables: (meta.variables && typeof meta.variables === 'object') ? meta.variables : {},
+            globalMacroVars: (meta.global_variables && typeof meta.global_variables === 'object') ? meta.global_variables : {},
+            chatMessages: msgs,
+            chatId: String((session && session.id) || ''),
+            lastMessageId: Math.max(0, msgs.length - 1),
+            lastSwipeId: lastMsg
+              ? ((Array.isArray(lastMsg.swipes) && lastMsg.swipes.length) ? lastMsg.swipes.length : 1)
+              : '',
+            currentSwipeId: lastMsg ? (Number(lastMsg.swipe_id) || 0) + 1 : '',
+            lastGenerationType: String(host.lastGenerationType || 'normal'),
+          });
+        } catch (_) { /* 退回基础替换 */ }
+      }
+      return text
         .replace(/\{\{\s*char\s*\}\}/gi, () => charName)
         .replace(/\{\{\s*user\s*\}\}/gi, () => userName)
         .replace(/\{\{\s*persona\s*\}\}/gi, () => personaText)
@@ -1029,24 +1057,48 @@
         ? chatArray
         : ((host.activeSession && Array.isArray(host.activeSession.messages)) ? host.activeSession.messages : []);
       const depths = books.map((b) => Number(b && b.scan_depth) || 0);
-      // token_budget 0 = 不限制（酒馆约定）；null/缺省按没配处理
-      const budgetValues = books
-        .map((b) => {
-          const raw = b ? b.token_budget : undefined;
-          if (raw === undefined || raw === null || raw === '') return NaN;
-          return Number(raw);
-        })
-        .filter((num) => Number.isFinite(num) && num >= 0);
-      const tokenBudget = budgetValues.indexOf(0) >= 0
-        ? 0
-        : Math.max(512, ...(budgetValues.length ? budgetValues : [2048]));
+      const cfg = (host.config && typeof host.config === 'object') ? host.config : {};
+      const cardData = (card && card.data && typeof card.data === 'object') ? card.data : {};
+      const allBooks = embedded ? books.concat([embedded]) : books;
+      const maxContext = Number(cfg.max_context) || 32768;
+      const budgetInfo = typeof engine.resolveWorldInfoBudget === 'function'
+        ? engine.resolveWorldInfoBudget(allBooks, { settings: cfg, maxContext })
+        : { tokenBudget: 0, source: 'book' };
+      const tokenBudget = budgetInfo.tokenBudget;
+      const scanData = {
+        userName: getUserName(),
+        characterName: getCharName(),
+        personaDescription: getUserPersonaText(),
+        characterDescription: String(cardData.description || ''),
+        characterPersonality: String(cardData.personality || ''),
+        characterDepthPrompt: String(
+          (cardData.extensions && cardData.extensions.depth_prompt && cardData.extensions.depth_prompt.prompt) || '',
+        ),
+        scenario: String(cardData.scenario || ''),
+        creatorNotes: String(cardData.creator_notes ?? cardData.creatorcomment ?? ''),
+        cardId: String((card && card.id) || ''),
+        cardName: getCharName(),
+        cardTags: Array.isArray(cardData.tags) ? cardData.tags : [],
+      };
       return engine.evaluateLorebooks({
         books,
         card,
         messages,
-        scanDepth: Math.max(4, ...depths),
+        scanDepth: Math.max(4, ...(embedded ? allBooks : books).map((b) => Number(b && b.scan_depth) || 0)),
         tokenBudget,
-        recursiveScanning: books.some((b) => !b || b.recursive_scanning !== false),
+        recursiveScanning: cfg.world_info_recursive !== false
+          && allBooks.some((b) => !b || b.recursive_scanning !== false),
+        maxRecursionSteps: Math.max(0, Math.trunc(Number(cfg.world_info_max_recursion_steps) || 0)),
+        minActivations: Math.max(0, Math.trunc(Number(cfg.world_info_min_activations) || 0)),
+        minActivationsDepthMax: Math.max(0, Math.trunc(Number(cfg.world_info_min_activations_depth_max) || 0)),
+        caseSensitive: Boolean(cfg.world_info_case_sensitive),
+        matchWholeWords: Boolean(cfg.world_info_match_whole_words),
+        useGroupScoring: Boolean(cfg.world_info_use_group_scoring),
+        includeNames: cfg.world_info_include_names !== false,
+        characterStrategy: Number.isFinite(Number(cfg.world_info_character_strategy))
+          ? Number(cfg.world_info_character_strategy)
+          : 1,
+        scanData,
         substituteParams,
       });
     }
@@ -1599,6 +1651,9 @@
           countTokens: opt.countTokens || host.countTokens,
           isGenerating: opt.isGenerating || host.isGenerating,
           onGenerate: opt.onGenerate || host.onGenerate,
+          onSprite: opt.onSprite || host.onSprite,
+          onNote: opt.onNote || host.onNote,
+          onBg: opt.onBg || host.onBg,
           onUnsupported: opt.onUnsupported || host.onUnsupportedSlash,
         });
         if (mutated) saveMetadataDebounced();

@@ -51,7 +51,7 @@
 .th-set-pane.is-entering:not([hidden]),
 .m-panel > .th-set-pane:not([hidden]),
 .th-sc-editor:not([hidden]),
-.th-row.is-entering {
+.th-row.is-entering:not(:has(.th-frame-wrap)) {
   --enter-y: 8px;
   animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
 }
@@ -494,6 +494,33 @@ body.mode-theater .app > header {
   font-size: 14px;
 }
 
+.th-lazy-bar {
+  align-self: center;
+  width: min(760px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--line-strong);
+  background: color-mix(in srgb, var(--panel-2) 78%, transparent);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.th-lazy-info {
+  flex: 1 1 180px;
+}
+
+.th-lazy-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .th-row {
   display: flex;
   flex-direction: column;
@@ -509,6 +536,15 @@ body.mode-theater .app > header {
 .th-row.is-char {
   align-self: flex-start;
   align-items: flex-start;
+}
+
+.th-row.is-char:has(.th-frame-wrap) {
+  width: 100%;
+  max-width: min(820px, 94%);
+}
+
+.th-row.is-char:has(.th-frame-wrap) .th-bubble {
+  width: 100%;
 }
 
 .th-row-speaker {
@@ -1179,11 +1215,15 @@ body.mode-theater .app > header {
 
 /* 5. 沙盒状态栏 iframe、原文视图与正则脚本列表 */
 .th-frame-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   margin: 8px 0;
   width: 100%;
   min-width: min(460px, 78vw);
+  max-width: 100%;
   border-radius: 12px;
-  overflow: hidden;
+  overflow: visible;
   background: transparent;
 }
 
@@ -1192,6 +1232,7 @@ body.mode-theater .app > header {
   min-height: 40px;
   height: 120px;
   border: none;
+  border-radius: 10px;
   display: block;
   overflow: hidden;
   background: transparent;
@@ -2279,11 +2320,30 @@ body:not(.mode-theater) #extensionsMenu {
     padding-right: 8px;
   }
 
+  .th-row.is-char,
+  .th-row.is-char:has(.th-frame-wrap) {
+    max-width: 100%;
+    width: 100%;
+  }
+
   .th-row.is-char .th-bubble {
     padding: 12px 14px;
     border-radius: 14px;
     max-width: 100%;
     width: 100%;
+  }
+
+  .th-row.is-char .th-bubble:has(.th-frame-wrap) {
+    padding: 4px 2px;
+    border-radius: 12px;
+  }
+
+  .th-frame-wrap {
+    margin: 2px 0;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 10px;
   }
 
   .th-row.is-char .th-bubble-body {
@@ -4064,4 +4124,232 @@ body:not(.mode-theater) #extensionsMenu {
 
 .th-ext-copy-err {
   flex-shrink: 0;
+}
+
+/* ── 剧场差分立绘：悬浮立绘窗 + 桌面侧边大图 ─────────────────────────────── */
+.th-sprite-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  overflow: hidden;
+}
+
+.th-sprite-float {
+  position: absolute;
+  right: 16px;
+  bottom: 92px;
+  width: 210px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel, #ffffff) 82%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--line-strong, #d7dce4) 75%, transparent);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  pointer-events: auto;
+  overflow: hidden;
+  user-select: none;
+  transition: box-shadow 160ms ease, width 180ms ease;
+}
+
+.th-sprite-float.is-sm {
+  width: 160px;
+}
+
+.th-sprite-float.is-md {
+  width: 210px;
+}
+
+.th-sprite-float.is-lg {
+  width: 272px;
+}
+
+.th-sprite-float.is-dragging {
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.24);
+  transition: none;
+}
+
+.th-sprite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  background: color-mix(in srgb, var(--panel-2, #eff2f6) 80%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line, #e5e7eb) 70%, transparent);
+  cursor: grab;
+  touch-action: none;
+}
+
+.th-sprite-float.is-dragging .th-sprite-head {
+  cursor: grabbing;
+}
+
+.th-sprite-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--line-strong, #d7dce4) 70%, transparent);
+  background: color-mix(in srgb, var(--card-bg, #ffffff) 90%, transparent);
+  color: var(--text, #141821);
+  cursor: pointer;
+}
+
+.th-sprite-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.panel .th-sprite-ctrls button.th-sprite-btn,
+.th-sprite-ctrls button.th-sprite-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft, #3a4252);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.panel .th-sprite-ctrls button.th-sprite-btn:hover,
+.th-sprite-ctrls button.th-sprite-btn:hover {
+  background: color-mix(in srgb, var(--panel-hover, #e8ecf3) 85%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong, #d7dce4) 65%, transparent);
+}
+
+.th-sprite-body {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  max-height: 52vh;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--accent, #61bee7) 10%, transparent), transparent 72%);
+}
+
+.th-sprite-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
+  display: block;
+  transition: opacity 180ms ease;
+}
+
+.th-sprite-img.is-switching {
+  opacity: 0.35;
+}
+
+.panel button.th-sprite-pill,
+button.th-sprite-pill {
+  position: absolute;
+  right: 12px;
+  top: 64px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line-strong, #d7dce4) 80%, transparent);
+  background: color-mix(in srgb, var(--panel, #ffffff) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text, #141821);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.th-sprite-pill-img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: top center;
+  flex-shrink: 0;
+}
+
+.th-sprite-pill-txt {
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 桌面侧边大图模式（仅宽屏生效） */
+.th-sprite-side {
+  position: absolute;
+  top: 60px;
+  right: 12px;
+  bottom: 88px;
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--panel, #ffffff) 78%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--line-strong, #d7dce4) 70%, transparent);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.12);
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+.th-sprite-side .th-sprite-head {
+  cursor: default;
+}
+
+.th-sprite-side .th-sprite-body {
+  flex: 1 1 auto;
+  aspect-ratio: auto;
+  max-height: none;
+}
+
+#thStage.has-sprite-side .th-log {
+  padding-right: 274px;
+}
+
+@media (max-width: 768px) {
+  .th-sprite-mode-btn {
+    display: none !important;
+  }
+  .th-sprite-float {
+    right: 10px;
+    top: 62px;
+    bottom: auto;
+  }
+  .th-sprite-float.is-sm {
+    width: 124px;
+  }
+  .th-sprite-float.is-md {
+    width: 152px;
+  }
+  .th-sprite-float.is-lg {
+    width: 186px;
+  }
+  .th-sprite-body {
+    max-height: 38vh;
+  }
+  #thStage.has-sprite-side .th-log {
+    padding-right: 12px;
+  }
 }

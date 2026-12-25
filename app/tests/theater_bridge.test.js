@@ -7,9 +7,15 @@ const runner = require('../web/static/theater/tavern-script-runner.js');
 
 // Run the actual inline helper in a separate JS realm. Simulate only the DOM and postMessage boundaries.
 const frames = [];
-let receive, buttons, saved;
+let receive, onWindowResize, buttons, saved;
 const host = { appendChild(frame) { frames.push(frame); } };
-global.window = { addEventListener(type, fn) { assert.equal(type, 'message'); receive = fn; } };
+global.window = {
+  addEventListener(type, fn) {
+    if (type === 'message') receive = fn;
+    else if (type === 'resize') onWindowResize = fn;
+    else assert.fail(`unexpected window listener: ${type}`);
+  },
+};
 global.document = {
   createElement() {
     return { dataset: {}, style: {}, attrs: {}, classList: { contains: x => x === 'th-script-runner' },
@@ -700,4 +706,105 @@ test('MVU RPC 返回 notified: true 时沙箱不再重复触发 toastr / echo', 
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(slashLogs, []);
   manager.destroyAll();
+});
+
+test('全视口 fixed 舞台卡（如魔典）在手机端与非同源沙盒下不会被 120px 初始高度或窄气泡截断', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+
+  const srcdoc = renderer.buildSandboxedSrcdoc('<main id="stage" style="position:fixed;inset:0"><div>hi</div></main>', {
+    frameId: 'thf_fixed_stage',
+  });
+  assert.equal(srcdoc.includes('fixedStage'), true);
+  assert.equal(srcdoc.includes('watchKids()'), true);
+  assert.equal(srcdoc.includes('overflow-x:auto;overflow-y:hidden'), true);
+  assert.equal(srcdoc.includes('window.addEventListener("resize",bump)'), true);
+  assert.equal(srcdoc.includes('document.fonts.ready'), true);
+
+  // 渲染输出不应再带宿主全屏按钮（MVU 状态栏每楼一个太占地方）
+  const html = renderer.renderMessageWithRegex('placeholder', {
+    scripts: [{ id: 'rx_fs', scriptName: 'fs', findRegex: '/[\\s\\S]*/', replaceString: '<style>.s{}</style><div class="s">ok</div>', placement: [2], markdownOnly: true }],
+    renderMarkdown: (s) => s,
+  });
+  assert.equal(html.includes('data-th-frame-fs="1"'), false);
+  assert.equal(html.includes('th-frame-bar'), false);
+  assert.equal(html.includes('th-frame-fs-btn'), false);
+
+  const frame = {
+    dataset: { frameId: 'thf_fixed_stage' },
+    style: { height: '120px' },
+    contentWindow: {},
+    classList: { contains: () => false },
+  };
+  const prevQuery = global.document.querySelector;
+  const prevW = global.window.innerWidth;
+  const prevH = global.window.innerHeight;
+  global.document.querySelector = (sel) => (sel.includes('thf_fixed_stage') ? frame : prevQuery(sel));
+
+  try {
+    // 手机标准屏（390x844）：初始 120px 必须撑开到 700px
+    global.window.innerWidth = 390;
+    global.window.innerHeight = 844;
+    receive({
+      source: frame.contentWindow,
+      data: { type: renderer.RESIZE_MSG_TYPE, id: 'thf_fixed_stage', height: 120, fixedStage: true },
+    });
+    assert.equal(frame.style.height, '700px');
+    assert.equal(frame.dataset.fixedStage, '1');
+
+    // 较矮手机屏（375x667）：初始 120px 时留出顶栏与输入区，按 vh - 140 = 527px 适配
+    frame.style.height = '120px';
+    global.window.innerWidth = 375;
+    global.window.innerHeight = 667;
+    receive({
+      source: frame.contentWindow,
+      data: { type: renderer.RESIZE_MSG_TYPE, id: 'thf_fixed_stage', height: 1, fixedStage: true },
+    });
+    assert.equal(frame.style.height, '527px');
+
+    // 若卡片自身（如 iframeGuard）已把高度设到 800px，不与之抢夺控制权
+    frame.style.height = '800px';
+    receive({
+      source: frame.contentWindow,
+      data: { type: renderer.RESIZE_MSG_TYPE, id: 'thf_fixed_stage', height: 1, fixedStage: true },
+    });
+    assert.equal(frame.style.height, '800px');
+  } finally {
+    global.document.querySelector = prevQuery;
+    global.window.innerWidth = prevW;
+    global.window.innerHeight = prevH;
+  }
+
+  // 桌面端与手机离线端样式同步，且离线壳无重复内联宽度覆盖
+  const pcCss = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater.css'), 'utf8');
+  const mobCss = fs.readFileSync(path.join(__dirname, '../../mobile/www/theater/theater.css'), 'utf8');
+  const pcRx = fs.readFileSync(path.join(__dirname, '../web/static/theater/regex-renderer.js'), 'utf8');
+  const mobRx = fs.readFileSync(path.join(__dirname, '../../mobile/www/theater/regex-renderer.js'), 'utf8');
+  const mobHtml = fs.readFileSync(path.join(__dirname, '../../mobile/www/theater/index.html'), 'utf8');
+  assert.equal(pcCss, mobCss);
+  assert.equal(pcRx, mobRx);
+  assert.equal(pcCss.includes('.th-row.is-char:has(.th-frame-wrap)'), true);
+  assert.equal(pcCss.includes('th-frame-fs-btn'), false);
+  assert.equal(pcCss.includes('is-fullscreen'), false);
+  assert.equal(pcCss.includes('.th-lazy-bar'), true);
+  assert.equal(mobHtml.includes('.th-row { max-width: 96%; }'), false);
+  assert.equal(mobHtml.includes('.th-log { padding: 14px 12px; }'), false);
+});
+
+test('任意楼层分叉保留完整会话元数据与马甲/作者注，且长对话默认懒渲染并支持增量前置加载', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const pcUi = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-ui.js'), 'utf8');
+  const mobUi = fs.readFileSync(path.join(__dirname, '../../mobile/www/theater/theater-ui.js'), 'utf8');
+  assert.equal(pcUi, mobUi);
+  // 分叉保留 persona_id、author_note、完整 chat_metadata 与分叉来源标记，并避免标题叠加多个「· 分支」
+  assert.equal(pcUi.includes('branchMeta.branched_from'), true);
+  assert.equal(pcUi.includes('persona_id: session.persona_id || \'\''), true);
+  assert.equal(pcUi.includes('author_note: session.author_note || \'\''), true);
+  assert.equal(pcUi.includes('第${idx + 1}楼分支'), true);
+  // 长对话懒渲染：默认只渲染最近 LAZY_DEFAULT_VISIBLE 楼，前置增量加载不重载下方已挂载 iframe
+  assert.equal(pcUi.includes('const LAZY_DEFAULT_VISIBLE = 24;'), true);
+  assert.equal(pcUi.includes('data-act="load-more-floors"'), true);
+  assert.equal(pcUi.includes('data-act="load-all-floors"'), true);
+  assert.equal(pcUi.includes("logEl.insertAdjacentHTML('afterbegin', prependParts.join(''))"), true);
 });

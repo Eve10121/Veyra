@@ -28,7 +28,7 @@ import httpx
 from agent_core import proxy as net_proxy
 from agent_core.config import completions_url
 from paths import THEATER_DIR
-from services import theater_lorebooks, theater_presets
+from services import theater_lorebooks, theater_presets, theater_providers
 
 logger = logging.getLogger("services.theater")
 
@@ -47,6 +47,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "use_companion_api": True,
     "base_url": "",
     "model": "",
+    "provider": "",
+    "api_protocol": "auto",
     "temperature": 0.9,
     "top_p": 0.95,
     "max_tokens": 2048,
@@ -55,6 +57,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "system_override": "",
     "prefer_character_prompt": True,
     "prefer_character_jailbreak": True,
+    "pin_examples": False,
     "proxy_mode": "system",
     "proxy_url": "",
     "regex_scripts": [],
@@ -65,6 +68,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tavern_scripts_enabled": True,
     "preset_scripts_enabled": True,
     "ejs_enabled": True,
+    # 世界书高级规则（默认保留 Veyra 旧单书预算行为；全局预算仅显式开启时生效）
+    "world_info_use_global_budget": False,
+    "world_info_budget": 25,
+    "world_info_budget_cap": 0,
+    "world_info_min_activations": 0,
+    "world_info_min_activations_depth_max": 0,
+    "world_info_max_recursion_steps": 0,
+    "world_info_recursive": True,
+    "world_info_case_sensitive": False,
+    "world_info_match_whole_words": False,
+    "world_info_use_group_scoring": False,
+    "world_info_include_names": True,
+    "world_info_character_strategy": 1,
+    "world_info_overflow_alert": False,
 }
 
 _ACTIVE_LOCK = threading.Lock()
@@ -485,6 +502,11 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
     if "provider" in payload:
         prov = str(payload.get("provider") or "").strip().lower()
         cfg["provider"] = prov if prov in ("", "openai", "deepseek", "gemini", "claude", "custom") else ""
+    if "api_protocol" in payload:
+        raw_proto = str(payload.get("api_protocol") or "").strip().lower()
+        if raw_proto not in theater_providers.ALLOWED_PROTOCOLS:
+            raise ValueError("api_protocol 仅支持 auto / openai / anthropic / gemini")
+        cfg["api_protocol"] = raw_proto
     for fkey, low, high in (
         ("min_p", 0.0, 1.0),
         ("repetition_penalty", 0.0, 4.0),
@@ -530,7 +552,7 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg["user_name"] = str(payload["user_name"] or "").strip()[:60] or "你"
     if "user_persona" in payload:
         cfg["user_persona"] = str(payload["user_persona"] or "").strip()[:4000]
-    for key in ("prefer_character_prompt", "prefer_character_jailbreak"):
+    for key in ("prefer_character_prompt", "prefer_character_jailbreak", "pin_examples"):
         if key in payload:
             cfg[key] = bool(payload[key])
     if "system_override" in payload:
@@ -583,6 +605,35 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg["preset_scripts_enabled"] = bool(payload.get("preset_scripts_enabled"))
     if "ejs_enabled" in payload:
         cfg["ejs_enabled"] = bool(payload.get("ejs_enabled"))
+    for bkey in (
+        "world_info_use_global_budget",
+        "world_info_recursive",
+        "world_info_case_sensitive",
+        "world_info_match_whole_words",
+        "world_info_use_group_scoring",
+        "world_info_include_names",
+        "world_info_overflow_alert",
+    ):
+        if bkey in payload:
+            cfg[bkey] = bool(payload.get(bkey))
+    for ikey, low, high in (
+        ("world_info_budget", 0, 100),
+        ("world_info_budget_cap", 0, 2_000_000),
+        ("world_info_min_activations", 0, 100_000),
+        ("world_info_min_activations_depth_max", 0, 100_000),
+        ("world_info_max_recursion_steps", 0, 10_000),
+        ("world_info_character_strategy", 0, 2),
+    ):
+        if ikey not in payload:
+            continue
+        raw = payload.get(ikey)
+        if raw is None or raw == "":
+            cfg[ikey] = DEFAULT_CONFIG[ikey]
+            continue
+        try:
+            cfg[ikey] = max(low, min(high, int(raw)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{ikey} 必须是整数") from exc
     if "tavern_scripts" in payload:
         raw_ts = payload.get("tavern_scripts")
         if not isinstance(raw_ts, list):
@@ -637,8 +688,11 @@ def resolve_endpoint(bridge: Any = None) -> dict[str, Any]:
     proxy_mode = str(cfg.get("proxy_mode") or "system").strip()
     proxy_url = str(cfg.get("proxy_url") or "").strip()
 
+    api_protocol = theater_providers.normalize_protocol(cfg.get("api_protocol"))
+    provider = str(cfg.get("provider") or "").strip().lower()
+    explicit_native = api_protocol in ("anthropic", "gemini")
     use_companion = bool(cfg.get("use_companion_api", True))
-    if use_companion or (not api_key and not base_url):
+    if (use_companion or (not api_key and not base_url)) and not explicit_native:
         comp_settings = None
         if bridge is not None:
             agent_svc = getattr(bridge, "agent_service", None)
@@ -658,7 +712,9 @@ def resolve_endpoint(bridge: Any = None) -> dict[str, Any]:
         "base_url": base_url,
         "api_key": api_key,
         "model": model,
-        "provider": str(cfg.get("provider") or "").strip().lower(),
+        "provider": provider,
+        "api_protocol": api_protocol,
+        "protocol": theater_providers.resolve_protocol(base_url, provider, api_protocol),
         "temperature": float(cfg.get("temperature", 0.9)),
         "top_p": float(cfg.get("top_p", 0.95)),
         "max_tokens": int(cfg.get("max_tokens", 2048)),
@@ -851,35 +907,50 @@ def stream_completion(
         max_tokens = 0
     model = str(samp.get("model") or ep["model"]).strip()
 
-    url = completions_url(ep["base_url"])
-    headers = {"Content-Type": "application/json"}
-    if ep["api_key"]:
-        headers["Authorization"] = f"Bearer {ep['api_key']}"
-    if "opencode.ai" in ep["base_url"].lower():
-        headers["x-opencode-session"] = "veyra"
-
-    # 绝不注入伙伴现实工具；仅透传酒馆预设（SPreset）声明的虚拟格式化 tools
-    # max_tokens <= 0 表示不设限制，不传该字段，避免思考模型在推理阶段被截断
-    body: dict[str, Any] = {
-        "model": model,
-        "messages": clean_msgs,
-        "temperature": max(0.0, min(2.0, temperature)),
-        "top_p": max(0.01, min(1.0, top_p)),
-        "stream": True,
-    }
-    if max_tokens > 0:
-        body["max_tokens"] = max(64, min(1_000_000, max_tokens))
     merged_samp = dict(samp)
     for extra_k in ("min_p", "top_k", "repetition_penalty", "presence_penalty", "frequency_penalty", "seed", "stop_strings"):
         if extra_k not in merged_samp and extra_k in ep:
             merged_samp[extra_k] = ep[extra_k]
-    _apply_sampling_extras(body, merged_samp, base_url=ep["base_url"], model=model, provider=str(ep.get("provider") or ""))
-    if isinstance(samp.get("reasoning_effort"), str) and samp["reasoning_effort"].strip():
-        body["reasoning_effort"] = samp["reasoning_effort"].strip()
-    if preset_tools:
-        body["tools"] = preset_tools
-        if samp.get("tool_choice") is not None:
-            body["tool_choice"] = samp["tool_choice"]
+    protocol = str(ep.get("protocol") or "openai")
+    if protocol == "openai":
+        url = completions_url(ep["base_url"])
+        headers = {"Content-Type": "application/json"}
+        if ep["api_key"]:
+            headers["Authorization"] = f"Bearer {ep['api_key']}"
+        if "opencode.ai" in ep["base_url"].lower():
+            headers["x-opencode-session"] = "veyra"
+
+        # 绝不注入伙伴现实工具；仅透传酒馆预设（SPreset）声明的虚拟格式化 tools
+        # max_tokens <= 0 表示不设限制，不传该字段，避免思考模型在推理阶段被截断
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": clean_msgs,
+            "temperature": max(0.0, min(2.0, temperature)),
+            "top_p": max(0.01, min(1.0, top_p)),
+            "stream": True,
+        }
+        if max_tokens > 0:
+            body["max_tokens"] = max(64, min(1_000_000, max_tokens))
+        _apply_sampling_extras(body, merged_samp, base_url=ep["base_url"], model=model, provider=str(ep.get("provider") or ""))
+        if isinstance(samp.get("reasoning_effort"), str) and samp["reasoning_effort"].strip():
+            body["reasoning_effort"] = samp["reasoning_effort"].strip()
+        if preset_tools:
+            body["tools"] = preset_tools
+            if samp.get("tool_choice") is not None:
+                body["tool_choice"] = samp["tool_choice"]
+    else:
+        merged_samp.setdefault("temperature", temperature)
+        merged_samp.setdefault("top_p", top_p)
+        if "max_tokens" not in merged_samp:
+            merged_samp["max_tokens"] = max_tokens
+        if preset_tools:
+            merged_samp["tools"] = preset_tools
+            if samp.get("tool_choice") is not None:
+                merged_samp["tool_choice"] = samp["tool_choice"]
+        spec = theater_providers.build_request(protocol, ep, clean_msgs, merged_samp, stream=True, model=model)
+        url = str(spec["url"])
+        headers = dict(spec["headers"])
+        body = spec["body"]
 
     rid = str(request_id or f"th_{uuid.uuid4().hex[:12]}").strip()
     abort_event = threading.Event()
@@ -927,6 +998,29 @@ def stream_completion(
                     try:
                         chunk = json.loads(data_str)
                     except ValueError:
+                        continue
+                    if protocol != "openai":
+                        failed = False
+                        for kind, payload in theater_providers.parse_stream_data(protocol, chunk):
+                            if kind == "error":
+                                yield ("error", {"error": str(payload.get("error") or "模型接口错误")})
+                                failed = True
+                                break
+                            if kind == "reasoning":
+                                text_piece = str(payload.get("text") or "")
+                                if text_piece:
+                                    reasoning_parts.append(text_piece)
+                                    yield ("reasoning", {"text": text_piece})
+                            elif kind == "delta":
+                                piece = str(payload.get("text") or "")
+                                if piece:
+                                    full_parts.append(piece)
+                                    yield ("delta", {"text": piece})
+                            elif kind == "tool_calls" and isinstance(payload.get("tool_calls"), list):
+                                tool_chunks += 1
+                                yield ("tool_calls", {"tool_calls": payload["tool_calls"]})
+                        if failed:
+                            return
                         continue
                     choices = chunk.get("choices")
                     if not isinstance(choices, list) or not choices:
@@ -1114,6 +1208,22 @@ def compute_sync_diff(payload: dict[str, Any]) -> dict[str, Any]:
         "pc_config": {
             "active_preset_id": str(pc_cfg.get("active_preset_id") or ""),
             "regex_scripts": pc_cfg.get("regex_scripts") if isinstance(pc_cfg.get("regex_scripts"), list) else [],
+            "pin_examples": bool(pc_cfg.get("pin_examples", False)),
+            "api_protocol": theater_providers.normalize_protocol(pc_cfg.get("api_protocol")),
+            "provider": str(pc_cfg.get("provider") or ""),
+            "world_info_use_global_budget": bool(pc_cfg.get("world_info_use_global_budget", False)),
+            "world_info_budget": int(pc_cfg.get("world_info_budget", 25) or 0),
+            "world_info_budget_cap": int(pc_cfg.get("world_info_budget_cap", 0) or 0),
+            "world_info_min_activations": int(pc_cfg.get("world_info_min_activations", 0) or 0),
+            "world_info_min_activations_depth_max": int(pc_cfg.get("world_info_min_activations_depth_max", 0) or 0),
+            "world_info_max_recursion_steps": int(pc_cfg.get("world_info_max_recursion_steps", 0) or 0),
+            "world_info_recursive": bool(pc_cfg.get("world_info_recursive", True)),
+            "world_info_case_sensitive": bool(pc_cfg.get("world_info_case_sensitive", False)),
+            "world_info_match_whole_words": bool(pc_cfg.get("world_info_match_whole_words", False)),
+            "world_info_use_group_scoring": bool(pc_cfg.get("world_info_use_group_scoring", False)),
+            "world_info_include_names": bool(pc_cfg.get("world_info_include_names", True)),
+            "world_info_character_strategy": int(pc_cfg.get("world_info_character_strategy", 1) or 0),
+            "world_info_overflow_alert": bool(pc_cfg.get("world_info_overflow_alert", False)),
         },
         "extensions_meta": extensions_meta,
         "server_time": _now_ms(),
@@ -1232,27 +1342,38 @@ def complete_once(
         max_tokens = 0
     model = str(samp.get("model") or ep["model"]).strip()
 
-    url = completions_url(ep["base_url"])
-    headers = {"Content-Type": "application/json"}
-    if ep["api_key"]:
-        headers["Authorization"] = f"Bearer {ep['api_key']}"
-    if "opencode.ai" in ep["base_url"].lower():
-        headers["x-opencode-session"] = "veyra"
-
-    body: dict[str, Any] = {
-        "model": model,
-        "messages": clean_msgs,
-        "temperature": max(0.0, min(2.0, temperature)),
-        "top_p": max(0.01, min(1.0, top_p)),
-        "stream": False,
-    }
-    if max_tokens > 0:
-        body["max_tokens"] = max(64, min(1_000_000, max_tokens))
     merged_samp = dict(samp)
     for extra_k in ("min_p", "top_k", "repetition_penalty", "presence_penalty", "frequency_penalty", "seed", "stop_strings"):
         if extra_k not in merged_samp and extra_k in ep:
             merged_samp[extra_k] = ep[extra_k]
-    _apply_sampling_extras(body, merged_samp, base_url=ep["base_url"], model=model, provider=str(ep.get("provider") or ""))
+    protocol = str(ep.get("protocol") or "openai")
+    if protocol == "openai":
+        url = completions_url(ep["base_url"])
+        headers = {"Content-Type": "application/json"}
+        if ep["api_key"]:
+            headers["Authorization"] = f"Bearer {ep['api_key']}"
+        if "opencode.ai" in ep["base_url"].lower():
+            headers["x-opencode-session"] = "veyra"
+
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": clean_msgs,
+            "temperature": max(0.0, min(2.0, temperature)),
+            "top_p": max(0.01, min(1.0, top_p)),
+            "stream": False,
+        }
+        if max_tokens > 0:
+            body["max_tokens"] = max(64, min(1_000_000, max_tokens))
+        _apply_sampling_extras(body, merged_samp, base_url=ep["base_url"], model=model, provider=str(ep.get("provider") or ""))
+    else:
+        merged_samp.setdefault("temperature", temperature)
+        merged_samp.setdefault("top_p", top_p)
+        if "max_tokens" not in merged_samp:
+            merged_samp["max_tokens"] = max_tokens
+        spec = theater_providers.build_request(protocol, ep, clean_msgs, merged_samp, stream=False, model=model)
+        url = str(spec["url"])
+        headers = dict(spec["headers"])
+        body = spec["body"]
     proxy_kw = net_proxy.httpx_kwargs(url, mode=ep["proxy_mode"], proxy_url=ep["proxy_url"])
     timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)
     make_client = client_factory or (lambda: httpx.Client(timeout=timeout, **proxy_kw))
@@ -1261,6 +1382,8 @@ def complete_once(
         if resp.status_code >= 400:
             raise ValueError(f"模型接口返回错误（HTTP {resp.status_code}）：{resp.text[:300]}")
         data = resp.json()
+        if protocol != "openai":
+            return str(theater_providers.parse_response(protocol, data).get("text") or "")
         choices = data.get("choices") if isinstance(data, dict) else None
         if not isinstance(choices, list) or not choices:
             return ""
@@ -1276,6 +1399,9 @@ def export_mobile_api_config(bridge: Any = None) -> dict[str, Any]:
         "base_url": ep["base_url"],
         "api_key": ep["api_key"],
         "model": ep["model"],
+        "provider": str(cfg.get("provider") or ""),
+        "api_protocol": ep.get("api_protocol", "auto"),
+        "protocol": ep.get("protocol", "openai"),
         "temperature": ep["temperature"],
         "top_p": ep["top_p"],
         "max_tokens": ep["max_tokens"],
@@ -1283,6 +1409,20 @@ def export_mobile_api_config(bridge: Any = None) -> dict[str, Any]:
         "user_persona": cfg.get("user_persona", ""),
         "system_override": cfg.get("system_override", ""),
         "regex_scripts": cfg.get("regex_scripts", []),
+        "pin_examples": bool(cfg.get("pin_examples", False)),
+        "world_info_use_global_budget": bool(cfg.get("world_info_use_global_budget", False)),
+        "world_info_budget": cfg.get("world_info_budget", 25),
+        "world_info_budget_cap": cfg.get("world_info_budget_cap", 0),
+        "world_info_min_activations": cfg.get("world_info_min_activations", 0),
+        "world_info_min_activations_depth_max": cfg.get("world_info_min_activations_depth_max", 0),
+        "world_info_max_recursion_steps": cfg.get("world_info_max_recursion_steps", 0),
+        "world_info_recursive": bool(cfg.get("world_info_recursive", True)),
+        "world_info_case_sensitive": bool(cfg.get("world_info_case_sensitive", False)),
+        "world_info_match_whole_words": bool(cfg.get("world_info_match_whole_words", False)),
+        "world_info_use_group_scoring": bool(cfg.get("world_info_use_group_scoring", False)),
+        "world_info_include_names": bool(cfg.get("world_info_include_names", True)),
+        "world_info_character_strategy": cfg.get("world_info_character_strategy", 1),
+        "world_info_overflow_alert": bool(cfg.get("world_info_overflow_alert", False)),
     }
 
 
@@ -1314,13 +1454,18 @@ def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> di
     if not api_key:
         return {"ok": False, "error": "请先填写 API Key", "models": []}
 
-    url = f"{base_url}/models"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Accept": "application/json",
-    }
-    if "opencode.ai" in base_url.lower():
-        headers["x-opencode-session"] = "veyra"
+    api_protocol = theater_providers.normalize_protocol(body.get("api_protocol") or cfg.get("api_protocol"))
+    protocol = theater_providers.resolve_protocol(base_url, str(body.get("provider") or cfg.get("provider") or ""), api_protocol)
+    if protocol == "openai":
+        url = f"{base_url}/models"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+        }
+        if "opencode.ai" in base_url.lower():
+            headers["x-opencode-session"] = "veyra"
+    else:
+        url, headers = theater_providers.models_url_and_headers(protocol, base_url, api_key)
 
     proxy_kw = net_proxy.httpx_kwargs(url, mode=proxy_mode, proxy_url=proxy_url)
     try:
@@ -1338,27 +1483,112 @@ def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> di
     except Exception:  # noqa: BLE001
         return {"ok": False, "error": "接口返回的不是有效 JSON", "models": []}
 
-    raw_items: Any = None
-    if isinstance(data, list):
-        raw_items = data
-    elif isinstance(data, dict):
-        for field in ("data", "models", "result"):
-            if isinstance(data.get(field), list):
-                raw_items = data.get(field)
-                break
-    if not isinstance(raw_items, list):
+    models = theater_providers.parse_models(protocol, data)
+    if not models:
         return {"ok": False, "error": "接口未返回模型列表", "models": []}
-
-    seen: set[str] = set()
-    models: list[str] = []
-    for item in raw_items:
-        mid = item if isinstance(item, str) else (item.get("id") or item.get("model") or item.get("name") if isinstance(item, dict) else "")
-        clean = str(mid or "").strip()
-        if clean and clean not in seen:
-            seen.add(clean)
-            models.append(clean)
-    models.sort(key=str.lower)
     return {"ok": True, "models": models}
+
+
+def _native_test_connection(
+    protocol: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    proxy_mode: str,
+    proxy_url: str,
+) -> dict[str, Any]:
+    ep = {"base_url": base_url, "api_key": api_key, "model": model}
+    spec = theater_providers.build_request(
+        protocol,
+        ep,
+        [{"role": "user", "content": "请只回复 OK"}],
+        {"max_tokens": 512, "temperature": 0.1, "top_p": 1, "include_reasoning": True},
+        stream=True,
+        model=model,
+    )
+    url = str(spec["url"])
+    headers = dict(spec["headers"])
+    body = spec["body"]
+    proxy_kw = net_proxy.httpx_kwargs(url, mode=proxy_mode, proxy_url=proxy_url)
+    t0 = time.monotonic()
+    status = 0
+    sse_chunks = 0
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    raw_lines: list[str] = []
+    stream_err = ""
+    try:
+        with httpx.Client(timeout=httpx.Timeout(connect=15.0, read=45.0, write=15.0, pool=10.0), **proxy_kw) as client:
+            with client.stream("POST", url, headers=headers, json=body) as resp:
+                status = resp.status_code
+                if status >= 400:
+                    detail = resp.read().decode("utf-8", errors="replace").strip()[:320]
+                    return {
+                        "ok": False, "status": status,
+                        "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                        "url": url, "model": model, "protocol": protocol,
+                        "error": f"HTTP {status}：{detail or '请求失败'}", "raw_sample": detail,
+                    }
+                for raw_line in resp.iter_lines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    if len(raw_lines) < 8:
+                        raw_lines.append(line[:240])
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    sse_chunks += 1
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    for kind, payload in theater_providers.parse_stream_data(protocol, chunk):
+                        if kind == "error":
+                            stream_err = str(payload.get("error") or "上游报错")
+                        elif kind == "delta":
+                            content_parts.append(str(payload.get("text") or ""))
+                        elif kind == "reasoning":
+                            reasoning_parts.append(str(payload.get("text") or ""))
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False, "status": status,
+            "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            "url": url, "model": model, "protocol": protocol,
+            "error": f"连接失败：{exc}",
+        }
+    raw_joined = "\n".join(raw_lines)
+    if sse_chunks == 0 and raw_joined.strip():
+        try:
+            parsed = theater_providers.parse_response(protocol, json.loads(raw_joined))
+            if parsed.get("text"):
+                content_parts.append(str(parsed["text"]))
+            if parsed.get("reasoning"):
+                reasoning_parts.append(str(parsed["reasoning"]))
+        except ValueError:
+            pass
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    content_text = "".join(content_parts).strip()
+    reasoning_text = "".join(reasoning_parts).strip()
+    if stream_err and not content_text:
+        return {
+            "ok": False, "status": status, "elapsed_ms": elapsed_ms, "url": url,
+            "model": model, "protocol": protocol, "sse_chunks": sse_chunks,
+            "error": f"上游报错：{stream_err}", "raw_sample": raw_joined[:320],
+        }
+    if not content_text and not reasoning_text:
+        return {
+            "ok": False, "status": status, "elapsed_ms": elapsed_ms, "url": url,
+            "model": model, "protocol": protocol, "sse_chunks": sse_chunks,
+            "error": "连接成功但模型返回了空内容", "raw_sample": raw_joined[:320],
+        }
+    return {
+        "ok": True, "status": status, "elapsed_ms": elapsed_ms, "url": url,
+        "model": model, "protocol": protocol, "sse_chunks": sse_chunks,
+        "content_preview": content_text[:120], "reasoning_len": len(reasoning_text),
+    }
 
 
 def test_connection(payload: dict[str, Any] | None = None, bridge: Any = None) -> dict[str, Any]:
@@ -1394,6 +1624,11 @@ def test_connection(payload: dict[str, Any] | None = None, bridge: Any = None) -
         return {"ok": False, "error": "请先填写 API Key"}
     if not model:
         return {"ok": False, "error": "请先填写模型名"}
+
+    api_protocol = theater_providers.normalize_protocol(body.get("api_protocol") or cfg.get("api_protocol"))
+    protocol = theater_providers.resolve_protocol(base_url, str(body.get("provider") or cfg.get("provider") or ""), api_protocol)
+    if protocol != "openai":
+        return _native_test_connection(protocol, base_url, api_key, model, proxy_mode, proxy_url)
 
     url = completions_url(base_url)
     headers = {

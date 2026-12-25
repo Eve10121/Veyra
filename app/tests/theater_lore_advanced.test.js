@@ -141,3 +141,141 @@ test('切换回复时旧分支效果失效，跨书同 uid 不串联，持续期
   assert.deepEqual(check(0).beforeChar,['A']);
   assert.deepEqual(check(1).beforeChar,[]);
 });
+
+// ── P0-B：世界书高级规则（扫描源、角色过滤、预算/ignoreBudget、min activations、策略）──
+test('世界书预算：默认保留单书 token_budget，全局预算仅显式开关生效', () => {
+  const books = [{ token_budget: 2048 }];
+  assert.deepEqual(
+    lore.resolveWorldInfoBudget(books, { settings: { world_info_budget: 25 } , maxContext: 8000 }),
+    { tokenBudget: 2048, source: 'book' },
+  );
+  assert.deepEqual(
+    lore.resolveWorldInfoBudget(books, {
+      settings: { world_info_use_global_budget: true, world_info_budget: 25, world_info_budget_cap: 0 },
+      maxContext: 8000,
+    }),
+    { tokenBudget: 2000, source: 'global' },
+  );
+  assert.deepEqual(
+    lore.resolveWorldInfoBudget(books, {
+      settings: { world_info_use_global_budget: true, world_info_budget: 25, world_info_budget_cap: 1000 },
+      maxContext: 8000,
+    }),
+    { tokenBudget: 1000, source: 'global' },
+  );
+  assert.equal(lore.resolveWorldInfoBudget([{ token_budget: 0 }], { settings: {}, maxContext: 8000 }).tokenBudget, 0);
+});
+
+test('额外扫描源、characterFilter、ignoreBudget、vectorized 与角色过滤', () => {
+  const card = {
+    id: 'card_a',
+    data: {
+      name: 'Aria', tags: ['hero', 'magic'],
+      extensions: { depth_prompt: { prompt: 'hidden depth' } },
+    },
+  };
+  const scanData = {
+    personaDescription: 'wandering mage',
+    characterDescription: 'dragon knight',
+    characterPersonality: 'brave',
+    characterDepthPrompt: 'hidden depth',
+    scenario: 'castle',
+    creatorNotes: 'secret note',
+    cardId: 'card_a',
+    cardName: 'Aria',
+    cardTags: ['hero', 'magic'],
+  };
+  const entries = [
+    keyed('dragon', 'desc', { matchCharacterDescription: true }),
+    keyed('wandering', 'persona', { matchPersonaDescription: true }),
+    keyed('castle', 'scenario', { matchScenario: true }),
+    keyed('secret', 'notes', { matchCreatorNotes: true }),
+    keyed('brave', 'pers', { matchCharacterPersonality: true }),
+    keyed('hidden', 'depth', { matchCharacterDepthPrompt: true }),
+    keyed('x', 'filterOut', { characterFilter: { names: ['other.png'], isExclude: false } }),
+    keyed('x', 'filterIn', { characterFilter: { names: ['card_a.png'], isExclude: false } }),
+    keyed('x', 'filterExclude', { characterFilter: { names: ['card_a'], isExclude: true } }),
+    keyed('x', 'tagIn', { characterFilter: { tags: ['hero'], isExclude: false } }),
+    keyed('x', 'tagExclude', { characterFilter: { tags: ['hero'], isExclude: true } }),
+    keyed('x', 'vector', { vectorized: true }),
+    fixed('ignore-me', { ignoreBudget: true }),
+  ];
+  const result = lore.evaluateLorebooks({
+    books: [{ id: 'book', entries }],
+    card,
+    messages: [{ role: 'user', content: 'x' }],
+    scanData,
+    tokenBudget: 100,
+  });
+  assert.deepEqual(result.beforeChar, ['ignore-me', 'desc', 'persona', 'scenario', 'notes', 'pers', 'depth', 'filterIn', 'tagIn']);
+  assert.match(result.diagnostics.join(), /向量词条/);
+  assert.match(result.diagnostics.join(), /被角色\/标签过滤/);
+  assert.match(result.diagnostics.join(), /忽略预算/);
+  assert.equal(result.activatedCount, 9);
+});
+
+test('消息角色名、全局大小写/整词与扫描匹配设置', () => {
+  const namedMessages = [{ role: 'user', name: 'Alice', content: 'hi' }];
+  assert.deepEqual(lore.evaluateLorebooks({
+    books: [{ id: 'book', entries: [keyed('Alice', 'named')] }],
+    messages: namedMessages,
+  }).beforeChar, ['named']);
+  assert.deepEqual(lore.evaluateLorebooks({
+    books: [{ id: 'book', entries: [keyed('Alice', 'named')] }],
+    messages: namedMessages,
+    includeNames: false,
+  }).beforeChar, []);
+  const caseEntries = [keyed('Dragon', 'case'), keyed('cat', 'whole')];
+  const caseMessages = [{ content: 'dragon catalog' }];
+  assert.deepEqual(run(caseEntries, ['dragon catalog']).beforeChar, ['case', 'whole']);
+  assert.deepEqual(lore.evaluateLorebooks({
+    books: [{ id: 'book', entries: caseEntries }],
+    messages: caseMessages,
+    caseSensitive: true,
+  }).beforeChar, ['whole']);
+  assert.deepEqual(lore.evaluateLorebooks({
+    books: [{ id: 'book', entries: [keyed('cat', 'whole')] }],
+    messages: [{ content: 'CAT!' }],
+    matchWholeWords: true,
+  }).beforeChar, ['whole']);
+  assert.deepEqual(lore.evaluateLorebooks({
+    books: [{ id: 'book', entries: [keyed('cat', 'whole')] }],
+    messages: [{ content: 'catalog' }],
+    matchWholeWords: true,
+  }).beforeChar, []);
+});
+
+test('ignoreBudget 词条可越过预算，但普通词条仍被预算淘汰', () => {
+  const entries = [fixed('A'.repeat(10)), fixed('B'.repeat(10), { ignoreBudget: true }), fixed('C'.repeat(10))];
+  const out = lore.evaluateLorebooks({ books: [{ id: 'book', entries }], messages: [], tokenBudget: 5 });
+  assert.deepEqual(out.beforeChar, ['A'.repeat(10), 'B'.repeat(10)]);
+  assert.equal(out.activatedCount, 2);
+  assert.match(out.diagnostics.join(), /超出预算/);
+});
+
+test('min_activations 不足时向更早历史推进扫描深度', () => {
+  const messages = ['deep', 'x', 'x', 'x', 'x'].map(content => ({ role: 'user', content }));
+  const entries = [keyed('deep', 'deep hit')];
+  const out = lore.evaluateLorebooks({
+    books: [{ id: 'book', entries }], messages,
+    scanDepth: 1, minActivations: 1, minActivationsDepthMax: 0,
+  });
+  assert.deepEqual(out.beforeChar, ['deep hit']);
+  const limited = lore.evaluateLorebooks({
+    books: [{ id: 'book', entries }], messages,
+    scanDepth: 1, minActivations: 1, minActivationsDepthMax: 3,
+  });
+  assert.deepEqual(limited.beforeChar, []);
+});
+
+test('角色书/全局书插入策略影响预算优先顺序', () => {
+  const books = [
+    { id: 'global', scope: 'global', entries: [fixed('G'.repeat(10))] },
+    { id: 'char', scope: 'character', character_ids: ['card1'], entries: [fixed('C'.repeat(10))] },
+  ];
+  const card = { id: 'card1', data: {} };
+  const charFirst = lore.evaluateLorebooks({ books, card, tokenBudget: 5, characterStrategy: 1 });
+  const globalFirst = lore.evaluateLorebooks({ books, card, tokenBudget: 5, characterStrategy: 2 });
+  assert.deepEqual(charFirst.beforeChar, ['C'.repeat(10)]);
+  assert.deepEqual(globalFirst.beforeChar, ['G'.repeat(10)]);
+});

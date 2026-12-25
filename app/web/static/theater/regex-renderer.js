@@ -2032,7 +2032,7 @@
       `:root{color-scheme:${isDark ? 'dark' : 'light'};}` +
       `html,body{margin:0;padding:0;background:transparent;color:${textColor};` +
       'font-family:"Inter","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;' +
-      'overflow-x:hidden;overflow-y:hidden;box-sizing:border-box;}' +
+      'overflow-x:auto;overflow-y:hidden;box-sizing:border-box;}' +
       '*,*::before,*::after{box-sizing:border-box;}' +
       '</style>';
 
@@ -2060,38 +2060,57 @@
       '(function(){' +
       `var id=${JSON.stringify(frameId)};` +
       `var type=${JSON.stringify(RESIZE_MSG_TYPE)};` +
-      'var last=0;' +
+      'var last=0,lastFixed=false;' +
       'function measure(){' +
         'var b=document.body;' +
         'if(!b)return;' +
-        'var h=0;' +
+        'var h=0,fixedStage=false,fixedH=0;' +
         'var cs=window.getComputedStyle?getComputedStyle(b):null;' +
         'var pb=cs?(parseFloat(cs.paddingBottom)||0):0;' +
         'var kids=b.children||[];' +
         'var sy=window.pageYOffset||0;' +
+        'var vw=window.innerWidth||0,vh=window.innerHeight||0;' +
         'for(var i=0;i<kids.length;i++){' +
           'var el=kids[i],tag=el.tagName;' +
           'if(tag==="SCRIPT"||tag==="STYLE"||tag==="LINK"||tag==="META")continue;' +
           'var ecs=window.getComputedStyle?getComputedStyle(el):null;' +
-          'if(ecs&&(ecs.display==="none"||ecs.position==="fixed"))continue;' +
+          'if(ecs&&ecs.display==="none")continue;' +
+          'if(ecs&&ecs.position==="fixed"){' +
+            'if(ecs.visibility!=="hidden"&&el.children&&el.children.length>0){' +
+              'var fr=el.getBoundingClientRect();' +
+              'var fillsStage=(vw>0&&fr.width>=vw*0.6&&vh>0&&fr.height>=vh*0.6)||(ecs.top==="0px"&&ecs.bottom==="0px");' +
+              'if(fillsStage)fixedStage=true;' +
+            '}' +
+            'continue;' +
+          '}' +
           'var r=el.getBoundingClientRect();' +
           'var mb=ecs?(parseFloat(ecs.marginBottom)||0):0;' +
           'var bottom=Math.ceil(r.bottom+sy+mb);' +
           'if(bottom>h)h=bottom;' +
         '}' +
-        'if(h>0)h=Math.ceil(h+pb);' +
-        'else h=Math.max(b.offsetHeight||0,b.scrollHeight||0);' +
-        'if(h>0&&Math.abs(h-last)>=2){last=h;try{window.parent.postMessage({type:type,id:id,height:h},"*");}catch(_){}}' +
+        'if(h>0){' +
+          'h=Math.ceil(h+pb);fixedStage=false;' +
+          'if(Math.abs(h-last)>=2||lastFixed){last=h;lastFixed=false;try{window.parent.postMessage({type:type,id:id,height:h,fixedStage:false},"*");}catch(_){}}' +
+        '}else if(fixedStage){' +
+          'if(!lastFixed){lastFixed=true;try{window.parent.postMessage({type:type,id:id,height:1,fixedStage:true},"*");}catch(_){}}' +
+        '}else{' +
+          'h=Math.max(b.offsetHeight||0,b.scrollHeight||0);' +
+          'if(h>0&&Math.abs(h-last)>=2){last=h;try{window.parent.postMessage({type:type,id:id,height:h,fixedStage:false},"*");}catch(_){}}' +
+        '}' +
       '}' +
       'function bump(){measure();setTimeout(measure,80);setTimeout(measure,260);setTimeout(measure,480);}' +
-      'if(typeof ResizeObserver!=="undefined"){try{var ro=new ResizeObserver(measure);if(document.body)ro.observe(document.body);}catch(_){}}' +
-      'if(typeof MutationObserver!=="undefined"){try{var mo=new MutationObserver(bump);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,characterData:true});}catch(_){}}' +
+      'var ro=null,observed=typeof WeakSet!=="undefined"?new WeakSet():null;' +
+      'function watchKids(){if(!ro||!document.body)return;var ks=document.body.children||[];for(var i=0;i<ks.length;i++){var k=ks[i],t=k.tagName;if(t==="SCRIPT"||t==="STYLE"||t==="LINK"||t==="META")continue;if(observed&&observed.has(k))continue;try{ro.observe(k);if(observed)observed.add(k);}catch(_){}}}' +
+      'if(typeof ResizeObserver!=="undefined"){try{ro=new ResizeObserver(measure);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);watchKids();}catch(_){}}' +
+      'if(typeof MutationObserver!=="undefined"){try{var mo=new MutationObserver(function(){watchKids();bump();});mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,characterData:true});}catch(_){}}' +
       'document.addEventListener("transitionend",measure,true);' +
       'document.addEventListener("animationend",measure,true);' +
       'document.addEventListener("toggle",bump,true);' +
       'document.addEventListener("click",bump,true);' +
+      'window.addEventListener("resize",bump);' +
       'window.addEventListener("load",bump);' +
       'document.addEventListener("DOMContentLoaded",bump);' +
+      'if(document.fonts&&document.fonts.ready){try{document.fonts.ready.then(bump);}catch(_){}}' +
       'bump();' +
       '})();' +
       '</script>';
@@ -2193,7 +2212,7 @@
         parts.push(
           '<div class="th-frame-wrap">' +
             `<iframe class="th-html-frame" data-frame-id="${escapeAttr(frameId)}" ` +
-            `sandbox="${sandboxAttr}" scrolling="no" srcdoc="${escapeAttr(srcdoc)}"></iframe>` +
+            `sandbox="${sandboxAttr}" allowfullscreen scrolling="no" srcdoc="${escapeAttr(srcdoc)}"></iframe>` +
           '</div>'
         );
       }
@@ -2666,12 +2685,33 @@
     return 'default';
   }
 
+  function computeFixedStageIdealHeight() {
+    const vw = (typeof window !== 'undefined' && window.innerWidth) || 0;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) || 0;
+    const isMobile = vw > 0 && vw <= 760;
+    // 全视口 position:fixed 舞台卡（如魔典）在非同源沙盒里拿不到父页高度，
+    // 按视口给出合理默认舞台高度，避免被初始 120px 截断，同时尊重卡片更高的实测值
+    return isMobile
+      ? Math.max(480, Math.min(700, vh > 0 ? Math.round(vh - 140) : 640))
+      : Math.max(560, Math.min(800, vh > 0 ? Math.round(vh - 120) : 760));
+  }
+
   function installIframeResizeListener(handlers) {
     if (handlers) setIframeBridgeHandlers(handlers);
     if (listenerInstalled || typeof window === 'undefined' || typeof document === 'undefined') {
       return;
     }
     listenerInstalled = true;
+    // 父页窗口尺寸变化（手机横竖屏切换、软键盘收起）时重算固定舞台框架高度
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => {
+        if (typeof document.querySelectorAll !== 'function') return;
+        const ideal = computeFixedStageIdealHeight();
+        document.querySelectorAll('iframe.th-html-frame[data-fixed-stage="1"]').forEach((f) => {
+          f.style.height = `${ideal}px`;
+        });
+      });
+    }
     window.addEventListener('message', (event) => {
       const data = event && event.data;
       // 卡片 iframe 的报错：转成父页面控制台的一条 warn，F12 直接看到行号
@@ -2735,10 +2775,28 @@
         const job = pendingAcks.get(data.ticket);
         if (job && job.event === data.event) job.ack(frame, data.ok === true, data);
       } else if (data.type === RESIZE_MSG_TYPE) {
+        if (data.fixedStage) {
+          frame.dataset.fixedStage = '1';
+          const curH = parseFloat(frame.style.height) || 0;
+          // 全视口 fixed 舞台卡：若卡片自身（如 iframeGuard）已把高度设到 >=400px，不与之抢夺控制权
+          if (curH >= 400) return;
+          const ideal = computeFixedStageIdealHeight();
+          const rawH = Number(data.height);
+          const targetH = Number.isFinite(rawH) && rawH > ideal ? Math.ceil(rawH) : ideal;
+          const clamped = Math.max(MIN_IFRAME_HEIGHT, Math.min(MAX_IFRAME_HEIGHT, targetH));
+          frame.style.height = `${clamped}px`;
+          void frame.offsetHeight;
+          return;
+        }
         const rawH = Number(data.height);
         if (!Number.isFinite(rawH) || rawH <= 0) return;
         const clamped = Math.max(MIN_IFRAME_HEIGHT, Math.min(MAX_IFRAME_HEIGHT, Math.ceil(rawH)));
-        frame.style.height = `${clamped}px`;
+        const nextH = `${clamped}px`;
+        if (frame.style.height !== nextH) {
+          frame.style.height = nextH;
+          // 同步触发一次几何提交，避免 Chromium/WebView2 在 iframe 高度跳变后命中测试区域滞后
+          void frame.offsetHeight;
+        }
       } else if (data.type === VARS_MSG_TYPE && typeof bridgeHandlers.onVarsUpdate === 'function') {
         runFrameUpdate(frame, bridgeHandlers.onVarsUpdate, data);
       } else if (data.type === SLASH_MSG_TYPE && typeof bridgeHandlers.onTriggerSlash === 'function') {

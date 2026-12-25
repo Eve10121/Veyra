@@ -110,6 +110,14 @@
     const integer = value => Math.max(0, Math.trunc(toNumber(value, 0)));
     const scan = field('scanDepth', 'scan_depth');
     const delayLevel = field('delayUntilRecursion', 'delay_until_recursion');
+    const cfRaw = e.characterFilter ?? ext.character_filter ?? ext.characterFilter ?? e.character_filter ?? null;
+    const characterFilter = (cfRaw && typeof cfRaw === 'object' && !Array.isArray(cfRaw))
+      ? {
+        names: toStrArray(cfRaw.names),
+        tags: toStrArray(cfRaw.tags),
+        isExclude: toBool(cfRaw.isExclude ?? cfRaw.is_exclude, false),
+      }
+      : null;
     return {
       uid: e.uid ?? e.id ?? index,
       scanDepth: scan == null || scan === '' ? null : integer(scan),
@@ -124,6 +132,15 @@
       groupWeight: Math.max(0, toNumber(field('groupWeight', 'group_weight') ?? 100, 100)),
       groupOverride: toBool(field('groupOverride', 'group_override'), false),
       useGroupScoring: toBool(field('useGroupScoring', 'use_group_scoring'), null),
+      matchPersonaDescription: toBool(field('matchPersonaDescription', 'match_persona_description'), false),
+      matchCharacterDescription: toBool(field('matchCharacterDescription', 'match_character_description'), false),
+      matchCharacterPersonality: toBool(field('matchCharacterPersonality', 'match_character_personality'), false),
+      matchCharacterDepthPrompt: toBool(field('matchCharacterDepthPrompt', 'match_character_depth_prompt'), false),
+      matchScenario: toBool(field('matchScenario', 'match_scenario'), false),
+      matchCreatorNotes: toBool(field('matchCreatorNotes', 'match_creator_notes'), false),
+      characterFilter,
+      ignoreBudget: toBool(field('ignoreBudget', 'ignore_budget'), false),
+      vectorized: toBool(field('vectorized'), false),
       sticky: integer(field('sticky')),
       cooldown: integer(field('cooldown')),
       delay: integer(field('delay')),
@@ -137,7 +154,7 @@
       position,
       depth: Math.max(0, Math.trunc(depth)),
       role,
-      caseSensitive: toBool(ext.case_sensitive ?? ext.caseSensitive ?? e.case_sensitive ?? e.caseSensitive, false),
+      caseSensitive: toBool(field('caseSensitive', 'case_sensitive'), null),
       content: String(e.content !== undefined && e.content !== null ? e.content : ''),
       name: String(e.comment || e.name || ''),
     };
@@ -299,15 +316,20 @@
   /** 收集候选词条：启用的外部世界书 + 当前角色卡内嵌 character_book。 */
   function collectEntries(books, card, options) {
     const skipEmbedded = Boolean(options && options.skipEmbedded);
-    const out = [];
+    const strategyRaw = options && options.characterStrategy;
+    const strategy = strategyRaw === undefined || strategyRaw === null || strategyRaw === ''
+      ? null : Math.trunc(toNumber(strategyRaw, 1));
+    const characterEntries = [];
+    const globalEntries = [];
     const list = Array.isArray(books) ? books : [];
     const cardId = String((card && card.id) || '');
-    const append = (book, source) => {
+    const append = (book, source, forceCharacter = false) => {
+      const target = forceCharacter ? characterEntries : globalEntries;
       for (const entry of normalizeLorebookEntries(book)) {
         entry.source = source;
         entry.groups = [...new Set(entry.group.split(',').map(s => s.trim()).filter(Boolean))];
         entry.recursive = book.recursive_scanning !== false;
-        out.push(entry);
+        target.push(entry);
       }
     };
     for (const [index, book] of list.entries()) {
@@ -317,11 +339,16 @@
       const bound = Array.isArray(book.character_ids) ? book.character_ids.map(String) : [];
       if (scope !== 'global' && !(cardId && bound.indexOf(cardId) >= 0)) continue;
       const fallback = book.id || `${book.name || 'anonymous'}#${index}`;
-      append(book, book.source_card_id ? `card:${book.source_card_id}` : `book:${fallback}`);
+      const isCharacterBook = scope !== 'global' || Boolean(book.source_card_id) || bound.length > 0;
+      append(book, book.source_card_id ? `card:${book.source_card_id}` : `book:${fallback}`, isCharacterBook);
     }
     const embedded = skipEmbedded ? null : (card && card.data && card.data.character_book);
-    if (embedded && typeof embedded === 'object') append(embedded, `card:${cardId}`);
-    return out;
+    if (embedded && typeof embedded === 'object') append(embedded, `card:${cardId}`, true);
+    if (strategy === null) return [...globalEntries, ...characterEntries];
+    const byOrderDesc = (a, b) => b.order - a.order;
+    if (strategy === 1) return [...characterEntries.sort(byOrderDesc), ...globalEntries.sort(byOrderDesc)];
+    if (strategy === 2) return [...globalEntries.sort(byOrderDesc), ...characterEntries.sort(byOrderDesc)];
+    return [...globalEntries, ...characterEntries].sort(byOrderDesc);
   }
 
   function estimateTokens(text) {
@@ -408,14 +435,28 @@
     const scanDepth = Math.max(0, Math.trunc(toNumber(opts.scanDepth, 4)));
     const tokenBudget = Math.max(0, Math.trunc(toNumber(opts.tokenBudget, 2048)));
     const recursiveScanning = opts.recursiveScanning !== false;
-    const maxRecursionDepth = Math.max(0, Math.trunc(toNumber(opts.maxRecursionDepth, 3)));
+    const maxRecursionSteps = Math.max(0, Math.trunc(toNumber(opts.maxRecursionSteps, 0)));
+    const baseMaxRecursion = Math.max(0, Math.trunc(toNumber(opts.maxRecursionDepth, 3)));
+    const maxRecursionDepth = maxRecursionSteps > 0
+      ? Math.max(0, Math.min(baseMaxRecursion, maxRecursionSteps - 1))
+      : baseMaxRecursion;
+    const minActivations = Math.max(0, Math.trunc(toNumber(opts.minActivations, 0)));
+    const minActivationsDepthMax = Math.max(0, Math.trunc(toNumber(opts.minActivationsDepthMax, 0)));
+    const defaultCaseSensitive = toBool(opts.caseSensitive, false);
+    const defaultWholeWords = toBool(opts.matchWholeWords, false);
+    const defaultGroupScoring = toBool(opts.useGroupScoring, false);
+    const includeNames = opts.includeNames !== false;
+    const scanData = (opts.scanData && typeof opts.scanData === 'object') ? opts.scanData : {};
     const substitute = typeof opts.substituteParams === 'function' ? opts.substituteParams : (s) => s;
 
     const messages = Array.isArray(opts.messages) ? opts.messages : [];
     const random = typeof opts.random === 'function' ? opts.random : Math.random;
     // 已提取的书以库内记录为准，包括停用及软删除状态。
     const skipEmbedded = hasLorebookForCard(opts.books, opts.card && opts.card.id);
-    const candidates = collectEntries(opts.books, opts.card, { skipEmbedded });
+    const candidates = collectEntries(opts.books, opts.card, {
+      skipEmbedded,
+      characterStrategy: opts.characterStrategy,
+    });
     const { events, active, prefix } = timedState(messages, candidates, opts.state);
     const diagnostics = [];
     const pending = new Set(candidates);
@@ -423,9 +464,57 @@
       pending.delete(e);
       diagnostics.push(`${e.source} #${e.uid} ${e.name} · ${reason}`);
     };
+    const cardNames = [];
+    const cardTags = [];
+    const cardId = String((opts.card && opts.card.id) || scanData.cardId || '');
+    const cardName = String(scanData.cardName || (opts.card && opts.card.data && opts.card.data.name) || '');
+    if (cardName) cardNames.push(cardName);
+    if (cardId) {
+      cardNames.push(cardId);
+      cardNames.push(`${cardId}.png`);
+    }
+    const rawTags = scanData.cardTags || (opts.card && opts.card.data && opts.card.data.tags) || [];
+    if (Array.isArray(rawTags)) for (const tag of rawTags) cardTags.push(String(tag));
+    const charScopedNames = [scanData.cardFileName, scanData.cardAvatar, ...cardNames].filter(Boolean).map(String);
+    function filteredByCharacter(e) {
+      const cf = e.characterFilter;
+      if (!cf) return false;
+      if (cf.names.length) {
+        const hit = cf.names.some((name) => charScopedNames.includes(String(name)));
+        if (cf.isExclude ? hit : !hit) return true;
+      }
+      if (cf.tags.length) {
+        const hit = cf.tags.some((tag) => cardTags.includes(String(tag)));
+        if (cf.isExclude ? hit : !hit) return true;
+      }
+      return false;
+    }
+    function scanExtra(e) {
+      const parts = [];
+      if (e.matchPersonaDescription && scanData.personaDescription) parts.push(String(scanData.personaDescription));
+      if (e.matchCharacterDescription && scanData.characterDescription) parts.push(String(scanData.characterDescription));
+      if (e.matchCharacterPersonality && scanData.characterPersonality) parts.push(String(scanData.characterPersonality));
+      if (e.matchCharacterDepthPrompt && scanData.characterDepthPrompt) parts.push(String(scanData.characterDepthPrompt));
+      if (e.matchScenario && scanData.scenario) parts.push(String(scanData.scenario));
+      if (e.matchCreatorNotes && scanData.creatorNotes) parts.push(String(scanData.creatorNotes));
+      return parts.join('\n');
+    }
+    function scanMessageText(msg) {
+      const content = messageContent(msg);
+      if (!includeNames) return content;
+      let name = msg && msg.name ? String(msg.name) : '';
+      if (!name && msg) {
+        const isUser = msg.is_user !== undefined ? Boolean(msg.is_user) : msg.role === 'user';
+        const isSystem = msg.is_system !== undefined ? Boolean(msg.is_system) : msg.role === 'system';
+        if (!isSystem) name = isUser ? String(scanData.userName || '') : String(scanData.characterName || '');
+      }
+      return name ? `${name}: ${content}` : content;
+    }
     for (const e of candidates) {
       e.isSticky = active.get(e) === 'sticky';
       if (!e.enabled) finish(e, '已停用');
+      else if (e.vectorized) finish(e, '向量词条（未启用向量记忆）');
+      else if (filteredByCharacter(e)) finish(e, '被角色/标签过滤');
       else if (!e.content.trim()) finish(e, '正文为空');
       else if (e.position === 'outlet' && !e.outletName) finish(e, '缺少出口名称');
       else if (messages.length < e.delay) finish(e, '延迟启动');
@@ -440,42 +529,39 @@
     let delayIndex = 0;
     let recursionText = '';
     let used = 0;
-    for (let round = 0; round <= maxRecursionDepth && pending.size; round++) {
-      const matches = [];
-      const groups = new Map();
-      for (const e of pending) {
-        if (!e.isSticky && e.delayUntilRecursion && (!round || e.delayUntilRecursion > delayLevels[delayIndex])) continue;
-        if (round && (!e.recursive || e.excludeRecursion)) {
-          finish(e, '排除递归');
-          continue;
-        }
-        if (e.groups.some(name => occupied.has(name))) {
-          finish(e, '分组已占用');
-          continue;
-        }
-        const depth = e.scanDepth ?? scanDepth;
-        if (!recent.has(depth)) recent.set(depth, depth ? messages.slice(-depth).map(messageContent).join('\n') : '');
-        const text = recent.get(depth) + recursionText;
-        const count = keys => keys.filter(k => matchKeyword(text, k, e.caseSensitive, e.matchWholeWords ?? opts.matchWholeWords)).length;
-        const primary = count(e.keys);
-        const secondary = count(e.secondaryKeys);
-        if (!e.isSticky && !e.constant && (!primary || !secondaryOk(e, secondary))) continue;
-        const positive = e.selectiveLogic === 0 || (e.selectiveLogic === 3 && secondary === e.secondaryKeys.length);
-        e.score = e.keys.length ? primary + (positive ? secondary : 0) : 0;
-        matches.push(e);
-        for (const name of e.groups) {
-          if (!groups.has(name)) groups.set(name, []);
-          groups.get(name).push(e);
-        }
-      }
+    let budgetOverflowed = false;
 
+    function scanText(e, fallbackDepth) {
+      const depth = e.scanDepth ?? fallbackDepth;
+      const key = `${depth}`;
+      if (!recent.has(key)) {
+        const chunk = depth > 0 ? messages.slice(-depth).map(scanMessageText).join('\n') : '';
+        recent.set(key, chunk);
+      }
+      const extra = scanExtra(e);
+      return (recent.get(key) || '') + (extra ? '\n' + extra : '') + recursionText;
+    }
+    function matchesEntry(e, fallbackDepth) {
+      const text = scanText(e, fallbackDepth);
+      const caseSensitive = e.caseSensitive ?? defaultCaseSensitive;
+      const whole = e.matchWholeWords ?? defaultWholeWords;
+      const count = keys => keys.filter(k => matchKeyword(text, k, caseSensitive, whole)).length;
+      const primary = count(e.keys);
+      const secondary = count(e.secondaryKeys);
+      if (!e.isSticky && !e.constant && (!primary || !secondaryOk(e, secondary))) return false;
+      const positive = e.selectiveLogic === 0 || (e.selectiveLogic === 3 && secondary === e.secondaryKeys.length);
+      e.score = e.keys.length ? primary + (positive ? secondary : 0) : 0;
+      return true;
+    }
+    function resolveGroups(groups) {
       for (const [name, members] of groups) {
         const remaining = members.filter(e => pending.has(e));
         if (remaining.length < 2) continue;
-        const winner = groupWinner(remaining, random, opts.useGroupScoring);
+        const winner = groupWinner(remaining, random, defaultGroupScoring);
         for (const e of remaining) if (e !== winner) finish(e, `分组 ${name} 未选中`);
       }
-
+    }
+    function activateMatches(matches, cause) {
       const next = [];
       matches.sort((a, b) => b.isSticky - a.isSticky || b.constant - a.constant || b.order - a.order);
       for (const e of matches) {
@@ -485,9 +571,16 @@
           continue;
         }
         const cost = estimateTokens(e.content);
-        if (tokenBudget > 0 && used + cost > tokenBudget) {
-          finish(e, '超出预算');
-          continue;
+        if (tokenBudget > 0 && !e.ignoreBudget) {
+          if (budgetOverflowed) {
+            finish(e, '超出预算');
+            continue;
+          }
+          if (used + cost > tokenBudget) {
+            budgetOverflowed = true;
+            finish(e, '超出预算');
+            continue;
+          }
         }
         used += cost;
         // 仅入选后展开一次，递归、路由复用同一正文，防止变量宏或随机宏二次执行。
@@ -496,16 +589,91 @@
         e.groups.forEach(name => occupied.add(name));
         if (!e.isSticky && e.timerKey !== undefined) events.push({ key: e.timerKey, start: messages.length, prefix });
         if (e.recursive && !e.preventRecursion && e.rendered.trim()) next.push(e.rendered);
-        const cause = e.isSticky ? '持续' : e.constant ? '常驻' : round ? `递归 ${round}` : '关键词';
-        finish(e, `激活（${cause}）`);
+        finish(e, `激活（${cause || (e.isSticky ? '持续' : e.constant ? '常驻' : '关键词')}${e.ignoreBudget ? '，忽略预算' : ''}）`);
       }
+      return next;
+    }
+    function findMatches(fallbackDepth) {
+      const matches = [];
+      const groups = new Map();
+      for (const e of Array.from(pending)) {
+        if (e.groups.some(name => occupied.has(name))) {
+          finish(e, '分组已占用');
+          continue;
+        }
+        if (!matchesEntry(e, fallbackDepth)) continue;
+        matches.push(e);
+        for (const name of e.groups) {
+          if (!groups.has(name)) groups.set(name, []);
+          groups.get(name).push(e);
+        }
+      }
+      resolveGroups(groups);
+      return matches;
+    }
+
+    for (let round = 0; round <= maxRecursionDepth && pending.size; round++) {
+      const matches = [];
+      const groups = new Map();
+      for (const e of Array.from(pending)) {
+        if (!e.isSticky && e.delayUntilRecursion && (!round || e.delayUntilRecursion > delayLevels[delayIndex])) continue;
+        if (round && (!e.recursive || e.excludeRecursion)) continue;
+        if (e.groups.some(name => occupied.has(name))) {
+          finish(e, '分组已占用');
+          continue;
+        }
+        if (!matchesEntry(e, scanDepth)) continue;
+        matches.push(e);
+        for (const name of e.groups) {
+          if (!groups.has(name)) groups.set(name, []);
+          groups.get(name).push(e);
+        }
+      }
+      resolveGroups(groups);
+      const next = activateMatches(matches, round ? `递归 ${round}` : '');
       if (!recursiveScanning) break;
       if (next.length) recursionText += '\n' + next.join('\n');
       else if (round && delayIndex + 1 < delayLevels.length) delayIndex++;
       else break;
     }
+
+    // 酒馆的 min_activations：激活数量不足时向更早历史增加扫描深度继续找。
+    if (minActivations > 0 && pending.size && kept.length < minActivations) {
+      let depth = scanDepth;
+      const hardLimit = minActivationsDepthMax > 0
+        ? minActivationsDepthMax
+        : Math.max(scanDepth, messages.length, 1);
+      const limit = Math.min(hardLimit, 1000);
+      while (kept.length < minActivations && pending.size && depth < limit) {
+        depth += 1;
+        const matches = [];
+        const groups = new Map();
+        for (const e of Array.from(pending)) {
+          if (e.delayUntilRecursion) continue;
+          if (e.groups.some(name => occupied.has(name))) {
+            finish(e, '分组已占用');
+            continue;
+          }
+          if (!matchesEntry(e, depth)) continue;
+          matches.push(e);
+          for (const name of e.groups) {
+            if (!groups.has(name)) groups.set(name, []);
+            groups.get(name).push(e);
+          }
+        }
+        resolveGroups(groups);
+        const next = activateMatches(matches, `最小激活 深度 ${depth}`);
+        if (next.length) recursionText += '\n' + next.join('\n');
+      }
+    }
+
     for (const e of pending) finish(e, e.delayUntilRecursion ? '递归条件未满足' : '关键词未匹配');
-    return { ...routeEntries(kept), diagnostics, state: { events } };
+    return {
+      ...routeEntries(kept),
+      diagnostics,
+      state: { events },
+      budget: { tokenBudget, used, overflowed: budgetOverflowed },
+    };
   }
 
   /**
@@ -640,6 +808,34 @@
     return Math.max(floor, ...values);
   }
 
+  /**
+   * 统一世界书预算解析：
+   * - 默认保持 Veyra 旧行为：按单本 token_budget（0/缺省=不限制）。
+   * - 只有显式开启 world_info_use_global_budget 时才按酒馆的上下文百分比/上限计算。
+   */
+  function resolveWorldInfoBudget(books, options) {
+    const opts = options || {};
+    const settings = (opts.settings && typeof opts.settings === 'object') ? opts.settings : {};
+    const maxContext = Number(opts.maxContext);
+    if (settings.world_info_use_global_budget === true && Number.isFinite(maxContext) && maxContext > 0) {
+      const pct = toNumber(settings.world_info_budget, 25);
+      let budget = Math.round(pct * maxContext / 100) || 1;
+      const cap = Math.max(0, toNumber(settings.world_info_budget_cap, 0));
+      if (cap > 0 && budget > cap) budget = cap;
+      return { tokenBudget: Math.max(1, Math.trunc(budget)), source: 'global' };
+    }
+    const list = Array.isArray(books) ? books : [];
+    const values = list
+      .map((book) => {
+        const raw = book ? book.token_budget : undefined;
+        if (raw === undefined || raw === null || raw === '') return NaN;
+        return Number(raw);
+      })
+      .filter((num) => Number.isFinite(num) && num >= 0);
+    if (!values.length || values.indexOf(0) >= 0) return { tokenBudget: 0, source: 'book' };
+    return { tokenBudget: Math.max(512, ...values), source: 'book' };
+  }
+
   // ── MVU 的 [InitVar] 初始变量词条 ────────────────────────────────────────
   const INIT_VAR_MARK = /\[\s*init\s*var\s*\]/i;
 
@@ -757,6 +953,7 @@
     findCardsNeedingExtraction,
     buildWorldbookSnapshot,
     worldbookEntryForSnapshot,
+    resolveWorldInfoBudget,
     resolveTokenBudget,
     parseInitVarJson,
     extractInitVarFromWorldbooks,

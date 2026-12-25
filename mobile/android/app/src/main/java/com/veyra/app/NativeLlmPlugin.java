@@ -66,7 +66,8 @@ public class NativeLlmPlugin extends Plugin {
         ack.put("requestId", requestId);
         call.resolve(ack);
 
-        Thread worker = new Thread(() -> runStream(requestId, url, headersObj, body, slot),
+        final boolean rawMode = Boolean.TRUE.equals(call.getBoolean("raw", false));
+        Thread worker = new Thread(() -> runStream(requestId, url, headersObj, body, slot, rawMode),
                 "veyra-llm-" + requestId);
         worker.setDaemon(true);
         worker.start();
@@ -190,7 +191,7 @@ public class NativeLlmPlugin extends Plugin {
     }
 
     private void runStream(String requestId, String urlStr, JSObject headersObj, String body,
-                           ActiveStream slot) {
+                           ActiveStream slot, boolean rawMode) {
         StringBuilder full = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         HttpURLConnection conn = null;
@@ -281,6 +282,13 @@ public class NativeLlmPlugin extends Plugin {
                     }
                     sawSseData = true;
                     String dataStr = trimmed.substring(5).trim();
+                    if (rawMode) {
+                        emitRawData(requestId, dataStr);
+                        if ("[DONE]".equals(dataStr)) {
+                            break;
+                        }
+                        continue;
+                    }
                     if ("[DONE]".equals(dataStr)) {
                         break;
                     }
@@ -303,6 +311,11 @@ public class NativeLlmPlugin extends Plugin {
                         // 跳过非标准心跳或残缺帧
                     }
                 }
+            }
+
+            if (rawMode) {
+                emitDoneWithReasoning(requestId, "", "", slot.aborted.get());
+                return;
             }
 
             if (!streamError.isEmpty() && full.length() == 0 && reasoning.length() == 0 && !sawToolCalls) {
@@ -525,6 +538,14 @@ public class NativeLlmPlugin extends Plugin {
         ev.put("text", text);
         ev.put("reasoning", reasoning == null ? "" : reasoning);
         ev.put("aborted", aborted);
+        notifyListeners(EVENT_CHUNK, ev);
+    }
+
+    private void emitRawData(String requestId, String data) {
+        JSObject ev = new JSObject();
+        ev.put("requestId", requestId);
+        ev.put("type", "rawData");
+        ev.put("data", data);
         notifyListeners(EVENT_CHUNK, ev);
     }
 

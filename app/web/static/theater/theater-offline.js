@@ -21,6 +21,8 @@
     use_companion_api: false,
     base_url: 'https://api.deepseek.com/v1',
     model: '',
+    provider: '',
+    api_protocol: 'auto',
     temperature: 0.9,
     top_p: 0.95,
     max_tokens: 2048,
@@ -31,11 +33,25 @@
     prefer_character_jailbreak: true,
     regex_scripts: [],
     active_preset_id: '',
+    pin_examples: false,
     personas: [],
     default_persona_id: '',
     tavern_scripts: [],
     tavern_scripts_enabled: true,
     preset_scripts_enabled: true,
+    world_info_use_global_budget: false,
+    world_info_budget: 25,
+    world_info_budget_cap: 0,
+    world_info_min_activations: 0,
+    world_info_min_activations_depth_max: 0,
+    world_info_max_recursion_steps: 0,
+    world_info_recursive: true,
+    world_info_case_sensitive: false,
+    world_info_match_whole_words: false,
+    world_info_use_group_scoring: false,
+    world_info_include_names: true,
+    world_info_character_strategy: 1,
+    world_info_overflow_alert: false,
   };
 
   function capPlugin(name) {
@@ -601,6 +617,17 @@
           use_companion_api: false,
           base_url: 'base_url' in payload ? String(payload.base_url || '').trim() : cur.base_url,
           model: 'model' in payload ? String(payload.model || '').trim() : cur.model,
+          provider: ('provider' in payload && payload.provider !== undefined)
+            ? String(payload.provider || '').trim() : (cur.provider || ''),
+          api_protocol: (() => {
+            const adapter = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+              || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters) || null;
+            if (!('api_protocol' in payload)) return cur.api_protocol || 'auto';
+            const raw = String(payload.api_protocol || 'auto').trim().toLowerCase();
+            const allowed = adapter && Array.isArray(adapter.ALLOWED_PROTOCOLS)
+              ? adapter.ALLOWED_PROTOCOLS : ['auto', 'openai', 'anthropic', 'gemini'];
+            return allowed.includes(raw) ? raw : 'auto';
+          })(),
           temperature: 'temperature' in payload ? Number(payload.temperature) : cur.temperature,
           top_p: 'top_p' in payload ? Number(payload.top_p) : cur.top_p,
           max_tokens: 'max_tokens' in payload
@@ -613,6 +640,9 @@
           system_override: 'system_override' in payload ? String(payload.system_override || '') : cur.system_override,
           prefer_character_prompt: (payload.prefer_character_prompt ?? cur.prefer_character_prompt) !== false,
           prefer_character_jailbreak: (payload.prefer_character_jailbreak ?? cur.prefer_character_jailbreak) !== false,
+          pin_examples: ('pin_examples' in payload && payload.pin_examples !== undefined)
+            ? Boolean(payload.pin_examples)
+            : Boolean(cur.pin_examples),
           regex_scripts: Array.isArray(payload.regex_scripts) ? payload.regex_scripts : cur.regex_scripts,
           active_preset_id: 'active_preset_id' in payload
             ? String(payload.active_preset_id || '').trim()
@@ -632,6 +662,51 @@
           preset_scripts_enabled: 'preset_scripts_enabled' in payload
             ? Boolean(payload.preset_scripts_enabled)
             : (cur.preset_scripts_enabled !== false),
+          world_info_use_global_budget: ('world_info_use_global_budget' in payload && payload.world_info_use_global_budget !== undefined)
+            ? Boolean(payload.world_info_use_global_budget)
+            : Boolean(cur.world_info_use_global_budget),
+          world_info_recursive: ('world_info_recursive' in payload && payload.world_info_recursive !== undefined)
+            ? Boolean(payload.world_info_recursive)
+            : cur.world_info_recursive !== false,
+          world_info_case_sensitive: ('world_info_case_sensitive' in payload && payload.world_info_case_sensitive !== undefined)
+            ? Boolean(payload.world_info_case_sensitive)
+            : Boolean(cur.world_info_case_sensitive),
+          world_info_match_whole_words: ('world_info_match_whole_words' in payload && payload.world_info_match_whole_words !== undefined)
+            ? Boolean(payload.world_info_match_whole_words)
+            : Boolean(cur.world_info_match_whole_words),
+          world_info_use_group_scoring: ('world_info_use_group_scoring' in payload && payload.world_info_use_group_scoring !== undefined)
+            ? Boolean(payload.world_info_use_group_scoring)
+            : Boolean(cur.world_info_use_group_scoring),
+          world_info_include_names: ('world_info_include_names' in payload && payload.world_info_include_names !== undefined)
+            ? Boolean(payload.world_info_include_names)
+            : cur.world_info_include_names !== false,
+          world_info_overflow_alert: ('world_info_overflow_alert' in payload && payload.world_info_overflow_alert !== undefined)
+            ? Boolean(payload.world_info_overflow_alert)
+            : Boolean(cur.world_info_overflow_alert),
+          ...(() => {
+            const out = {};
+            const ranges = {
+              world_info_budget: [0, 100],
+              world_info_budget_cap: [0, 2000000],
+              world_info_min_activations: [0, 100000],
+              world_info_min_activations_depth_max: [0, 100000],
+              world_info_max_recursion_steps: [0, 10000],
+              world_info_character_strategy: [0, 2],
+            };
+            for (const [key, range] of Object.entries(ranges)) {
+              if (!(key in payload) || payload[key] === undefined) continue;
+              const raw = payload[key];
+              if (raw === '' || raw === null) {
+                out[key] = DEFAULT_OFFLINE_CONFIG[key];
+              } else {
+                const n = Math.trunc(Number(raw));
+                out[key] = Number.isFinite(n)
+                  ? Math.max(range[0], Math.min(range[1], n))
+                  : DEFAULT_OFFLINE_CONFIG[key];
+              }
+            }
+            return out;
+          })(),
         });
         await idbPut('meta', { key: 'config', value: next });
 
@@ -676,12 +751,19 @@
         const apiKey = String(opts.api_key || '').trim() || (await secretStore.getKey());
         if (!baseUrl) return { ok: false, error: '请先填写 API 地址', models: [] };
         if (!apiKey) return { ok: false, error: '请先填写 API Key', models: [] };
-        const url = `${baseUrl}/models`;
-        const headers = {
+        const adapters = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+          || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters) || null;
+        const protocol = adapters ? adapters.resolveProtocol(baseUrl, opts.provider || cfg.provider || '', opts.api_protocol || cfg.api_protocol || 'auto') : 'openai';
+        let url = `${baseUrl}/models`;
+        let headers = {
           Authorization: `Bearer ${apiKey}`,
           Accept: 'application/json',
         };
-        if (baseUrl.toLowerCase().includes('opencode.ai')) {
+        if (protocol !== 'openai' && adapters) {
+          const spec = adapters.modelsRequest(protocol, baseUrl, apiKey);
+          url = spec.url;
+          headers = spec.headers;
+        } else if (baseUrl.toLowerCase().includes('opencode.ai')) {
           headers['x-opencode-session'] = 'veyra';
         }
         const nativePlugin = capPlugin('NativeLlm');
@@ -708,6 +790,11 @@
           return { ok: false, error: '接口返回的不是有效 JSON', models: [] };
         }
         let rawItems = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : (data && Array.isArray(data.models) ? data.models : null));
+        if (protocol !== 'openai' && adapters) {
+          const models = adapters.parseModels(protocol, data);
+          if (!models.length) return { ok: false, error: '接口未返回模型列表', models: [] };
+          return { ok: true, models };
+        }
         if (!Array.isArray(rawItems)) return { ok: false, error: '接口未返回模型列表', models: [] };
         const seen = new Set();
         const models = [];
@@ -732,6 +819,15 @@
         if (!baseUrl) return { ok: false, error: '请先填写 API 地址' };
         if (!apiKey) return { ok: false, error: '请先填写 API Key' };
         if (!model) return { ok: false, error: '请先填写模型名' };
+
+        const probeAdapters = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+          || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters) || null;
+        const probeProtocol = probeAdapters
+          ? probeAdapters.resolveProtocol(baseUrl, opts.provider || cfg.provider || '', opts.api_protocol || cfg.api_protocol || 'auto')
+          : 'openai';
+        if (probeProtocol !== 'openai') {
+          return nativeProbe(cfg, probeProtocol, baseUrl, apiKey, model);
+        }
 
         const url = completionsUrl(baseUrl);
         const headers = {
@@ -938,7 +1034,7 @@
   }
 
   // ── 原生流式传输桥（Android NativeLlmPlugin，绕过 WebView CORS）──────────
-  function buildDirectRequest(cfg, apiKey, messages, sampling) {
+  function buildDirectRequest(cfg, apiKey, messages, sampling, stream) {
     const baseUrl = String((cfg && cfg.base_url) || '').trim();
     const model = String((sampling && sampling.model) || (cfg && cfg.model) || '').trim();
     if (!baseUrl || !model) {
@@ -946,6 +1042,23 @@
     }
     const preservePresetTools = Boolean(sampling && Array.isArray(sampling.tools) && sampling.tools.length);
     const cleanMessages = sanitizeMessagesForLlm(messages, preservePresetTools);
+    const adapters = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+      || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters)
+      || null;
+    const protocol = adapters ? adapters.resolveProtocol(baseUrl, (cfg && cfg.provider) || '', (cfg && cfg.api_protocol) || 'auto') : 'openai';
+    if (protocol !== 'openai') {
+      const effectiveSampling = Object.assign({
+        temperature: cfg && cfg.temperature,
+        top_p: cfg && cfg.top_p,
+        max_tokens: cfg && cfg.max_tokens,
+      }, sampling || {});
+      const spec = adapters.buildRequest(protocol, {
+        base_url: baseUrl,
+        model,
+        max_tokens: cfg && cfg.max_tokens,
+      }, apiKey, cleanMessages, effectiveSampling, stream !== false, model);
+      return { url: spec.url, headers: spec.headers, body: spec.body, protocol };
+    }
     const url = completionsUrl(baseUrl);
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -957,7 +1070,7 @@
       messages: cleanMessages,
       temperature: Number.isFinite(Number(sampling && sampling.temperature)) ? Number(sampling.temperature) : 0.9,
       top_p: Number.isFinite(Number(sampling && sampling.top_p)) ? Number(sampling.top_p) : 0.95,
-      stream: true,
+      stream: stream !== false,
     };
     const rawMaxTok = sampling && sampling.max_tokens !== undefined ? sampling.max_tokens : cfg.max_tokens;
     const maxTokNum = (rawMaxTok === '' || rawMaxTok === null || rawMaxTok === undefined) ? 0 : Math.trunc(Number(rawMaxTok));
@@ -990,6 +1103,7 @@
     if (pipelineRef && typeof pipelineRef.filterSamplingForProvider === 'function') {
       const filtered = pipelineRef.filterSamplingForProvider(mergedForFilter, {
         provider: (cfg && cfg.provider) || '',
+        apiProtocol: (cfg && cfg.api_protocol) || 'auto',
         baseUrl,
         model,
       });
@@ -1013,7 +1127,69 @@
       body.tools = sampling.tools;
       if (sampling.tool_choice !== undefined) body.tool_choice = sampling.tool_choice;
     }
-    return { url, headers, body };
+    return { url, headers, body, protocol };
+  }
+
+  async function nativeProbe(baseCfg, protocol, baseUrl, apiKey, model) {
+    const adapters = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+      || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters) || null;
+    if (!adapters) return { ok: false, error: '缺少原生协议适配器' };
+    const spec = adapters.buildRequest(protocol, {
+      base_url: baseUrl, model, max_tokens: baseCfg.max_tokens,
+    }, apiKey, [{ role: 'user', content: '请只回复 OK' }], {
+      model, max_tokens: 512, temperature: 0.1, top_p: 1, include_reasoning: true,
+    }, true, model);
+    const t0 = Date.now();
+    let status = 0;
+    let rawText = '';
+    let via = 'fetch';
+    try {
+      const nativePlugin = capPlugin('NativeLlm');
+      if (nativePlugin && typeof nativePlugin.request === 'function') {
+        via = 'native';
+        const res = await nativePlugin.request({ url: spec.url, method: 'POST', headers: spec.headers, body: JSON.stringify(spec.body) });
+        status = Number(res && res.status) || 0;
+        rawText = String((res && res.body) || '');
+      } else {
+        const resp = await fetch(spec.url, { method: 'POST', headers: spec.headers, body: JSON.stringify(spec.body) });
+        status = resp.status;
+        rawText = await resp.text();
+      }
+    } catch (err) {
+      return { ok: false, status, elapsed_ms: Date.now() - t0, url: spec.url, model, via, error: `连接失败：${(err && err.message) || err}` };
+    }
+    const elapsed = Date.now() - t0;
+    if (status >= 400) {
+      return { ok: false, status, elapsed_ms: elapsed, url: spec.url, model, via, error: `HTTP ${status}：${rawText.trim().slice(0, 260) || '请求失败'}`, raw_sample: rawText.slice(0, 320) };
+    }
+    let sseChunks = 0;
+    let content = '';
+    let reasoning = '';
+    for (const rawLine of rawText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      sseChunks += 1;
+      let chunk;
+      try { chunk = JSON.parse(dataStr); } catch (_) { continue; }
+      for (const ev of adapters.parseStreamData(protocol, chunk)) {
+        if (ev.type === 'error') return { ok: false, status, elapsed_ms: elapsed, url: spec.url, model, via, error: `上游报错：${ev.error}` };
+        if (ev.type === 'delta') content += ev.text || '';
+        else if (ev.type === 'reasoning') reasoning += ev.text || '';
+      }
+    }
+    if (!sseChunks) {
+      try {
+        const parsed = adapters.parseResponse(protocol, JSON.parse(rawText));
+        content = String(parsed.text || '');
+        reasoning = String(parsed.reasoning || '');
+      } catch (_) { /* ignore */ }
+    }
+    if (!content && !reasoning) {
+      return { ok: false, status, elapsed_ms: elapsed, url: spec.url, model, via, sse_chunks: sseChunks, error: '连接成功但模型返回了空内容', raw_sample: rawText.slice(0, 320) };
+    }
+    return { ok: true, status, elapsed_ms: elapsed, url: spec.url, model, via, protocol, sse_chunks: sseChunks, content_preview: content.slice(0, 120), reasoning_len: reasoning.length };
   }
 
   /**
@@ -1048,8 +1224,8 @@
     try {
       const cfg = await storage.getConfig();
       const apiKey = await secretStore.getKey();
-      const spec = buildDirectRequest(cfg, apiKey, messages, sampling);
-      const body = Object.assign({}, spec.body, { stream: false });
+      const spec = buildDirectRequest(cfg, apiKey, messages, sampling, false);
+      const body = spec.body;
       const payload = JSON.stringify(body);
       const plugin = capPlugin('NativeLlm');
 
@@ -1085,6 +1261,11 @@
         data = JSON.parse(raw);
       } catch (_) {
         return '';
+      }
+      if (spec.protocol && spec.protocol !== 'openai') {
+        const adapters = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+          || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters) || null;
+        return adapters ? String(adapters.parseResponse(spec.protocol, data).text || '') : '';
       }
       const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
       if (!choice) return '';
@@ -1122,13 +1303,23 @@
           if (Array.isArray(list) && list.length && cb.onToolCalls) {
             cb.onToolCalls(list);
           }
+        } else if (ev.type === 'rawData' && typeof ev.data === 'string') {
+          if (cb.onRawData) cb.onRawData(ev.data);
         } else if (ev.type === 'done') {
+          if (cb.failed) {
+            listeners.delete(ev.requestId);
+            return;
+          }
           listeners.delete(ev.requestId);
           if (typeof ev.reasoning === 'string' && ev.reasoning) cb.accReasoning = ev.reasoning;
-          if (cb.onDone) cb.onDone(typeof ev.text === 'string' ? ev.text : cb.acc, Boolean(ev.aborted), cb.accReasoning);
+          const finalText = (cb.rawMode && !(typeof ev.text === 'string' && ev.text))
+            ? cb.acc
+            : (typeof ev.text === 'string' ? ev.text : cb.acc);
+          if (cb.onDone) cb.onDone(finalText, Boolean(ev.aborted), cb.accReasoning);
         } else if (ev.type === 'error') {
           listeners.delete(ev.requestId);
-          if (cb.onError) cb.onError(new Error(ev.error || '生成失败'));
+          cb.failed = true;
+          if (cb.onError) cb.onError(new Error(ev.error || '模型接口错误'));
         }
       });
     }
@@ -1148,15 +1339,65 @@
         }
 
         const nativePlugin = capPlugin('NativeLlm');
+        const protocol = reqSpec.protocol || 'openai';
+        const adapters = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater && globalThis.VeyraTheater.providerAdapters)
+          || (typeof window !== 'undefined' && window.VeyraTheater && window.VeyraTheater.providerAdapters) || null;
         if (nativePlugin && typeof nativePlugin.stream === 'function') {
           ensureNativeListener(nativePlugin);
-          listeners.set(rid, { acc: '', accReasoning: '', onDelta, onReasoning, onToolCalls, onDone, onError });
+          const listenerEntry = { acc: '', accReasoning: '', onDelta, onReasoning, onToolCalls, onDone, onError, failed: false };
+          if (protocol !== 'openai') {
+            listenerEntry.rawMode = true;
+            listenerEntry.acc = '';
+            listenerEntry.accReasoning = '';
+            let finished = false;
+            const finishRaw = (aborted) => {
+              if (finished) return;
+              finished = true;
+              listeners.delete(rid);
+              if (typeof onDone === 'function') onDone(listenerEntry.acc, Boolean(aborted), listenerEntry.accReasoning);
+            };
+            listenerEntry.onRawData = (dataStr) => {
+              if (finished) return;
+              if (dataStr === '[DONE]') { finishRaw(false); return; }
+              let chunk;
+              try { chunk = JSON.parse(dataStr); } catch (_) { return; }
+              const events = adapters ? adapters.parseStreamData(protocol, chunk) : [];
+              for (const ev of events) {
+                if (ev.type === 'error') {
+                  listenerEntry.failed = true;
+                  listeners.delete(rid);
+                  if (typeof onError === 'function') onError(new Error(ev.error || '模型接口错误'));
+                  return;
+                }
+                if (ev.type === 'delta' && ev.text) {
+                  listenerEntry.acc += ev.text;
+                  if (typeof onDelta === 'function') onDelta(ev.text, listenerEntry.acc);
+                } else if (ev.type === 'reasoning' && ev.text) {
+                  listenerEntry.accReasoning += ev.text;
+                  if (typeof onReasoning === 'function') onReasoning(ev.text, listenerEntry.accReasoning);
+                } else if (ev.type === 'tool_calls' && Array.isArray(ev.tool_calls) && typeof onToolCalls === 'function') {
+                  onToolCalls(ev.tool_calls);
+                }
+              }
+            };
+            listenerEntry.onDone = (text, aborted, reasoning) => {
+              if (finished) return;
+              finished = true;
+              if (typeof reasoning === 'string' && reasoning) listenerEntry.accReasoning = reasoning;
+              listeners.delete(rid);
+              if (typeof onDone === 'function') {
+                onDone(typeof text === 'string' && text ? text : listenerEntry.acc, Boolean(aborted), listenerEntry.accReasoning);
+              }
+            };
+          }
+          listeners.set(rid, listenerEntry);
           try {
             await nativePlugin.stream({
               url: reqSpec.url,
               headers: reqSpec.headers,
               body: JSON.stringify(reqSpec.body),
               requestId: rid,
+              raw: protocol !== 'openai',
             });
           } catch (err) {
             listeners.delete(rid);
@@ -1199,6 +1440,29 @@
                 finished = true;
                 if (onDone) onDone(acc, false, accReasoning);
                 return rid;
+              }
+              if (protocol !== 'openai') {
+                try {
+                  const nativeChunk = JSON.parse(dataStr);
+                  const nativeEvents = adapters ? adapters.parseStreamData(protocol, nativeChunk) : [];
+                  for (const ev of nativeEvents) {
+                    if (ev.type === 'error') {
+                      throw new Error(`模型接口返回错误：${ev.error || '模型接口错误'}`);
+                    }
+                    if (ev.type === 'delta' && ev.text) {
+                      acc += ev.text;
+                      if (onDelta) onDelta(ev.text, acc);
+                    } else if (ev.type === 'reasoning' && ev.text) {
+                      accReasoning += ev.text;
+                      if (onReasoning) onReasoning(ev.text, accReasoning);
+                    } else if (ev.type === 'tool_calls' && Array.isArray(ev.tool_calls) && onToolCalls) {
+                      onToolCalls(ev.tool_calls);
+                    }
+                  }
+                } catch (nativeErr) {
+                  if (nativeErr && nativeErr.message && nativeErr.message.startsWith('模型接口返回错误：')) throw nativeErr;
+                }
+                continue;
               }
               try {
                 const chunk = JSON.parse(dataStr);
@@ -1475,6 +1739,24 @@
         if (pcRx.length && (!Array.isArray(localCfg.regex_scripts) || localCfg.regex_scripts.length === 0)) {
           patch.regex_scripts = pcRx;
         }
+        const wiBoolKeys = [
+          'world_info_use_global_budget', 'world_info_recursive', 'world_info_case_sensitive',
+          'world_info_match_whole_words', 'world_info_use_group_scoring', 'world_info_include_names',
+          'world_info_overflow_alert', 'pin_examples',
+        ];
+        const stringKeys = ['api_protocol', 'provider'];
+        const wiNumKeys = [
+          'world_info_budget', 'world_info_budget_cap', 'world_info_min_activations',
+          'world_info_min_activations_depth_max', 'world_info_max_recursion_steps',
+          'world_info_character_strategy',
+        ];
+        for (const key of [...wiBoolKeys, ...wiNumKeys, ...stringKeys]) {
+          if (!(key in diff.pc_config)) continue;
+          const pcVal = diff.pc_config[key];
+          const localVal = localCfg[key];
+          const isDefault = JSON.stringify(localVal) === JSON.stringify(DEFAULT_OFFLINE_CONFIG[key]);
+          if (localVal === undefined || isDefault) patch[key] = pcVal;
+        }
         if (Object.keys(patch).length > 0) {
           await storage.saveConfig(patch);
         }
@@ -1574,6 +1856,8 @@
       base_url: remote.base_url || '',
       api_key: remote.api_key || '',
       model: remote.model || '',
+      api_protocol: remote.api_protocol,
+      provider: remote.provider,
       temperature: remote.temperature,
       top_p: remote.top_p,
       max_tokens: remote.max_tokens,
@@ -1581,6 +1865,20 @@
       user_persona: remote.user_persona,
       system_override: remote.system_override,
       regex_scripts: Array.isArray(remote.regex_scripts) ? remote.regex_scripts : undefined,
+      pin_examples: remote.pin_examples,
+      world_info_use_global_budget: remote.world_info_use_global_budget,
+      world_info_budget: remote.world_info_budget,
+      world_info_budget_cap: remote.world_info_budget_cap,
+      world_info_min_activations: remote.world_info_min_activations,
+      world_info_min_activations_depth_max: remote.world_info_min_activations_depth_max,
+      world_info_max_recursion_steps: remote.world_info_max_recursion_steps,
+      world_info_recursive: remote.world_info_recursive,
+      world_info_case_sensitive: remote.world_info_case_sensitive,
+      world_info_match_whole_words: remote.world_info_match_whole_words,
+      world_info_use_group_scoring: remote.world_info_use_group_scoring,
+      world_info_include_names: remote.world_info_include_names,
+      world_info_character_strategy: remote.world_info_character_strategy,
+      world_info_overflow_alert: remote.world_info_overflow_alert,
     });
   }
 

@@ -58,4 +58,46 @@ const tplRt = createRuntime(vars);
 assert.equal(tplRt.expand('<% const x = 1; %>{{char}} {{#each items}}a{{/each}}'), '<% const x = 1; %>百合 {{#each items}}a{{/each}}');
 assert(tplRt.diagnostics.some(d => d.includes('EJS')));
 assert(tplRt.diagnostics.some(d => d.includes('Handlebars')));
+
+// ── SillyTavern 1.19.1 宏补齐：环境/聊天/时间/变量对象/指令/工具宏 ──
+const richVars = {
+  charName: '角色', userName: '用户', personaDescription: '访客',
+  now: new Date(2025, 0, 2, 9, 7, 3),
+  cardData: {
+    description: '描述', personality: '性格', scenario: '场景', system_prompt: '卡系统', post_history_instructions: '卡后置',
+    mes_example: '{{user}}: hi', first_mes: '开场白', alternate_greetings: ['备选一', '备选二'],
+    creator_notes: '作者注', character_version: '1.2.3',
+    extensions: { depth_prompt: { prompt: '深度提示' } },
+  },
+  macroVars: { obj: { a: 1 }, arr: ['x', 'y'] },
+  messageVariables: { m: 2 },
+  chatMessages: [
+    { role: 'user', is_user: true, content: '问', created_at: new Date(2025, 0, 2, 9, 2, 0).getTime() },
+    { role: 'assistant', content: '答', swipes: ['甲', '乙', '丙'], swipe_id: 1 },
+  ],
+  isMobile: true, inputText: '输入框草稿', lastGenerationType: 'swipe',
+  extensionEnabled: (name) => name === 'ext',
+  instructEnabled: true,
+  instructConfig: { input_sequence: 'U:', output_sequence: 'A:', sysprompt: { enabled: true, content: 'SYS' } },
+  preferCharacterPrompt: false, systemPrompt: 'SYS',
+  random: () => 0,
+};
+const rich = createRuntime(richVars);
+const rr = rich.expand;
+assert.equal(rr('{{charDescription}}|{{charPersonality}}|{{charScenario}}|{{charPrompt}}|{{charInstruction}}|{{charDepthPrompt}}|{{charCreatorNotes}}|{{charVersion}}'),
+  '描述|性格|场景|卡系统|卡后置|深度提示|作者注|1.2.3');
+assert.equal(rr('{{charFirstMessage}}|{{charFirstMessage::1}}|{{charFirstMessage::2}}|{{charFirstMessage::9}}'), '开场白|备选一|备选二|');
+assert.equal(rr('{{group}}|{{groupNotMuted}}|{{notChar}}'), '角色|角色|用户');
+assert.equal(rr('{{isMobile}}|{{lastGenerationType}}|{{input}}|{{hasExtension::ext}}|{{hasExtension::nope}}'), 'true|swipe|输入框草稿|true|false');
+assert.equal(rr('{{space::3}}|{{newline::2}}|{{noop}}|{{reverse::abc}}'), '   |\n\n||cba');
+assert.equal(rr('{{maxPrompt}}|{{maxContext}}|{{maxResponse}}|{{char}}'), '|||角色');
+assert.equal(rr('{{firstIncludedMessageId}}|{{firstDisplayedMessageId}}|{{lastSwipeId}}|{{currentSwipeId}}|{{allChatRange}}'), '||3|2|0-1');
+assert.equal(rr('{{idleDuration}}'), '5 minutes');
+assert.equal(rr('{{datetimeformat::YYYY-MM-DD HH:mm:ss}}'), '2025-01-02 09:07:03');
+assert.equal(rr('{{timeDiff::2025-01-02 12:00:00::2025-01-02 09:00:00}}'), 'in 3 hours');
+assert.equal(rr('{{systemPrompt}}|{{instructUserPrefix}}|{{instructAssistantPrefix}}'), 'SYS|U:|A:');
+assert.equal(rr('{{trim::  hi  }}|{{//}}隐藏{{incvar::m}}{{///}}{{getvar::m}}'), 'hi|2');
+assert.equal(rr('{{setvarkey::obj::b::2}}{{getvarkey::obj::b}}/{{setvarkey::arr::1::z}}{{getvarkey::arr::1}}/{{getvarkey::obj::__proto__}}'), '2/z/');
+assert.equal(rr('{{hasvar::m}}/{{hasvar::missing}}/{{deletevar::m}}{{hasvar::m}}/{{getvar::m}}'), 'true/false/false/');
+assert.equal(rr('{{setglobalvarkey::g::k::v}}{{hasglobalvar::g}}/{{getglobalvarkey::g::k}}/{{deleteglobalvar::g}}{{hasglobalvar::g}}'), 'true/v/false');
 console.log('ok theater_macros');

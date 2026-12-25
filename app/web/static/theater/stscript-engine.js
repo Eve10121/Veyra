@@ -30,6 +30,9 @@
     'buttons', 'input', 'popup',
     'sys', 'del', 'len', 'trimtokens',
     'gen', 'genraw', 'continue', 'impersonate',
+    'sprite', 'expression',
+    'note', 'note-depth', 'depth', 'note-frequency', 'note-freq', 'freq', 'note-role',
+    'bg', 'background',
   ]);
 
   function splitPipeline(source) {
@@ -135,8 +138,8 @@
       return out;
     };
 
-    // 针对 /echo /setinput /send /pass /sys 保留完整原始参数文本（仅识别前置具名参数后截断不破坏正文）
-    const textCommands = new Set(['echo', 'setinput', 'send', 'pass', 'sys']);
+    // 针对 /echo /setinput /send /pass /sys /note 保留完整原始参数文本（仅识别前置具名参数后截断不破坏正文）
+    const textCommands = new Set(['echo', 'setinput', 'send', 'pass', 'sys', 'note']);
     if (textCommands.has(command)) {
       return { command, named, positional: rest, closures, rawArgs: rest };
     }
@@ -500,6 +503,45 @@
           const direction = interpolate(parsed.named.direction || 'end');
           const target = parsed.positional !== '' ? interpolate(parsed.positional) : state.pipe;
           state.pipe = trimTextToTokens(target, limit, direction, opts.countTokens);
+          continue;
+        }
+        if (cmd === 'sprite' || cmd === 'expression') {
+          const targetName = interpolate(unquote(parsed.named.name || parsed.positional || state.pipe)).trim();
+          if (typeof opts.onSprite === 'function') {
+            const out = await opts.onSprite(targetName, parsed.named);
+            if (out !== undefined && out !== null) {
+              state.pipe = formatPipeValue(out);
+            } else {
+              state.pipe = targetName;
+            }
+          } else {
+            state.pipe = targetName;
+          }
+          continue;
+        }
+        if (cmd === 'note' || cmd === 'note-depth' || cmd === 'depth' || cmd === 'note-frequency' || cmd === 'note-freq' || cmd === 'freq' || cmd === 'note-role') {
+          const field = cmd === 'note'
+            ? 'text'
+            : ((cmd === 'note-depth' || cmd === 'depth')
+              ? 'depth'
+              : ((cmd === 'note-role') ? 'role' : 'interval'));
+          const rawArg = parsed.positional !== '' ? interpolate(parsed.positional).trim() : '';
+          if (typeof opts.onNote === 'function') {
+            const out = await opts.onNote(field, rawArg);
+            state.pipe = formatPipeValue(out !== undefined && out !== null ? out : rawArg);
+          } else {
+            state.pipe = rawArg;
+          }
+          continue;
+        }
+        if (cmd === 'bg' || cmd === 'background') {
+          const target = interpolate(unquote(parsed.positional || state.pipe)).trim();
+          if (typeof opts.onBg === 'function') {
+            const out = await opts.onBg(target);
+            state.pipe = formatPipeValue(out !== undefined && out !== null ? out : target);
+          } else {
+            state.pipe = target;
+          }
           continue;
         }
         if (cmd === 'gen' || cmd === 'genraw' || cmd === 'continue' || cmd === 'impersonate') {

@@ -1,0 +1,111 @@
+﻿'use strict';
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const pe = require('../web/static/theater/preset-engine.js');
+
+test('提示词顺序支持按 Veyra 角色卡覆盖，旧扁平结构保持回退', () => {
+  const flat = { prompts: [{ identifier: 'main' }, { identifier: 'chatHistory' }], prompt_order: [
+    { identifier: 'main', enabled: true }, { identifier: 'chatHistory', enabled: false },
+  ] };
+  assert.deepEqual(pe.resolvePromptOrder(flat), [
+    { identifier: 'main', enabled: true }, { identifier: 'chatHistory', enabled: false },
+  ]);
+  const scoped = Object.assign({}, flat, {
+    prompt_order: [
+      { character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'chatHistory', enabled: true }] },
+      { character_id: 'card_x', order: [{ identifier: 'chatHistory', enabled: true }, { identifier: 'main', enabled: false }] },
+    ],
+  });
+  assert.deepEqual(pe.resolvePromptOrder(scoped).map(x => x.identifier), ['main', 'chatHistory']);
+  assert.deepEqual(pe.resolvePromptOrder(scoped, { cardId: 'card_x' }).map(x => [x.identifier, x.enabled]),
+    [['chatHistory', true], ['main', false]]);
+  assert.deepEqual(pe.resolvePromptOrder(scoped, { cardId: 'other' }).map(x => x.identifier), ['main', 'chatHistory']);
+  assert.equal(pe.hasPromptOrderForScope(scoped, 'card_x'), true);
+  assert.equal(pe.hasPromptOrderForScope(flat, 'card_x'), false);
+});
+
+test('写入/重置角色专属顺序保留其它作用域', () => {
+  const preset = { prompt_order: [{ identifier: 'main', enabled: true }] };
+  const cardOrder = [{ identifier: 'main', enabled: false }, { identifier: 'chatHistory', enabled: true }];
+  const withCard = pe.setPromptOrderForScope(preset, cardOrder, { cardId: 'card_a' });
+  assert.equal(Array.isArray(withCard) && withCard[0].character_id, 100001);
+  assert.equal(withCard.length, 2);
+  assert.equal(withCard[1].character_id, 'card_a');
+  assert.deepEqual(withCard[1].order, cardOrder);
+  const withDefault = pe.setPromptOrderForScope({ prompt_order: withCard }, [{ identifier: 'main', enabled: true }]);
+  assert.equal(withDefault.find(x => x.character_id === 100001).order[0].enabled, true);
+  assert.equal(withDefault.find(x => x.character_id === 'card_a').order[0].enabled, false);
+  const removed = pe.removePromptOrderForScope({ prompt_order: withCard }, 'card_a');
+  assert.deepEqual(removed, [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }]);
+});
+
+test('buildMessagesWithPreset 使用当前 cardId 的顺序并支持 pin_examples', () => {
+  const card = { id: 'card_a', data: { name: 'Char', mes_example: 'User: hi\nChar: hello' } };
+  const historyMessages = [{ role: 'user', content: '历史消息' }];
+  const base = {
+    prompts: [{ identifier: 'chatHistory', content: '' }, { identifier: 'dialogueExamples', content: '' }],
+    prompt_order: [{ identifier: 'chatHistory', enabled: true }, { identifier: 'dialogueExamples', enabled: true }],
+  };
+  const opts = (preset, settings) => ({
+    preset, card, historyMessages, userName: 'User', charName: 'Char', substituteParams: (s) => s,
+    settings: settings || {},
+  });
+  const normal = pe.buildMessagesWithPreset(opts(base, { pin_examples: false })).messages;
+  const pinned = pe.buildMessagesWithPreset(opts(base, { pin_examples: true })).messages;
+  const historyIdx = list => list.findIndex(m => m.content.includes('历史消息'));
+  const exampleIdx = list => list.findIndex(m => m.content.includes('hello') && m.name === 'example_assistant');
+  assert.ok(historyIdx(normal) >= 0 && exampleIdx(normal) >= 0);
+  assert.ok(historyIdx(normal) < exampleIdx(normal));
+  assert.ok(exampleIdx(pinned) >= 0 && historyIdx(pinned) >= 0);
+  assert.ok(exampleIdx(pinned) < historyIdx(pinned));
+
+  const scoped = Object.assign({}, base, {
+    prompt_order: [
+      { character_id: 100001, order: [{ identifier: 'chatHistory' }, { identifier: 'dialogueExamples' }] },
+      { character_id: 'card_a', order: [{ identifier: 'dialogueExamples' }, { identifier: 'chatHistory' }] },
+    ],
+  });
+  const scopedMessages = pe.buildMessagesWithPreset(opts(scoped, { pin_examples: false })).messages;
+  assert.ok(exampleIdx(scopedMessages) < historyIdx(scopedMessages));
+});
+
+test('解析酒馆 settings.json：世界书全局设置与 power_user 提示词设置', () => {
+  const raw = {
+    world_info_settings: {
+      world_info_budget: 35, world_info_budget_cap: 2048, world_info_min_activations: 2,
+      world_info_min_activations_depth_max: 8, world_info_max_recursion_steps: 3,
+      world_info_recursive: false, world_info_case_sensitive: true, world_info_match_whole_words: true,
+      world_info_use_group_scoring: true, world_info_include_names: false,
+      world_info_character_strategy: 2, world_info_overflow_alert: true,
+    },
+    power_user: {
+      pin_examples: true, prefer_character_prompt: false, prefer_character_jailbreak: false,
+      sysprompt: { enabled: true, content: 'IMPORTED SYSTEM' },
+      unrelated: { shouldNotImport: true },
+    },
+    oai_settings: { names_behavior: 2 },
+  };
+  const result = pe.parseSillyTavernSettings(raw);
+  assert.equal(result.patch.world_info_use_global_budget, true);
+  assert.equal(result.patch.world_info_budget, 35);
+  assert.equal(result.patch.world_info_budget_cap, 2048);
+  assert.equal(result.patch.world_info_min_activations, 2);
+  assert.equal(result.patch.world_info_min_activations_depth_max, 8);
+  assert.equal(result.patch.world_info_max_recursion_steps, 3);
+  assert.equal(result.patch.world_info_recursive, false);
+  assert.equal(result.patch.world_info_case_sensitive, true);
+  assert.equal(result.patch.world_info_match_whole_words, true);
+  assert.equal(result.patch.world_info_use_group_scoring, true);
+  assert.equal(result.patch.world_info_include_names, false);
+  assert.equal(result.patch.world_info_character_strategy, 2);
+  assert.equal(result.patch.world_info_overflow_alert, true);
+  assert.equal(result.patch.pin_examples, true);
+  assert.equal(result.patch.prefer_character_prompt, false);
+  assert.equal(result.patch.prefer_character_jailbreak, false);
+  assert.equal(result.patch.system_override, 'IMPORTED SYSTEM');
+  assert.equal('names_behavior' in result.patch, false);
+  assert.equal('unrelated' in result.patch, false);
+  assert.equal(JSON.stringify(result.patch).includes('IMPORTED SYSTEM'), true);
+  const empty = pe.parseSillyTavernSettings({ unrelated: true });
+  assert.equal(empty.applied, 0);
+});

@@ -1364,3 +1364,50 @@ def test_list_models_uses_saved_secret_and_proxy():
         assert captured["headers"]["x-opencode-session"] == "veyra"
         assert captured["client_kwargs"].get("proxy") == "http://127.0.0.1:7890"
 
+
+
+def test_world_info_config_validation_and_sync_fields():
+    with _isolated_theater("theater_wi_cfg") as root:
+        cfg = theater.get_config()
+        assert cfg["world_info_use_global_budget"] is False
+        assert cfg["world_info_budget"] == 25
+        assert cfg["world_info_budget_cap"] == 0
+        assert cfg["world_info_recursive"] is True
+        assert cfg["world_info_character_strategy"] == 1
+
+        cfg = theater.save_config({
+            "world_info_use_global_budget": True,
+            "world_info_budget": 150,
+            "world_info_budget_cap": 4096,
+            "world_info_min_activations": 3,
+            "world_info_min_activations_depth_max": 12,
+            "world_info_max_recursion_steps": 2,
+            "world_info_recursive": False,
+            "world_info_case_sensitive": True,
+            "world_info_match_whole_words": True,
+            "world_info_use_group_scoring": True,
+            "world_info_include_names": False,
+            "world_info_character_strategy": 9,
+            "world_info_overflow_alert": True,
+        })
+        assert cfg["world_info_use_global_budget"] is True
+        assert cfg["world_info_budget"] == 100
+        assert cfg["world_info_budget_cap"] == 4096
+        assert cfg["world_info_min_activations"] == 3
+        assert cfg["world_info_min_activations_depth_max"] == 12
+        assert cfg["world_info_max_recursion_steps"] == 2
+        assert cfg["world_info_recursive"] is False
+        assert cfg["world_info_character_strategy"] == 2
+        assert cfg["world_info_overflow_alert"] is True
+
+        diff = theater.compute_sync_diff({})
+        pc_cfg = diff["pc_config"]
+        assert pc_cfg["world_info_use_global_budget"] is True
+        assert pc_cfg["world_info_budget"] == 100
+        assert pc_cfg["world_info_budget_cap"] == 4096
+        assert pc_cfg["world_info_recursive"] is False
+        assert pc_cfg["world_info_character_strategy"] == 2
+
+        exported = theater.export_mobile_api_config()
+        assert exported["world_info_budget"] == 100
+        assert exported["world_info_use_global_budget"] is True
