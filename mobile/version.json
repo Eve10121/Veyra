@@ -1,5 +1,5 @@
 {
-    "versionCode":  167,
-    "versionName":  "0.4.18",
-    "notes":  "新增剧场差分立绘浮窗与侧栏、优先采用角色卡开局user设定、补齐展示层变量宏与/note /bg命令"
+    "versionCode": 168,
+    "versionName": "0.4.19",
+    "notes": "修复代写预设提示词/格式标签清理并优化手机离线设置页布局"
 }
