@@ -31,6 +31,9 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
+      - name: Sync shared theater assets into mobile/www/theater
+        run: python -c "import shutil; shutil.copytree('app/web/static/theater', 'mobile/www/theater', dirs_exist_ok=True)"
+
       - name: Install test dependencies and run quality gate
         env:
           PYTHONIOENCODING: utf-8
