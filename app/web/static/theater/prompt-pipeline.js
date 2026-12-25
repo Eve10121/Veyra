@@ -19,6 +19,24 @@
   const macros = typeof module === 'object' && module.exports
     ? require('./macro-engine.js') : globalThis.VeyraTheater.macros;
 
+  const MVU_PATH_GUARD =
+    '【MVU JSONPatch 路径约束（最高优先级）】\n' +
+    '1. path 必须严格对应当前变量里的真实键名和层级；不得根据变量列表中的显示标签、摘要、说明文字或标题自行拼接路径，也不得在路径中自创不存在的中间对象。\n' +
+    '2. replace、delta、move 只能修改/移动已存在的目标；新增对象或字段用 add 或 insert。\n' +
+    '3. 对象的键名（任务名、额外目标名、联系人名等）必须从当前变量 JSON 原样复制，禁止改写成近义词或简称。\n' +
+    '4. 写 JSONPatch 前先核对当前变量 JSON 的实际层级；不确定就少改并保持原结构。';
+
+  function appendMvuPathGuard(messages, budget, generationType) {
+    if (String(generationType || 'normal').trim().toLowerCase() === 'impersonate') return;
+    const list = Array.isArray(messages) ? messages : [];
+    const hasMvu = list.some((m) => {
+      const content = String((m && m.content) || '');
+      return /<UpdateVariable\b|<update_variable\b|<JSONPatch\b/i.test(content);
+    });
+    if (!hasMvu) return;
+    list.push(budget.mark({ role: 'system', content: MVU_PATH_GUARD }, 'required', undefined, 'system'));
+  }
+
   function getTokenCounter() {
     if (typeof module === 'object' && module.exports) {
       try { return require('./token-counter.js'); } catch (_) { return null; }
@@ -598,11 +616,11 @@
             built.messages.push(budget.mark({ role: 'system', content: macro(impTpl + guard) }, 'required', undefined, 'system'));
           }
         }
+        appendMvuPathGuard(built.messages, budget, opts.generationType);
         const fitted = budget.fit(built.messages, sampling);
         const messages = presetEngine.squashSystemMessages(fitted, presetObj);
         const applied = presetEngine.applySPresetRequest(presetObj, { messages, sampling }, { substituteParams: runtime.expand });
-        return finish(applied, built.messages.length - fitted.length, fitted);
-      }
+        return finish(applied, built.messages.length - fitted.length, fitted);      }
     }
 
     const sysBlocks = [];
@@ -732,6 +750,7 @@
       seed: preset.seed,
       stop_strings: preset.stop_strings ?? preset.stop,
     });
+    appendMvuPathGuard(messages, budget, opts.generationType);
     const fitted = budget.fit(messages, sampling);
     // 默认管线把系统/角色/世界书拼在首条 system 里，这里按实际文本段精确拆出各区占比
     const charSectionText = [cardLines.join('\n\n'), persona ? `[对话者 ${userName} 的设定]\n${macro(persona)}` : `[对话者称呼] ${userName}`, postHist].filter(Boolean).join('\n\n');
@@ -951,6 +970,7 @@
 
   return {
     DEFAULT_SYSTEM_HEADER,
+    MVU_PATH_GUARD,
     detectProvider,
     filterSamplingForProvider,
     replaceMacros,

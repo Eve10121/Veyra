@@ -150,3 +150,21 @@ test('代写输出会剥离预设格式标签，仅保留纯正文', () => {
   const thinking = '<think_fox~>思考</think_fox~>正文<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
   assert.equal(transforms.stripImpersonationMarkup(thinking), '正文');
 });
+
+test('普通 MVU 请求追加 JSONPatch 路径约束，非 MVU 请求不追加', () => {
+  globalThis.VeyraTheater = globalThis.VeyraTheater || {};
+  globalThis.VeyraTheater.macros = require('../web/static/theater/macro-engine.js');
+  globalThis.VeyraTheater.promptPipeline = require('../web/static/theater/prompt-pipeline.js');
+  const pipeline = globalThis.VeyraTheater.promptPipeline;
+  const mk = (systemPrompt) => pipeline.buildTheaterRequest({
+    generationType: 'normal',
+    card: { id: 'card_guard', data: { name: 'Char', description: 'desc', system_prompt: systemPrompt } },
+    session: { id: 's1', messages: [{ role: 'user', content: 'hello' }], chat_metadata: {} },
+    settings: { user_name: 'User', model: 'test', base_url: 'https://api.openai.com/v1' },
+    userPersona: { name: 'User', description: '' },
+  });
+  const mvu = mk('规则：<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>');
+  assert.equal(mvu.messages.some((m) => /【MVU JSONPatch 路径约束/.test(String(m.content || ''))), true);
+  const plain = mk('普通角色提示词');
+  assert.equal(plain.messages.some((m) => /【MVU JSONPatch 路径约束/.test(String(m.content || ''))), false);
+});

@@ -4274,7 +4274,10 @@
                   ruleLen += piece.length;
                 }
               }
-              const sysPrompt = '你是变量更新解析器。请严格根据规则与当前状态，从本轮剧情中提取变量变化，只输出 <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>，不要输出解释或剧情。';
+              const mvuGuard = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater
+                && globalThis.VeyraTheater.promptPipeline && globalThis.VeyraTheater.promptPipeline.MVU_PATH_GUARD) || '';
+              const sysPrompt = '你是变量更新解析器。请严格根据规则与当前状态，从本轮剧情中提取变量变化，只输出 <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>，不要输出解释或剧情。'
+                + (mvuGuard ? `\n\n${mvuGuard}` : '');
               const usrPrompt = [
                 ruleChunks.length ? `【变量更新规则】\n${ruleChunks.join('\n\n')}` : '',
                 `【当前变量 stat_data】\n${JSON.stringify((prevVars && prevVars.stat_data) || {})}`,
