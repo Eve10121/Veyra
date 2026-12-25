@@ -18,11 +18,15 @@
   function resolveProtocol(baseUrl, provider, apiProtocol) {
     const chosen = normalizeProtocol(apiProtocol);
     if (chosen !== 'auto') return chosen;
-    const url = String(baseUrl || '').trim().toLowerCase();
+    let host = '';
     let path = '';
-    try { path = new URL(url).pathname.toLowerCase(); } catch (_) { /* ignore */ }
-    if (url.includes('anthropic.com')) return 'anthropic';
-    if (url.includes('generativelanguage.googleapis.com') && !/\/openai(?:\/|$)/.test(path)) return 'gemini';
+    try {
+      const parsed = new URL(String(baseUrl || '').trim());
+      host = parsed.hostname.toLowerCase();
+      path = parsed.pathname.toLowerCase();
+    } catch (_) { /* invalid URL falls back to OpenAI compatible */ }
+    if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
+    if (host === 'generativelanguage.googleapis.com' && !/\/openai(?:\/|$)/.test(path)) return 'gemini';
     return 'openai';
   }
 

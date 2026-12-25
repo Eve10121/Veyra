@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const pa = require('../web/static/theater/provider-adapters.js');
@@ -9,6 +9,9 @@ test('原生协议自动识别不破坏 OpenAI 兼容网关', () => {
   assert.equal(pa.resolveProtocol('https://generativelanguage.googleapis.com/v1beta/openai', '', 'auto'), 'openai');
   assert.equal(pa.resolveProtocol('https://generativelanguage.googleapis.com', '', 'auto'), 'gemini');
   assert.equal(pa.resolveProtocol('https://api.deepseek.com/v1', 'gemini', 'auto'), 'openai');
+  assert.equal(pa.resolveProtocol('https://anthropic.com.evil.example/v1', '', 'auto'), 'openai');
+  assert.equal(pa.resolveProtocol('https://notanthropic.com/v1', '', 'auto'), 'openai');
+  assert.equal(pa.resolveProtocol('https://generativelanguage.googleapis.com.evil.example', '', 'auto'), 'openai');
 });
 
 test('Claude Messages 请求转换：system、tool_use/tool_result、工具与思考', () => {

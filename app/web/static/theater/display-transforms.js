@@ -171,10 +171,9 @@
     if (!text) return '';
     text = text.replace(/<think_fox~?>[\s\S]*?<\/think_fox~?>/gi, '');
     text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)\s*>/gi, '');
-    text = text.replace(/<(bbs_start|bbs_end|updatevariable|update_variable|fox_selc|fox_tip|ap_status|script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
-    text = text.replace(/<\/?content\b[^>]*>/gi, '');
-    text = text.replace(/<StatusPlaceHolderImpl\b[^>]*\/?>(?:\s*<\/StatusPlaceHolderImpl\s*>)?/gi, '');
-    text = text.replace(/<\/?(?:content|bbs_start|bbs_end|updatevariable|update_variable|fox_selc|fox_tip|think_fox~?|think|thinking|reasoning|script|style|ap_status)\b[^>]*>/gi, '');
+    text = text.replace(/<(fox_selc|fox_tip)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    // bbs/变量/script/style 等未消费标签统一交给 scanAndStripTags 按块扫描移除，
+    // 避免用多段正则去拆标签造成嵌套标签绕过。
     text = scanAndStripTags(text, false);
     return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   }

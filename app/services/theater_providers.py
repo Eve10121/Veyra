@@ -24,11 +24,12 @@ def resolve_protocol(base_url: str = "", provider: str = "", api_protocol: str =
     chosen = normalize_protocol(api_protocol)
     if chosen in ("openai", "anthropic", "gemini"):
         return chosen
-    url = str(base_url or "").strip().lower()
-    path = urlsplit(url).path.lower() if url else ""
-    if "anthropic.com" in url:
+    parsed = urlsplit(str(base_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.lower()
+    if host == "anthropic.com" or host.endswith(".anthropic.com"):
         return "anthropic"
-    if "generativelanguage.googleapis.com" in url and not re.search(r"/openai(?:/|$)", path):
+    if host == "generativelanguage.googleapis.com" and not re.search(r"/openai(?:/|$)", path):
         return "gemini"
     return "openai"
 

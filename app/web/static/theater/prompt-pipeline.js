@@ -885,11 +885,21 @@
     const src = (rawSampling && typeof rawSampling === 'object') ? rawSampling : {};
     const provider = detectProvider(opts.baseUrl, opts.model || src.model, opts.provider);
     const apiProtocol = String(opts.apiProtocol || '').trim().toLowerCase();
-    const urlLower = String(opts.baseUrl || '').trim().toLowerCase();
+    let autoProtocol = 'openai';
+    if (apiProtocol !== 'anthropic' && apiProtocol !== 'gemini' && apiProtocol !== 'openai') {
+      try {
+        const parsedUrl = new URL(String(opts.baseUrl || '').trim());
+        const host = parsedUrl.hostname.toLowerCase();
+        const path = parsedUrl.pathname.toLowerCase();
+        if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) {
+          autoProtocol = 'anthropic';
+        } else if (host === 'generativelanguage.googleapis.com' && !/\/openai(?:\/|$)/.test(path)) {
+          autoProtocol = 'gemini';
+        }
+      } catch (_) { /* 非法 URL 回退 OpenAI 兼容 */ }
+    }
     const protocol = (apiProtocol === 'anthropic' || apiProtocol === 'gemini' || apiProtocol === 'openai')
-      ? apiProtocol
-      : (urlLower.includes('anthropic.com') ? 'anthropic'
-        : (urlLower.includes('generativelanguage.googleapis.com') && !urlLower.includes('/openai') ? 'gemini' : 'openai'));
+      ? apiProtocol : autoProtocol;
     const modelLower = String(opts.model || src.model || '').trim().toLowerCase();
     const isDeepSeekReasoner = provider === 'deepseek' && (modelLower.includes('deepseek-reasoner') || modelLower.includes('reasoner'));
     let allow = PROVIDER_WHITELISTS[provider];

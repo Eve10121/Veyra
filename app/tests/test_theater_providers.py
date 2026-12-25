@@ -55,6 +55,9 @@ def test_protocol_resolution_keeps_openai_compatible_gateways():
     assert theater_providers.resolve_protocol("https://generativelanguage.googleapis.com/v1beta/openai", "", "auto") == "openai"
     assert theater_providers.resolve_protocol("https://api.deepseek.com/v1", "gemini", "auto") == "openai"
     assert theater_providers.resolve_protocol("https://api.anthropic.com", "", "openai") == "openai"
+    assert theater_providers.resolve_protocol("https://anthropic.com.evil.example/v1", "", "auto") == "openai"
+    assert theater_providers.resolve_protocol("https://notanthropic.com/v1", "", "auto") == "openai"
+    assert theater_providers.resolve_protocol("https://generativelanguage.googleapis.com.evil.example", "", "auto") == "openai"
 
 
 def test_anthropic_native_stream_tools_thinking_and_request_body():
