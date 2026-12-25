@@ -42,7 +42,11 @@ jobs:
           Expand-Archive -Path $zipPath -DestinationPath $wvDir -Force
           "VEYRA_WEBVIEW2_LIB=$(Join-Path $wvDir 'lib\net45')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Sync shared theater assets into mobile/www/theater
+        run: python -c "import shutil; shutil.copytree('app/web/static/theater', 'mobile/www/theater', dirs_exist_ok=True)"
+
       - name: Run static checks and full test suite
         env:
           PYTHONIOENCODING: utf-8
         run: python tools/check.py
+
