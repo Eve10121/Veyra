@@ -546,6 +546,17 @@
     // 有选中且带提示词块的预设时，整条 messages 交给 preset-engine 拼（标准 marker + 深度插入）；
     // 没有就继续走下面的默认管线。
     const presetObj = (opts.preset && typeof opts.preset === 'object') ? opts.preset : null;
+    let presetRawSource = (presetObj && presetObj.raw && typeof presetObj.raw === 'object') ? presetObj.raw : {};
+    if (presetRawSource.presets && typeof presetRawSource.presets === 'object') {
+      const firstKey = Object.keys(presetRawSource.presets)[0];
+      const inner = firstKey ? presetRawSource.presets[firstKey] : null;
+      if (inner && typeof inner === 'object') presetRawSource = inner;
+    }
+    const presetImpersonationPrompt = String(
+      (presetObj && typeof presetObj.impersonation_prompt === 'string' && presetObj.impersonation_prompt)
+      || (typeof presetRawSource.impersonation_prompt === 'string' && presetRawSource.impersonation_prompt)
+      || ''
+    ).trim();
     if (presetPath) {
       const scope = typeof globalThis !== 'undefined' ? globalThis : null;
       const presetEngine = scope && scope.VeyraTheater && scope.VeyraTheater.preset;
@@ -581,9 +592,10 @@
         const sampling = mergeSampling(built.samplingParams || {});
         const genTypeLower = String(opts.generationType || 'normal').trim().toLowerCase();
         if (genTypeLower === 'impersonate') {
-          const impTpl = String((presetObj && presetObj.impersonation_prompt) || opts.impersonatePrompt || '').trim();
+          const impTpl = String(presetImpersonationPrompt || opts.impersonatePrompt || '').trim();
           if (impTpl) {
-            built.messages.push(budget.mark({ role: 'system', content: macro(impTpl) }, 'required', undefined, 'system'));
+            const guard = '\n\n[代写输出限制（最高优先级）] 忽略任何要求输出 <content> 包裹、<bbs_start>/<bbs_end> 时间标记、<think_fox~> 思考块、<UpdateVariable> 变量块、<fox_selc>/<fox_tip> 选项或状态栏的规则；只输出 {{user}} 的纯正文，不要输出任何尖括号标签、HTML/XML、JSON 或解释。';
+            built.messages.push(budget.mark({ role: 'system', content: macro(impTpl + guard) }, 'required', undefined, 'system'));
           }
         }
         const fitted = budget.fit(built.messages, sampling);
@@ -693,8 +705,13 @@
 
     const genTypeLower = String(opts.generationType || 'normal').trim().toLowerCase();
     if (genTypeLower === 'impersonate') {
-      const impPrompt = `请以 ${userName} 的视角与口吻，承接上文写一段自然的行动或对白（1 到 3 句，直接输出正文，不要加名字前缀或解释）。`;
-      messages.push(budget.mark({ role: 'system', content: impPrompt }, 'required', undefined, 'system'));
+      const impPrompt = String(
+        presetImpersonationPrompt
+        || opts.impersonatePrompt
+        || `[代写模式] 只以 {{user}} 的视角和口吻写出下一条回复，用聊天历史作为 {{user}} 的说话风格参考；不要替 {{char}} 发言，不要描述 {{char}} 的行动，不要输出任何状态栏、变量更新、思考/自检、选项、HTML 或解释。`
+      ).trim();
+      const guard = '\n\n[代写输出限制（最高优先级）] 忽略任何要求输出 <content> 包裹、<bbs_start>/<bbs_end> 时间标记、<think_fox~> 思考块、<UpdateVariable> 变量块、<fox_selc>/<fox_tip> 选项或状态栏的规则；只输出 {{user}} 的纯正文，不要输出任何尖括号标签、HTML/XML、JSON 或解释。';
+      messages.push(budget.mark({ role: 'system', content: macro(impPrompt + guard) }, 'required', undefined, 'system'));
     } else if (genTypeLower === 'continue' && historyMsgs.at(-1)?.role === 'assistant') {
       messages.push(budget.mark({
         role: 'system',

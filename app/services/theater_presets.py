@@ -216,6 +216,13 @@ def normalize_preset(payload: dict[str, Any], existing: dict[str, Any] | None = 
         base_s = base.get("stop_strings")
         return list(base_s) if isinstance(base_s, list) and base_s else None
 
+    def pick_text(key: str) -> str:
+        if key in source and source.get(key) is not None:
+            return str(source.get(key))[:20000]
+        if key in base and base.get(key) is not None:
+            return str(base.get(key))[:20000]
+        return ""
+
     return {
         "name": name,
         "temperature": pick_float("temperature", 0.0, 2.0),
@@ -229,6 +236,8 @@ def normalize_preset(payload: dict[str, Any], existing: dict[str, Any] | None = 
         "stop_strings": pick_stops(),
         "max_tokens": max_tokens,
         "max_context": max_context,
+        "impersonation_prompt": pick_text("impersonation_prompt"),
+        "assistant_impersonation": pick_text("assistant_impersonation"),
         "prompts": prompts,
         "prompt_order": prompt_order,
         "raw": raw,

@@ -109,3 +109,44 @@ test('解析酒馆 settings.json：世界书全局设置与 power_user 提示词
   const empty = pe.parseSillyTavernSettings({ unrelated: true });
   assert.equal(empty.applied, 0);
 });
+
+test('代写请求优先使用预设 impersonation_prompt，并兼容旧存档 raw 回退', () => {
+  globalThis.VeyraTheater = globalThis.VeyraTheater || {};
+  globalThis.VeyraTheater.macros = require('../web/static/theater/macro-engine.js');
+  globalThis.VeyraTheater.preset = pe;
+  globalThis.VeyraTheater.lorebook = require('../web/static/theater/lorebook-engine.js');
+  globalThis.VeyraTheater.templateSandbox = require('../web/static/theater/template-sandbox.js');
+  const pipeline = require('../web/static/theater/prompt-pipeline.js');
+  const rawPreset = {
+    id: 'ps_raw',
+    name: 'raw',
+    prompts: [{ identifier: 'main', content: 'MAIN' }],
+    prompt_order: [{ identifier: 'main', enabled: true }],
+    raw: {
+      impersonation_prompt: '[IMPERSONATION OVERRIDE] only {{user}}, no tags',
+      prompts: [{ identifier: 'main', content: 'MAIN' }],
+      prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+    },
+  };
+  const req = pipeline.buildTheaterRequest({
+    generationType: 'impersonate',
+    card: { id: 'card_x', data: { name: 'Char', description: 'desc' } },
+    session: { id: 's1', messages: [{ role: 'user', content: 'hello' }], chat_metadata: {} },
+    settings: { user_name: 'User', model: 'test', base_url: 'https://api.openai.com/v1' },
+    preset: rawPreset,
+    userPersona: { name: 'User', description: '' },
+  });
+  const joined = req.messages.map((m) => m.content || '').join('\n');
+  assert.ok(joined.includes('[IMPERSONATION OVERRIDE] only User, no tags'));
+  assert.equal(joined.includes('请以 User 的视角'), false);
+});
+
+test('代写输出会剥离预设格式标签，仅保留纯正文', () => {
+  const transforms = require('../web/static/theater/display-transforms.js');
+  const onlyTags = '<content>\n<bbs_start>2026/3/1 21:12</bbs_start>\n<bbs_end>2026/3/1 21:20</bbs_end>\n</content>';
+  assert.equal(transforms.stripImpersonationMarkup(onlyTags), '');
+  const mixed = '<content>\n<bbs_start>2026/3/1 21:12</bbs_start>\n我把手机放下。\n<fox_tip>吐槽</fox_tip>\n<bbs_end>2026/3/1 21:20</bbs_end>\n</content>';
+  assert.equal(transforms.stripImpersonationMarkup(mixed), '我把手机放下。');
+  const thinking = '<think_fox~>思考</think_fox~>正文<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+  assert.equal(transforms.stripImpersonationMarkup(thinking), '正文');
+});

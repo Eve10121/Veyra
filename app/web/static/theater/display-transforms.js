@@ -165,6 +165,20 @@
     return scanAndStripTags(String(raw || ''), true).replace(/\s+/g, ' ').trim();
   }
 
+  /** 代写输出只保留用户正文：去掉预设格式要求的包装与元信息标签。 */
+  function stripImpersonationMarkup(raw) {
+    let text = String(raw ?? '');
+    if (!text) return '';
+    text = text.replace(/<think_fox~?>[\s\S]*?<\/think_fox~?>/gi, '');
+    text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)\s*>/gi, '');
+    text = text.replace(/<(bbs_start|bbs_end|updatevariable|update_variable|fox_selc|fox_tip|ap_status|script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    text = text.replace(/<\/?content\b[^>]*>/gi, '');
+    text = text.replace(/<StatusPlaceHolderImpl\b[^>]*\/?>(?:\s*<\/StatusPlaceHolderImpl\s*>)?/gi, '');
+    text = text.replace(/<\/?(?:content|bbs_start|bbs_end|updatevariable|update_variable|fox_selc|fox_tip|think_fox~?|think|thinking|reasoning|script|style|ap_status)\b[^>]*>/gi, '');
+    text = scanAndStripTags(text, false);
+    return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   const registry = [
     {
       id: 'veyra_hide_bbs_timestamps',
@@ -176,7 +190,7 @@
   ];
 
   function escapeHtml(text) {
-    return String(text || '')
+    return String(text ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -372,5 +386,6 @@
     extractThinkBlocks,
     stripThinkBlocks,
     stripPlainTags,
+    stripImpersonationMarkup,
   };
 });

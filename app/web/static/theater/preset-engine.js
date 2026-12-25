@@ -237,6 +237,7 @@
     const orderList = resolvePromptOrder({ prompts, prompt_order: source.prompt_order });
     const maxTokensRaw = source.openai_max_tokens !== undefined ? source.openai_max_tokens : source.max_tokens;
     const maxContextRaw = source.openai_max_context !== undefined ? source.openai_max_context : source.max_context;
+    const pickRawText = (key) => (typeof source[key] === 'string' ? source[key] : '');
 
     return {
       id: String(raw.id || ''),
@@ -252,6 +253,8 @@
       stop_strings: normalizeStopStrings(source.stop_strings ?? source.stop ?? source.custom_stopping_strings),
       max_tokens: numOrNull(maxTokensRaw),
       max_context: numOrNull(maxContextRaw),
+      impersonation_prompt: pickRawText('impersonation_prompt'),
+      assistant_impersonation: pickRawText('assistant_impersonation'),
       prompts,
       prompt_order: orderList,
       raw,
@@ -268,6 +271,11 @@
     ) && Array.isArray(raw.prompts) && ('id' in raw || 'updated_at' in raw);
     const parsed = parseSillyTavernPreset(raw, fallbackName);
     if (looksOwn) {
+      const innerRaw = (raw.raw && typeof raw.raw === 'object') ? unwrapPreset(raw.raw).source : {};
+      const ownText = (key) => {
+        if (typeof raw[key] === 'string') return raw[key];
+        return typeof innerRaw[key] === 'string' ? innerRaw[key] : '';
+      };
       return {
         id: String(raw.id || ''),
         name: String(raw.name || fallbackName || '导入预设').slice(0, 120),
@@ -282,6 +290,8 @@
         stop_strings: normalizeStopStrings(raw.stop_strings ?? raw.stop ?? raw.custom_stopping_strings),
         max_tokens: numOrNull(raw.max_tokens),
         max_context: numOrNull(raw.max_context),
+        impersonation_prompt: ownText('impersonation_prompt'),
+        assistant_impersonation: ownText('assistant_impersonation'),
         prompts: Array.isArray(raw.prompts) ? raw.prompts : [],
         prompt_order: Array.isArray(raw.prompt_order) ? raw.prompt_order : [],
         raw: (raw.raw && typeof raw.raw === 'object') ? raw.raw : {},

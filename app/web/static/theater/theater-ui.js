@@ -3579,6 +3579,9 @@
         if (statusEl) statusEl.textContent = `正在以 ${userName} 身份代写…`;
         const existingDraft = String((inputEl && inputEl.value) || '').trim();
         const prefix = existingDraft ? `${existingDraft}\n` : '';
+        const cleanImp = (text) => (transforms && typeof transforms.stripImpersonationMarkup === 'function')
+          ? transforms.stripImpersonationMarkup(text)
+          : String(text || '');
         try {
           const persona = activePersonaFor(card, session);
           const buildImpFn = typeof pipeline.buildTheaterRequestAsync === 'function'
@@ -3587,7 +3590,7 @@
           state.lastGenerationType = 'impersonate';
           const req = await buildImpFn({
             generationType: 'impersonate',
-            impersonatePrompt: `请以 ${userName} 的视角与口吻，承接上文写一段自然的行动或对白（1 到 3 句，直接输出正文，不要加名字前缀或解释）。`,
+            impersonatePrompt: `[代写模式] 只以 {{user}} 的视角和口吻写出下一条回复，用聊天历史作为 {{user}} 的说话风格参考；不要替 {{char}} 发言，不要描述 {{char}} 的行动，不要输出任何状态栏、变量更新、思考/自检、选项、HTML 或解释。`,
             card,
             session,
             settings: state.config || {},
@@ -3611,7 +3614,8 @@
             requestId: rid,
             onDelta(_piece, full) {
               if (isStale() || !inputEl) return;
-              inputEl.value = prefix + String(full || '');
+              const clean = cleanImp(full);
+              inputEl.value = clean ? `${prefix}${clean}` : existingDraft;
               inputEl.style.height = 'auto';
               inputEl.style.height = `${Math.min(160, inputEl.scrollHeight)}px`;
             },
@@ -3621,11 +3625,14 @@
               if (state.genAbortController === genCtrl) state.genAbortController = null;
               updateSendBtn();
               if (isStale()) return;
-              if (inputEl && rawFinalText) {
-                inputEl.value = prefix + String(rawFinalText || '').trim();
-                inputEl.style.height = 'auto';
-                inputEl.style.height = `${Math.min(160, inputEl.scrollHeight)}px`;
-                inputEl.focus();
+              if (inputEl) {
+                const clean = cleanImp(rawFinalText);
+                if (clean) {
+                  inputEl.value = prefix + clean;
+                  inputEl.style.height = 'auto';
+                  inputEl.style.height = `${Math.min(160, inputEl.scrollHeight)}px`;
+                  inputEl.focus();
+                }
               }
               refreshContextBar();
               if (statusEl) statusEl.textContent = aborted ? '已停止代写' : '代写完成，可微调后发送';
@@ -6062,28 +6069,28 @@
             '<p class="muted">角色卡内嵌的 character_book 导入时会自动提取成世界书（来源卡记在 source_card_id 上，不会重复注入）；外部世界书按关键词触发。词条增删、关键词和开关都在「世界书」页面管理。</p>' +
             '<div class="th-rx-list" id="thSetLoreSummary"></div>' +
           '</div>' +
-          '<div class="form-card">' +
+          '<div class="form-card th-wi-card">' +
             '<h3 class="sub">世界书扫描与预算（SillyTavern 兼容）</h3>' +
             '<p class="muted">默认保留 Veyra 旧的单书 token_budget；勾选「启用全局预算」后按上下文百分比与上限计算。</p>' +
             `<label class="check-inline"><input type="checkbox" id="thWiUseGlobalBudget"${cfg.world_info_use_global_budget === true ? ' checked' : ''} />启用全局预算（按上下文百分比）</label>` +
-            '<div class="form-grid">' +
+            '<div class="form-grid th-wi-grid">' +
               `<label>全局预算百分比<input type="number" id="thWiBudget" min="0" max="100" step="1" value="${esc(cfg.world_info_budget ?? 25)}" /></label>` +
-              `<label>预算上限 Token（0 不限制）<input type="number" id="thWiBudgetCap" min="0" step="1" value="${esc(cfg.world_info_budget_cap ?? 0)}" /></label>` +
+              `<label>预算上限（0 不限）<input type="number" id="thWiBudgetCap" min="0" step="1" value="${esc(cfg.world_info_budget_cap ?? 0)}" /></label>` +
               `<label>最小激活词条数<input type="number" id="thWiMinActivations" min="0" step="1" value="${esc(cfg.world_info_min_activations ?? 0)}" /></label>` +
-              `<label>最小激活最大扫描深度（0 跟随聊天长度）<input type="number" id="thWiMinDepth" min="0" step="1" value="${esc(cfg.world_info_min_activations_depth_max ?? 0)}" /></label>` +
-              `<label>最大递归步数（0 用默认）<input type="number" id="thWiMaxRecursion" min="0" step="1" value="${esc(cfg.world_info_max_recursion_steps ?? 0)}" /></label>` +
-              `<label>角色书优先策略<select id="thWiStrategy">` +
-                `<option value="0"${Number(cfg.world_info_character_strategy ?? 1) === 0 ? ' selected' : ''}>全局/角色按顺序混排</option>` +
+              `<label title="0 = 跟随聊天长度">最小激活深度上限<input type="number" id="thWiMinDepth" min="0" step="1" value="${esc(cfg.world_info_min_activations_depth_max ?? 0)}" /></label>` +
+              `<label title="0 = 使用默认递归步数">最大递归步数<input type="number" id="thWiMaxRecursion" min="0" step="1" value="${esc(cfg.world_info_max_recursion_steps ?? 0)}" /></label>` +
+              `<label>角色书策略<select id="thWiStrategy">` +
+                `<option value="0"${Number(cfg.world_info_character_strategy ?? 1) === 0 ? ' selected' : ''}>全局/角色混排</option>` +
                 `<option value="1"${Number(cfg.world_info_character_strategy ?? 1) === 1 ? ' selected' : ''}>角色书优先</option>` +
                 `<option value="2"${Number(cfg.world_info_character_strategy ?? 1) === 2 ? ' selected' : ''}>全局书优先</option>` +
               '</select></label>' +
             '</div>' +
-            '<div class="form-grid">' +
+            '<div class="th-wi-switches">' +
               `<label class="check-inline"><input type="checkbox" id="thWiRecursive"${cfg.world_info_recursive !== false ? ' checked' : ''} />允许递归扫描</label>` +
               `<label class="check-inline"><input type="checkbox" id="thWiCaseSensitive"${cfg.world_info_case_sensitive === true ? ' checked' : ''} />默认区分大小写</label>` +
               `<label class="check-inline"><input type="checkbox" id="thWiWholeWords"${cfg.world_info_match_whole_words === true ? ' checked' : ''} />默认整词匹配</label>` +
               `<label class="check-inline"><input type="checkbox" id="thWiGroupScoring"${cfg.world_info_use_group_scoring === true ? ' checked' : ''} />默认分组评分</label>` +
-              `<label class="check-inline"><input type="checkbox" id="thWiIncludeNames"${cfg.world_info_include_names !== false ? ' checked' : ''} />扫描时包含消息角色名</label>` +
+              `<label class="check-inline" title="扫描聊天消息时是否拼接发言角色名"><input type="checkbox" id="thWiIncludeNames"${cfg.world_info_include_names !== false ? ' checked' : ''} />扫描包含角色名</label>` +
               `<label class="check-inline"><input type="checkbox" id="thWiOverflowAlert"${cfg.world_info_overflow_alert === true ? ' checked' : ''} />预算溢出提示</label>` +
             '</div>' +
             '<div class="form-actions">' +
