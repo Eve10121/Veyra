@@ -1,5 +1,5 @@
 {
-    "versionCode": 168,
-    "versionName": "0.4.19",
-    "notes": "修复代写预设提示词/格式标签清理并优化手机离线设置页布局"
+    "versionCode":  169,
+    "versionName":  "0.4.19",
+    "notes":  "统一状态栏与底部导航栏背景，消除系统栏与界面色差"
 }

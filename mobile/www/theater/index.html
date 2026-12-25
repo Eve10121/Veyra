@@ -160,15 +160,13 @@
     font-family: var(--font-sans);
     display: flex;
     flex-direction: column;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
   }
   .m-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 12px;
+    padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
     background: var(--card-bg);
     border-bottom: 1px solid var(--line);
     flex-shrink: 0;
