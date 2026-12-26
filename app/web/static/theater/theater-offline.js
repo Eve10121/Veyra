@@ -16,6 +16,19 @@
   // v2：世界书（lorebooks）；v3：酒馆预设（presets）；v4：Git 扩展离线包（extensions）
   const DB_VERSION = 4;
   const PREF_API_KEY = 'veyra_theater_api_key';
+  const PREF_MVU_API_KEY = 'veyra_theater_mvu_api_key';
+
+  const DEFAULT_MVU_SETTINGS = {
+    更新方式: '随AI输出',
+    额外模型解析配置: {
+      模型来源: '与插头相同',
+      api地址: '',
+      接口协议: 'auto',
+      模型名称: '',
+      启用自动请求: true,
+      请求次数: 3,
+    },
+  };
 
   const DEFAULT_OFFLINE_CONFIG = {
     use_companion_api: false,
@@ -39,6 +52,7 @@
     tavern_scripts: [],
     tavern_scripts_enabled: true,
     preset_scripts_enabled: true,
+    mvu_settings: DEFAULT_MVU_SETTINGS,
     world_info_use_global_budget: false,
     world_info_budget: 25,
     world_info_budget_cap: 0,
@@ -203,6 +217,34 @@
       try {
         if (clean) localStorage.setItem(PREF_API_KEY, clean);
         else localStorage.removeItem(PREF_API_KEY);
+      } catch (_) { /* 忽略 */ }
+    },
+    async getMvuKey() {
+      const pref = capPlugin('Preferences');
+      if (pref && pref.get) {
+        try {
+          const r = await pref.get({ key: PREF_MVU_API_KEY });
+          return String((r && r.value) || '').trim();
+        } catch (_) { /* 降级 */ }
+      }
+      try {
+        return String(localStorage.getItem(PREF_MVU_API_KEY) || '').trim();
+      } catch (_) {
+        return '';
+      }
+    },
+    async setMvuKey(val) {
+      const clean = String(val || '').trim();
+      const pref = capPlugin('Preferences');
+      if (pref && pref.set) {
+        try {
+          await pref.set({ key: PREF_MVU_API_KEY, value: clean });
+          return;
+        } catch (_) { /* 降级 */ }
+      }
+      try {
+        if (clean) localStorage.setItem(PREF_MVU_API_KEY, clean);
+        else localStorage.removeItem(PREF_MVU_API_KEY);
       } catch (_) { /* 忽略 */ }
     },
   };
@@ -604,9 +646,12 @@
         const merged = Object.assign({}, DEFAULT_OFFLINE_CONFIG, (saved && saved.value) || {});
         merged.use_companion_api = false;
         const apiKey = await secretStore.getKey();
+        const mvuKey = await secretStore.getMvuKey();
         return Object.assign({}, merged, {
           has_api_key: Boolean(apiKey),
           api_key_masked: maskSecret(apiKey),
+          has_mvu_api_key: Boolean(mvuKey),
+          mvu_api_key_masked: maskSecret(mvuKey),
         });
       },
 
@@ -662,6 +707,9 @@
           preset_scripts_enabled: 'preset_scripts_enabled' in payload
             ? Boolean(payload.preset_scripts_enabled)
             : (cur.preset_scripts_enabled !== false),
+          mvu_settings: (payload && typeof payload.mvu_settings === 'object' && payload.mvu_settings)
+            ? payload.mvu_settings
+            : (cur.mvu_settings && typeof cur.mvu_settings === 'object' ? cur.mvu_settings : DEFAULT_MVU_SETTINGS),
           world_info_use_global_budget: ('world_info_use_global_budget' in payload && payload.world_info_use_global_budget !== undefined)
             ? Boolean(payload.world_info_use_global_budget)
             : Boolean(cur.world_info_use_global_budget),
@@ -714,6 +762,11 @@
           const rawKey = String(payload.api_key || '').trim();
           if (rawKey === '__CLEAR__') await secretStore.setKey('');
           else if (rawKey) await secretStore.setKey(rawKey);
+        }
+        if ('mvu_api_key' in payload) {
+          const rawKey = String(payload.mvu_api_key || '').trim();
+          if (rawKey === '__CLEAR__') await secretStore.setMvuKey('');
+          else if (rawKey) await secretStore.setMvuKey(rawKey);
         }
         return this.getConfig();
       },
@@ -814,7 +867,12 @@
         const opts = (payload && typeof payload === 'object') ? payload : {};
         const cfg = await this.getConfig();
         const baseUrl = String(opts.base_url || cfg.base_url || '').trim();
-        const apiKey = String(opts.api_key || '').trim() || (await secretStore.getKey());
+        let apiKey = String(opts.api_key || '').trim();
+        if (!apiKey) {
+          apiKey = String(opts.key_source || '').trim().toLowerCase() === 'mvu'
+            ? await secretStore.getMvuKey()
+            : await secretStore.getKey();
+        }
         const model = String(opts.model || cfg.model || '').trim();
         if (!baseUrl) return { ok: false, error: '请先填写 API 地址' };
         if (!apiKey) return { ok: false, error: '请先填写 API Key' };
@@ -1222,8 +1280,8 @@
     });
 
     try {
-      const cfg = await storage.getConfig();
-      const apiKey = await secretStore.getKey();
+      const cfg = opts.cfgOverride || await storage.getConfig();
+      const apiKey = opts.apiKey != null ? String(opts.apiKey) : await secretStore.getKey();
       const spec = buildDirectRequest(cfg, apiKey, messages, sampling, false);
       const body = spec.body;
       const payload = JSON.stringify(body);
@@ -1514,7 +1572,30 @@
         return rid;
       },
 
-      async complete({ messages, sampling, requestId }) {
+      async complete({ messages, sampling, requestId, endpoint }) {
+        if (endpoint && typeof endpoint === 'object') {
+          return (async () => {
+            const baseCfg = await storage.getConfig();
+            const source = String(endpoint.source || 'same').trim().toLowerCase();
+            const cfgOverride = Object.assign({}, baseCfg);
+            let apiKey = '';
+            if (source === 'custom') {
+              cfgOverride.base_url = String(endpoint.base_url || '').trim();
+              cfgOverride.provider = String(endpoint.provider || '').trim();
+              cfgOverride.api_protocol = String(endpoint.api_protocol || 'auto');
+              cfgOverride.model = String(endpoint.model || '').trim();
+              cfgOverride.temperature = 0.2;
+              apiKey = await secretStore.getMvuKey();
+              if (!cfgOverride.base_url) throw new Error('请先填写额外模型 API 地址');
+              if (!apiKey) throw new Error('请先填写额外模型 API Key');
+              if (!cfgOverride.model) throw new Error('请填写额外模型名称');
+            } else {
+              cfgOverride.model = String(endpoint.model || baseCfg.model || '').trim();
+              apiKey = await secretStore.getKey();
+            }
+            return completeWithNative(storage, messages, sampling, { cfgOverride, apiKey });
+          })();
+        }
         return new Promise((resolve, reject) => {
           let settled = false;
           let acc = '';
@@ -1757,6 +1838,12 @@
           const isDefault = JSON.stringify(localVal) === JSON.stringify(DEFAULT_OFFLINE_CONFIG[key]);
           if (localVal === undefined || isDefault) patch[key] = pcVal;
         }
+        const pcMvu = diff.pc_config.mvu_settings;
+        if (pcMvu && typeof pcMvu === 'object') {
+          const localMvu = localCfg.mvu_settings;
+          const isDefault = !localMvu || JSON.stringify(localMvu) === JSON.stringify(DEFAULT_OFFLINE_CONFIG.mvu_settings);
+          if (localMvu === undefined || isDefault) patch.mvu_settings = pcMvu;
+        }
         if (Object.keys(patch).length > 0) {
           await storage.saveConfig(patch);
         }
@@ -1879,6 +1966,8 @@
       world_info_include_names: remote.world_info_include_names,
       world_info_character_strategy: remote.world_info_character_strategy,
       world_info_overflow_alert: remote.world_info_overflow_alert,
+      mvu_settings: remote.mvu_settings,
+      mvu_api_key: remote.mvu_api_key || '',
     });
   }
 

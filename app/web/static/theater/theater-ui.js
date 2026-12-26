@@ -376,8 +376,10 @@
         更新方式: '随AI输出',
         额外模型解析配置: {
           模型来源: '与插头相同',
+          api地址: '',
+          接口协议: 'auto',
           模型名称: '',
-          启用自动请求: false,
+          启用自动请求: true,
           请求次数: 3,
         },
       };
@@ -396,8 +398,17 @@
         }
         const extra = layer.额外模型解析配置;
         if (extra && typeof extra === 'object') {
-          if (typeof extra.模型来源 === 'string') base.额外模型解析配置.模型来源 = extra.模型来源;
-          if (typeof extra.模型名称 === 'string') base.额外模型解析配置.模型名称 = extra.模型名称;
+          if (extra.模型来源 === '与插头相同' || extra.模型来源 === '自定义') {
+            base.额外模型解析配置.模型来源 = extra.模型来源;
+          }
+          const rawUrl = extra.api地址 !== undefined ? extra.api地址 : (extra.base_url !== undefined ? extra.base_url : extra.api_url);
+          if (rawUrl !== undefined) base.额外模型解析配置.api地址 = String(rawUrl || '').trim().slice(0, 300);
+          const rawProto = extra.接口协议 !== undefined ? extra.接口协议 : extra.api_protocol;
+          if (rawProto !== undefined) {
+            const proto = String(rawProto || 'auto').trim().toLowerCase();
+            base.额外模型解析配置.接口协议 = ['auto', 'openai', 'anthropic', 'gemini'].includes(proto) ? proto : 'auto';
+          }
+          if (typeof extra.模型名称 === 'string') base.额外模型解析配置.模型名称 = extra.模型名称.trim().slice(0, 120);
           if (typeof extra.启用自动请求 === 'boolean') base.额外模型解析配置.启用自动请求 = extra.启用自动请求;
           const cnt = Number(extra.请求次数);
           if (Number.isInteger(cnt) && cnt >= 1 && cnt <= 10) base.额外模型解析配置.请求次数 = cnt;
@@ -426,6 +437,103 @@
         }
       } catch (_) { /* 忽略格式损坏的 [config_override] 条目 */ }
       return base;
+    }
+
+    function mvuExtraModelEndpoint(eff) {
+      const extra = (eff && eff.额外模型解析配置 && typeof eff.额外模型解析配置 === 'object')
+        ? eff.额外模型解析配置
+        : {};
+      if (String(extra.模型来源 || '') === '自定义') {
+        return {
+          source: 'custom',
+          base_url: String(extra.api地址 || '').trim(),
+          model: String(extra.模型名称 || '').trim(),
+          provider: '',
+          api_protocol: String(extra.接口协议 || 'auto').trim().toLowerCase() || 'auto',
+        };
+      }
+      return { source: 'same', model: String(extra.模型名称 || '').trim() };
+    }
+
+    async function renderMvuRuleChunks(card, session, prevVars) {
+      const wbSnap = worldbookSnapshotFor(card);
+      let primary = wbSnap && wbSnap.primaryName && wbSnap.booksByName
+        ? wbSnap.booksByName[wbSnap.primaryName]
+        : [];
+      if ((!Array.isArray(primary) || !primary.length) && card && card.data
+        && card.data.character_book && Array.isArray(card.data.character_book.entries)) {
+        primary = card.data.character_book.entries;
+      }
+      const raw = [];
+      if (Array.isArray(primary)) {
+        for (const entry of primary) {
+          if (!entry || entry.enabled === false || entry.disable === true) continue;
+          const title = String(entry.name || entry.comment || '');
+          if (!/\[mvu_update\]/i.test(title)) continue;
+          const body = String(entry.content || '').trim();
+          if (body) raw.push({ title, body });
+        }
+      }
+      const fallback = () => {
+        const out = [];
+        let len = 0;
+        for (const item of raw) {
+          if (len >= 48000) break;
+          const piece = item.body.slice(0, Math.max(0, 48000 - len));
+          out.push(`### ${item.title}\n${piece}`);
+          len += piece.length;
+        }
+        return out;
+      };
+      if (!raw.length) return [];
+      const sandbox = T.templateSandbox;
+      if (!sandbox || typeof sandbox.renderMessages !== 'function') return fallback();
+      try {
+        const msgs = Array.isArray(session.messages) ? session.messages : [];
+        const userName = userDisplayName(card, session);
+        const charName = (card && card.data && card.data.name) || '角色';
+        const visible = msgs.map((m, idx) => ({
+          message_id: idx,
+          role: (m && m.role) || 'assistant',
+          name: (m && m.name) || ((m && m.role === 'user') ? userName : charName),
+          content: activeMessageContent(m),
+        }));
+        const vars = prevVars || (session.chat_metadata && session.chat_metadata.variables) || {};
+        const ctx = {
+          char: charName,
+          user: userName,
+          lastMessageId: Math.max(0, msgs.length - 1),
+          lastMessage: visible.length ? visible[visible.length - 1].content : '',
+          lastUserMessage: ([...visible].reverse().find((m) => m.role === 'user') || {}).content || '',
+          lastCharMessage: ([...visible].reverse().find((m) => m.role === 'assistant') || {}).content || '',
+          is_group: false,
+          messages: visible,
+          chat_metadata: session.chat_metadata || {},
+          chatVariables: vars,
+          globalVariables: (session.chat_metadata && session.chat_metadata.global_variables) || {},
+          messageVariables: vars,
+          mvuSettings: resolveMvuEffectiveSettings(card, session),
+        };
+        const rendered = await sandbox.renderMessages(
+          raw.map((item) => ({ role: 'user', content: item.body })),
+          ctx,
+          { dryRun: true, timeoutMs: 4000 }
+        );
+        const bodies = Array.isArray(rendered && rendered.messages) ? rendered.messages : [];
+        const final = [];
+        let len = 0;
+        for (let i = 0; i < raw.length; i += 1) {
+          if (len >= 48000) break;
+          const text = String((bodies[i] && bodies[i].content) || '').trim();
+          if (!text) continue;
+          const piece = text.slice(0, Math.max(0, 48000 - len));
+          final.push(`### ${raw[i].title}\n${piece}`);
+          len += piece.length;
+        }
+        return final.length ? final : fallback();
+      } catch (_) {
+        return fallback();
+      }
     }
 
     function buildThSnapshot(card, session, currentIndex) {
@@ -2088,6 +2196,7 @@
           preset: activePreset(),
           regexScripts: collectRegexScripts(card),
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+          mvuSettings: resolveMvuEffectiveSettings(card, session),
         });
       }
       let ctxRefreshSeq = 0;
@@ -2945,6 +3054,7 @@
           preset: activePreset(),
           regexScripts: collectRegexScripts(card),
           extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+          mvuSettings: resolveMvuEffectiveSettings(card, session),
         });
         if (genCtrl.signal.aborted || isStale()) return;
         if (req.context && req.context.ejs && req.context.ejs.failed > 0) {
@@ -3268,6 +3378,20 @@
               statusEl.textContent = aborted ? '已停止生成' : 'Enter 发送 · Shift+Enter 换行';
             }
             refreshContextBar();
+            if (!aborted && !wasEmpty && iframeBridgeHandlers && typeof iframeBridgeHandlers.onRpc === 'function') {
+              const eff = resolveMvuEffectiveSettings(card, session);
+              if (eff.更新方式 === '额外模型解析' && eff.额外模型解析配置 && eff.额外模型解析配置.启用自动请求) {
+                try {
+                  if (statusEl) statusEl.textContent = '正在用额外模型解析变量…';
+                  state.mvuAutoFloorIndex = typeof doneIdx === 'number' && doneIdx >= 0 ? doneIdx : session.messages.length - 1;
+                  await iframeBridgeHandlers.onRpc('mvuRetryExtraModel', { auto: true });
+                } catch (err) {
+                  showStageToast(`额外模型解析失败：${(err && err.message) || err}`, 'warning', 'MVU');
+                } finally {
+                  if (state && typeof state === 'object') delete state.mvuAutoFloorIndex;
+                }
+              }
+            }
           },
           async onError(err) {
             if (isStale()) return;
@@ -3428,6 +3552,7 @@
             preset: activePreset(),
             regexScripts: collectRegexScripts(card),
             extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+            mvuSettings: resolveMvuEffectiveSettings(card, session),
           });
           if (genCtrl.signal.aborted || isStale()) return;
           if (req.context?.overBudget) {
@@ -3509,6 +3634,20 @@
                   activeSpriteApi.syncFromMessage(idx);
                 }
                 refreshContextBar();
+                if (!aborted && iframeBridgeHandlers && typeof iframeBridgeHandlers.onRpc === 'function') {
+                  const eff = resolveMvuEffectiveSettings(card, session);
+                  if (eff.更新方式 === '额外模型解析' && eff.额外模型解析配置 && eff.额外模型解析配置.启用自动请求) {
+                    try {
+                      if (statusEl) statusEl.textContent = '正在用额外模型解析变量…';
+                      state.mvuAutoFloorIndex = idx;
+                      await iframeBridgeHandlers.onRpc('mvuRetryExtraModel', { auto: true });
+                    } catch (err) {
+                      showStageToast(`额外模型解析失败：${(err && err.message) || err}`, 'warning', 'MVU');
+                    } finally {
+                      if (state && typeof state === 'object') delete state.mvuAutoFloorIndex;
+                    }
+                  }
+                }
               } else {
                 targetMsg.content = baseText;
                 targetMsg.swipes[swipeIdx] = baseText;
@@ -3688,8 +3827,9 @@
       });
 
       // 注册沙盒 iframe 的 TavernHelper 变量写回与 triggerSlash 父页面回调
+      let iframeBridgeHandlers = null;
       if (regexRenderer && typeof regexRenderer.setIframeBridgeHandlers === 'function') {
-        regexRenderer.setIframeBridgeHandlers({
+        iframeBridgeHandlers = {
           onScriptButtonsChanged(buttons) {
             state.scriptButtons = Array.isArray(buttons) ? buttons.filter(button => button.visible !== false) : [];
             if (persistentExtMenu) {
@@ -4238,8 +4378,16 @@
               }
               const msgs = Array.isArray(session.messages) ? session.messages : [];
               let floorIdx = -1;
-              for (let i = msgs.length - 1; i >= 1; i -= 1) {
-                if (msgs[i] && msgs[i].role === 'assistant') { floorIdx = i; break; }
+              const requestedFloorRaw = state && state.mvuAutoFloorIndex;
+              if (state && typeof state === 'object') delete state.mvuAutoFloorIndex;
+              const requestedFloor = Number(requestedFloorRaw);
+              if (Number.isInteger(requestedFloor) && requestedFloor >= 1 && requestedFloor < msgs.length
+                && msgs[requestedFloor] && msgs[requestedFloor].role === 'assistant') {
+                floorIdx = requestedFloor;
+              } else {
+                for (let i = msgs.length - 1; i >= 1; i -= 1) {
+                  if (msgs[i] && msgs[i].role === 'assistant') { floorIdx = i; break; }
+                }
               }
               if (floorIdx < 1) {
                 const msg = '没有可解析的助手回复楼层';
@@ -4256,24 +4404,9 @@
               const rawContent = activeMessageContent(targetMsg);
               const cleanBody = rawContent.replace(/<UpdateVariable>[\s\S]*?(?:<\/UpdateVariable>|$)/gi, '').trim();
               const prevVars = getFloorVariablesBefore(session, floorIdx);
-              const wbSnap = worldbookSnapshotFor(card);
-              const primary = wbSnap && wbSnap.primaryName && wbSnap.booksByName
-                ? wbSnap.booksByName[wbSnap.primaryName]
+              const ruleChunks = typeof renderMvuRuleChunks === 'function'
+                ? await renderMvuRuleChunks(card, session, prevVars)
                 : [];
-              const ruleChunks = [];
-              let ruleLen = 0;
-              if (Array.isArray(primary)) {
-                for (const entry of primary) {
-                  if (!entry || entry.enabled === false) continue;
-                  const title = String(entry.name || entry.comment || '');
-                  if (!/\[mvu_update\]/i.test(title)) continue;
-                  const body = String(entry.content || '').trim();
-                  if (!body || ruleLen >= 16000) continue;
-                  const piece = body.slice(0, Math.max(0, 16000 - ruleLen));
-                  ruleChunks.push(`### ${title}\n${piece}`);
-                  ruleLen += piece.length;
-                }
-              }
               const mvuGuard = (typeof globalThis !== 'undefined' && globalThis.VeyraTheater
                 && globalThis.VeyraTheater.promptPipeline && globalThis.VeyraTheater.promptPipeline.MVU_PATH_GUARD) || '';
               const sysPrompt = '你是变量更新解析器。请严格根据规则与当前状态，从本轮剧情中提取变量变化，只输出 <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>，不要输出解释或剧情。'
@@ -4296,6 +4429,7 @@
                 max_tokens: Number((state.config && state.config.max_tokens) || 2048),
               };
               if (overrideModel) reqSampling.model = overrideModel;
+              const endpoint = typeof mvuExtraModelEndpoint === 'function' ? mvuExtraModelEndpoint(eff) : undefined;
               let extraOut = '';
               let updated = null;
               let lastErr = null;
@@ -4309,6 +4443,7 @@
                       { role: 'user', content: usrPrompt },
                     ],
                     sampling: reqSampling,
+                    endpoint,
                   });
                   const candidate = varUtils.applyUpdateVariableBlock(prevVars, String(extraOut || ''));
                   if (candidate && candidate.applied) {
@@ -4383,7 +4518,8 @@
             }
             return undefined;
           },
-        });
+        };
+        regexRenderer.setIframeBridgeHandlers(iframeBridgeHandlers);
       }
 
       const reloadScBtn = document.getElementById('thReloadScripts');
@@ -5799,6 +5935,49 @@
       }
 
       const useComp = offlineMode ? false : (cfg.use_companion_api !== false);
+      const mvuCfg = (cfg.mvu_settings && typeof cfg.mvu_settings === 'object') ? cfg.mvu_settings : {};
+      const mvuExtraCfg = (mvuCfg.额外模型解析配置 && typeof mvuCfg.额外模型解析配置 === 'object') ? mvuCfg.额外模型解析配置 : {};
+      const mvuModeExtra = mvuCfg.更新方式 === '额外模型解析';
+      const mvuSource = mvuExtraCfg.模型来源 === '自定义' ? '自定义' : '与插头相同';
+      const mvuProtocol = ['auto', 'openai', 'anthropic', 'gemini'].includes(String(mvuExtraCfg.接口协议 || 'auto').trim().toLowerCase())
+        ? String(mvuExtraCfg.接口协议 || 'auto').trim().toLowerCase()
+        : 'auto';
+      const mvuExtraCardHtml = '<div class="form-card">' +
+        '<h3 class="sub">MVU 变量更新</h3>' +
+        '<p class="muted">默认由主模型在回复中输出变量更新；也可以开启额外模型解析，每轮剧情结束后再请求一次模型来更新变量。自定义模型使用独立 API 地址、密钥与协议，密钥只保存在本机。</p>' +
+        `<label class="check-inline"><input type="checkbox" id="thMvuExtra"${mvuModeExtra ? ' checked' : ''} />启用额外模型解析（每轮剧情后单独更新变量）</label>` +
+        `<div id="thMvuExtraBox"${mvuModeExtra ? '' : ' hidden'}>` +
+          '<div class="form-grid">' +
+            '<label>额外模型来源<select id="thMvuSource">' +
+              `<option value="与插头相同"${mvuSource === '与插头相同' ? ' selected' : ''}>与主 API 相同</option>` +
+              `<option value="自定义"${mvuSource === '自定义' ? ' selected' : ''}>自定义 API</option>` +
+            '</select></label>' +
+            `<label>额外模型名称<input type="text" id="thMvuModel" value="${esc(mvuExtraCfg.模型名称 || '')}" placeholder="留空沿用主模型" /></label>` +
+          '</div>' +
+          `<div id="thMvuCustomBox"${mvuSource === '自定义' ? '' : ' hidden'}>` +
+            '<div class="form-grid">' +
+              `<label>API 地址<input type="text" id="thMvuBase" value="${esc(mvuExtraCfg.api地址 || '')}" placeholder="https://api.example.com/v1" /></label>` +
+              `<label><span>API Key（<span id="thMvuKeyHint">${cfg.has_mvu_api_key ? `已保存 ${esc(cfg.mvu_api_key_masked || '')}` : '未设置'}</span>）</span><input type="password" id="thMvuKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
+              '<label>接口协议<select id="thMvuProtocol">' +
+                `<option value="auto"${mvuProtocol === 'auto' ? ' selected' : ''}>自动识别</option>` +
+                `<option value="openai"${mvuProtocol === 'openai' ? ' selected' : ''}>OpenAI 兼容</option>` +
+                `<option value="anthropic"${mvuProtocol === 'anthropic' ? ' selected' : ''}>Anthropic 原生（Claude）</option>` +
+                `<option value="gemini"${mvuProtocol === 'gemini' ? ' selected' : ''}>Gemini 原生</option>` +
+              '</select></label>' +
+            '</div>' +
+          '</div>' +
+          '<div class="form-actions" style="flex-wrap:wrap">' +
+            `<label>请求次数（1-10）<input type="number" id="thMvuRetries" min="1" max="10" step="1" value="${esc(mvuExtraCfg.请求次数 ?? 3)}" /></label>` +
+            `<label class="check-inline"><input type="checkbox" id="thMvuAuto"${mvuExtraCfg.启用自动请求 !== false ? ' checked' : ''} />每轮回复后自动解析变量</label>` +
+          '</div>' +
+        '</div>' +
+        '<div class="form-actions">' +
+          '<button type="button" class="primary" id="thMvuSave">保存 MVU 设置</button>' +
+          '<button type="button" class="th-btn-sm" id="thMvuTest">测试额外模型</button>' +
+          '<span class="status" id="thMvuStatus"></span>' +
+        '</div>' +
+        '<div class="th-api-test-box" id="thMvuTestBox" hidden></div>' +
+      '</div>';
       const savedPcUrl = (offlineMode && T.offline && T.offline.getSavedPcServerUrl)
         ? await T.offline.getSavedPcServerUrl()
         : '';
@@ -6017,6 +6196,7 @@
             '</div>' +
             '<div class="th-api-test-box" id="thCfgApiTestBox" hidden></div>' +
           '</div>' +
+          mvuExtraCardHtml +
         '</div>' +
 
         // ── 页签 2：预设 ──
@@ -6723,6 +6903,7 @@
                   preset: activePreset(),
                   regexScripts: collectRegexScripts(activeCard),
                   extensionPrompts: stCompat ? stCompat.getExtensionPrompts() : [],
+                  mvuSettings: resolveMvuEffectiveSettings(activeCard, activeSess),
                 });
               } catch (_) { previewReq = null; }
             }
@@ -8297,6 +8478,149 @@
           } finally {
             apiTestBtn.disabled = false;
             apiTestBtn.textContent = prevLabel;
+          }
+        };
+      }
+      const mvuExtraToggle = document.getElementById('thMvuExtra');
+      const mvuExtraBox = document.getElementById('thMvuExtraBox');
+      const mvuSourceSelect = document.getElementById('thMvuSource');
+      const mvuCustomBox = document.getElementById('thMvuCustomBox');
+      const syncMvuUi = () => {
+        if (mvuExtraBox && mvuExtraToggle) mvuExtraBox.hidden = !mvuExtraToggle.checked;
+        if (mvuCustomBox && mvuSourceSelect) mvuCustomBox.hidden = mvuSourceSelect.value !== '自定义';
+      };
+      if (mvuExtraToggle) mvuExtraToggle.onchange = syncMvuUi;
+      if (mvuSourceSelect) mvuSourceSelect.onchange = syncMvuUi;
+      syncMvuUi();
+      const mvuStatusEl = document.getElementById('thMvuStatus');
+      const mvuSaveBtn = document.getElementById('thMvuSave');
+      if (mvuSaveBtn) {
+        mvuSaveBtn.onclick = async () => {
+          const val = (id) => {
+            const el = document.getElementById(id);
+            return el ? String(el.value || '').trim() : '';
+          };
+          const mode = mvuExtraToggle && mvuExtraToggle.checked ? '额外模型解析' : '随AI输出';
+          const source = mvuSourceSelect ? mvuSourceSelect.value : '与插头相同';
+          const baseUrl = val('thMvuBase');
+          const modelName = val('thMvuModel');
+          const keyInput = document.getElementById('thMvuKey');
+          const newKey = keyInput ? String(keyInput.value || '').trim() : '';
+          if (mode === '额外模型解析' && source === '自定义') {
+            if (!baseUrl) {
+              if (mvuStatusEl) { mvuStatusEl.className = 'status err'; mvuStatusEl.textContent = '请填写额外模型 API 地址'; }
+              return;
+            }
+            if (!modelName) {
+              if (mvuStatusEl) { mvuStatusEl.className = 'status err'; mvuStatusEl.textContent = '请填写额外模型名称'; }
+              return;
+            }
+            if (!newKey && !(state.config && state.config.has_mvu_api_key)) {
+              if (mvuStatusEl) { mvuStatusEl.className = 'status err'; mvuStatusEl.textContent = '请填写额外模型 API Key'; }
+              return;
+            }
+          }
+          const retriesEl = document.getElementById('thMvuRetries');
+          const retryRaw = retriesEl ? Number(retriesEl.value) : 3;
+          const retries = Number.isFinite(retryRaw) ? Math.max(1, Math.min(10, Math.trunc(retryRaw))) : 3;
+          const autoEl = document.getElementById('thMvuAuto');
+          const payload = {
+            mvu_settings: {
+              更新方式: mode,
+              额外模型解析配置: {
+                模型来源: source === '自定义' ? '自定义' : '与插头相同',
+                api地址: baseUrl,
+                接口协议: val('thMvuProtocol') || 'auto',
+                模型名称: modelName,
+                启用自动请求: autoEl ? Boolean(autoEl.checked) : true,
+                请求次数: retries,
+              },
+            },
+          };
+          if (newKey) payload.mvu_api_key = newKey;
+          if (mvuSaveBtn) mvuSaveBtn.disabled = true;
+          if (mvuStatusEl) { mvuStatusEl.className = 'status'; mvuStatusEl.textContent = '保存中…'; }
+          try {
+            const saved = await storage().saveConfig(payload);
+            state.config = saved || state.config;
+            if (keyInput) keyInput.value = '';
+            const hint = document.getElementById('thMvuKeyHint');
+            if (hint) {
+              hint.textContent = state.config && state.config.has_mvu_api_key
+                ? `已保存 ${state.config.mvu_api_key_masked || ''}`
+                : '未设置';
+            }
+            if (mvuStatusEl) { mvuStatusEl.className = 'status ok'; mvuStatusEl.textContent = 'MVU 设置已保存'; }
+          } catch (err) {
+            if (mvuStatusEl) { mvuStatusEl.className = 'status err'; mvuStatusEl.textContent = `保存失败：${(err && err.message) || err}`; }
+          } finally {
+            if (mvuSaveBtn) mvuSaveBtn.disabled = false;
+          }
+        };
+      }
+      const mvuTestBtn = document.getElementById('thMvuTest');
+      const mvuTestBox = document.getElementById('thMvuTestBox');
+      if (mvuTestBtn && mvuTestBox) {
+        mvuTestBtn.onclick = async () => {
+          if (!storage() || typeof storage().testConnection !== 'function') {
+            mvuTestBox.hidden = false;
+            mvuTestBox.className = 'th-api-test-box is-err';
+            mvuTestBox.textContent = '当前环境不支持测试连接';
+            return;
+          }
+          const val = (id) => {
+            const el = document.getElementById(id);
+            return el ? String(el.value || '').trim() : '';
+          };
+          const source = mvuSourceSelect ? mvuSourceSelect.value : '与插头相同';
+          const modelName = val('thMvuModel');
+          const keyInput = document.getElementById('thMvuKey');
+          const newKey = keyInput ? String(keyInput.value || '').trim() : '';
+          let payload;
+          if (source === '自定义') {
+            const baseUrl = val('thMvuBase');
+            if (!baseUrl) {
+              mvuTestBox.hidden = false;
+              mvuTestBox.className = 'th-api-test-box is-err';
+              mvuTestBox.textContent = '请先填写额外模型 API 地址';
+              return;
+            }
+            payload = {
+              use_companion_api: false,
+              base_url: baseUrl,
+              api_key: newKey,
+              key_source: newKey ? '' : 'mvu',
+              model: modelName,
+              provider: '',
+              api_protocol: val('thMvuProtocol') || 'auto',
+            };
+          } else {
+            payload = {
+              use_companion_api: offlineMode ? false : (state.config && state.config.use_companion_api !== false),
+              base_url: '',
+              api_key: '',
+              model: modelName,
+              provider: (state.config && state.config.provider) || '',
+              api_protocol: (state.config && state.config.api_protocol) || 'auto',
+            };
+          }
+          const prevLabel = mvuTestBtn.textContent;
+          mvuTestBtn.disabled = true;
+          mvuTestBtn.textContent = '测试中…';
+          try {
+            const res = await storage().testConnection(payload);
+            mvuTestBox.hidden = false;
+            mvuTestBox.className = `th-api-test-box ${res && res.ok ? 'is-ok' : 'is-err'}`;
+            mvuTestBox.textContent = res && res.ok
+              ? `连接成功${res.status ? `（HTTP ${res.status}，${res.elapsed_ms || 0}ms）` : ''}`
+              : `连接失败：${(res && res.error) || '未知错误'}`;
+          } catch (err) {
+            mvuTestBox.hidden = false;
+            mvuTestBox.className = 'th-api-test-box is-err';
+            mvuTestBox.textContent = `连接失败：${(err && err.message) || err}`;
+          } finally {
+            mvuTestBtn.disabled = false;
+            mvuTestBtn.textContent = prevLabel;
           }
         };
       }

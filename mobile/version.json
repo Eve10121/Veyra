@@ -1,5 +1,5 @@
 {
-    "versionCode":  172,
+    "versionCode":  173,
     "versionName":  "0.4.19",
-    "notes":  "为 MVU 变量更新增加 JSONPatch 路径约束，减少模型写错路径"
+    "notes":  "新增 MVU 额外变量更新模型：单独 API/密钥/协议、自动解析与提示词模式切换"
 }

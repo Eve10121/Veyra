@@ -456,7 +456,7 @@
     const candidates = collectEntries(opts.books, opts.card, {
       skipEmbedded,
       characterStrategy: opts.characterStrategy,
-    });
+    }).filter((e) => !(opts.skipMvuUpdate === true && /\[mvu_update\]/i.test(String((e && e.name) || ''))));
     const { events, active, prefix } = timedState(messages, candidates, opts.state);
     const diagnostics = [];
     const pending = new Set(candidates);

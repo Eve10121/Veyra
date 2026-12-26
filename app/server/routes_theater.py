@@ -352,6 +352,7 @@ def chat_complete(handler) -> None:
     body = read_json(handler)
     messages = body.get("messages")
     sampling = body.get("sampling") if isinstance(body.get("sampling"), dict) else {}
+    endpoint = body.get("endpoint") if isinstance(body.get("endpoint"), dict) else None
     if not isinstance(messages, list) or not messages:
         json_reply(handler, {"ok": False, "error": "messages 不能为空"}, status=400)
         return
@@ -360,6 +361,7 @@ def chat_complete(handler) -> None:
             messages,
             sampling,
             bridge=getattr(handler, "bridge", None),
+            endpoint=endpoint,
         )
     except ValueError as exc:
         json_reply(handler, {"ok": False, "error": str(exc)}, status=400)

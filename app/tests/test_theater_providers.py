@@ -58,6 +58,35 @@ def test_protocol_resolution_keeps_openai_compatible_gateways():
     assert theater_providers.resolve_protocol("https://anthropic.com.evil.example/v1", "", "auto") == "openai"
     assert theater_providers.resolve_protocol("https://notanthropic.com/v1", "", "auto") == "openai"
     assert theater_providers.resolve_protocol("https://generativelanguage.googleapis.com.evil.example", "", "auto") == "openai"
+    with _isolated("theater_mvu_extra_endpoint"):
+        theater.save_config({
+            "use_companion_api": False,
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "main-model",
+            "api_key": "sk-main",
+            "mvu_api_key": "sk-mvu",
+            "mvu_settings": {
+                "更新方式": "额外模型解析",
+                "额外模型解析配置": {
+                    "模型来源": "自定义",
+                    "api地址": "https://api.example.com/v1",
+                    "接口协议": "openai",
+                    "模型名称": "mvu-model",
+                },
+            },
+        })
+        custom = theater._resolve_extra_model_endpoint({
+            "source": "custom",
+            "base_url": "https://api.example.com/v1",
+            "model": "mvu-model",
+            "api_protocol": "openai",
+        })
+        assert custom["base_url"] == "https://api.example.com/v1"
+        assert custom["api_key"] == "sk-mvu"
+        assert custom["model"] == "mvu-model"
+        same = theater._resolve_extra_model_endpoint({"source": "same", "model": "alt-model"})
+        assert same["api_key"] == "sk-main"
+        assert same["model"] == "alt-model"
 
 
 def test_anthropic_native_stream_tools_thinking_and_request_body():

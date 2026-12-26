@@ -1411,3 +1411,38 @@ def test_world_info_config_validation_and_sync_fields():
         exported = theater.export_mobile_api_config()
         assert exported["world_info_budget"] == 100
         assert exported["world_info_use_global_budget"] is True
+
+        theater.save_config({"api_key": "sk-main-key"})
+        cfg = theater.save_config({
+            "mvu_settings": {
+                "更新方式": "额外模型解析",
+                "额外模型解析配置": {
+                    "模型来源": "自定义",
+                    "api地址": "https://example.com/v1",
+                    "接口协议": "gemini",
+                    "模型名称": "mvu-model",
+                    "启用自动请求": False,
+                    "请求次数": 99,
+                },
+            },
+            "mvu_api_key": "sk-mvu-secret",
+        })
+        assert cfg["mvu_settings"]["更新方式"] == "额外模型解析"
+        extra = cfg["mvu_settings"]["额外模型解析配置"]
+        assert extra["模型来源"] == "自定义"
+        assert extra["api地址"] == "https://example.com/v1"
+        assert extra["接口协议"] == "gemini"
+        assert extra["模型名称"] == "mvu-model"
+        assert extra["启用自动请求"] is False
+        assert extra["请求次数"] == 10
+        assert cfg["has_mvu_api_key"] is True
+        assert "mvu_api_key" not in cfg
+        assert "sk-mvu-secret" not in json.dumps(cfg, ensure_ascii=False)
+        secrets = theater._load_secret()
+        assert secrets["api_key"] == "sk-main-key"
+        assert secrets["mvu_api_key"] == "sk-mvu-secret"
+        diff = theater.compute_sync_diff({})
+        assert diff["pc_config"]["mvu_settings"]["更新方式"] == "额外模型解析"
+        exported = theater.export_mobile_api_config()
+        assert exported["mvu_settings"]["额外模型解析配置"]["模型名称"] == "mvu-model"
+        assert exported["mvu_api_key"] == "sk-mvu-secret"

@@ -26,6 +26,34 @@
     '3. 对象的键名（任务名、额外目标名、联系人名等）必须从当前变量 JSON 原样复制，禁止改写成近义词或简称。\n' +
     '4. 写 JSONPatch 前先核对当前变量 JSON 的实际层级；不确定就少改并保持原结构。';
 
+  function applyMvuModeToPreset(preset, mvuSettings) {
+    if (!preset || typeof preset !== 'object' || !Array.isArray(preset.prompt_order)) return preset;
+    const mode = String((mvuSettings && mvuSettings.更新方式) || '随AI输出');
+    const extraMode = mode === '额外模型解析';
+    const prompts = Array.isArray(preset.prompts) ? preset.prompts : [];
+    const inlineIds = new Set();
+    const extraIds = new Set();
+    for (const prompt of prompts) {
+      if (!prompt || typeof prompt !== 'object') continue;
+      const id = String(prompt.identifier || prompt.id || '').trim();
+      if (!id) continue;
+      const name = String(prompt.name || '');
+      const content = String(prompt.content || '');
+      if (/额外模型解析/.test(name) && /变量外部解析规则|外部模型/.test(content)) extraIds.add(id);
+      if (/随AI输出/.test(name) || /正文后变量更新模式/.test(content)) inlineIds.add(id);
+    }
+    if (!inlineIds.size && !extraIds.size) return preset;
+    const patchList = (list) => list.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      if (Array.isArray(item.order)) return Object.assign({}, item, { order: patchList(item.order) });
+      if (!item.identifier) return item;
+      if (inlineIds.has(item.identifier)) return Object.assign({}, item, { enabled: !extraMode });
+      if (extraIds.has(item.identifier)) return Object.assign({}, item, { enabled: extraMode });
+      return item;
+    });
+    return Object.assign({}, preset, { prompt_order: patchList(preset.prompt_order) });
+  }
+
   function appendMvuPathGuard(messages, budget, generationType) {
     if (String(generationType || 'normal').trim().toLowerCase() === 'impersonate') return;
     const list = Array.isArray(messages) ? messages : [];
@@ -262,6 +290,10 @@
     const cardData = (card.data && typeof card.data === 'object') ? card.data : card;
     const session = opts.session || {};
     const settings = opts.settings || {};
+    const mvuSettings = (opts.mvuSettings && typeof opts.mvuSettings === 'object')
+      ? opts.mvuSettings
+      : ((settings.mvu_settings && typeof settings.mvu_settings === 'object') ? settings.mvu_settings : null);
+    const skipMvuUpdate = Boolean(mvuSettings && String(mvuSettings.更新方式 || '') === '额外模型解析');
 
     const charName = String(cardData.name || '角色').trim() || '角色';
     const userName = String(
@@ -459,6 +491,7 @@
           characterStrategy: Number.isFinite(Number(settings.world_info_character_strategy))
             ? Number(settings.world_info_character_strategy)
             : 1,
+          skipMvuUpdate,
           scanData,
           originalBudget: useGlobalBudget ? tokenBudget : undefined,
           random: opts.random,
@@ -594,7 +627,7 @@
           historyMessages.push({ role, content, name: msg.name, force_avatar: msg.force_avatar, extra: msg.extra, swipe_id: msg.swipe_id });
         }
         const built = presetEngine.buildMessagesWithPreset({
-          preset: presetObj,
+          preset: applyMvuModeToPreset(presetObj, mvuSettings),
           card,
           cardId: String(card.id || ''),
           historyMessages,
@@ -834,6 +867,9 @@
       chatVariables: (meta.variables && typeof meta.variables === 'object') ? meta.variables : {},
       globalVariables: (meta.global_variables && typeof meta.global_variables === 'object') ? meta.global_variables : {},
       messageVariables: msgVars,
+      mvuSettings: (opts.mvuSettings && typeof opts.mvuSettings === 'object')
+        ? opts.mvuSettings
+        : ((settings.mvu_settings && typeof settings.mvu_settings === 'object') ? settings.mvu_settings : null),
     };
 
     const ejsRes = await sandbox.renderMessages(req.messages, sandboxCtx, {

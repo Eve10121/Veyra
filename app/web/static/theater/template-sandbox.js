@@ -420,7 +420,9 @@
             const o = (opt && typeof opt === 'object') ? opt : { type: 'chat' };
             const t = String(o.type || 'chat').toLowerCase();
             if (t === 'extension' && String(o.extension_id || '') === 'mvu_settings') {
-              return { 更新方式: '随AI输出' };
+              return ctx.mvuSettings && typeof ctx.mvuSettings === 'object'
+                ? Object.assign({ 更新方式: '随AI输出' }, __clone(ctx.mvuSettings))
+                : { 更新方式: '随AI输出' };
             }
             if (t === 'global') return __clone(globalVars);
             if (t === 'message') return __clone(msgVars);
@@ -608,6 +610,7 @@
       chatVariables: safeClone(c.chatVariables),
       globalVariables: safeClone(c.globalVariables),
       messageVariables: safeClone(c.messageVariables),
+      mvuSettings: (c.mvuSettings && typeof c.mvuSettings === 'object') ? safeClone(c.mvuSettings) : null,
     };
   }
 

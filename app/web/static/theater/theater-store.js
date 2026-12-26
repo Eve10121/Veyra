@@ -238,7 +238,15 @@
         return rid;
       },
 
-      async complete({ messages, sampling, requestId }) {
+      async complete({ messages, sampling, requestId, endpoint }) {
+        if (endpoint && typeof endpoint === 'object') {
+          const res = await requestJson('/api/theater/chat/complete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messages, sampling, request_id: requestId || '', endpoint }),
+          });
+          return String((res && res.text) || '');
+        }
         return new Promise((resolve, reject) => {
           let settled = false;
           let acc = '';

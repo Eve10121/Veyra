@@ -43,6 +43,22 @@ MAX_SESSION_JSON_BYTES = 50 * 1024 * 1024
 MAX_CARD_ASSETS = 64
 MAX_CARD_ASSET_URL_CHARS = 6_000_000  # ~4.5 MB base64 Data URL per asset
 
+def _copy_json(value: Any) -> Any:
+    return json.loads(json.dumps(value, ensure_ascii=False))
+
+
+DEFAULT_MVU_SETTINGS: dict[str, Any] = {
+    "更新方式": "随AI输出",
+    "额外模型解析配置": {
+        "模型来源": "与插头相同",
+        "api地址": "",
+        "接口协议": "auto",
+        "模型名称": "",
+        "启用自动请求": True,
+        "请求次数": 3,
+    },
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "use_companion_api": True,
     "base_url": "",
@@ -68,6 +84,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tavern_scripts_enabled": True,
     "preset_scripts_enabled": True,
     "ejs_enabled": True,
+    "mvu_settings": DEFAULT_MVU_SETTINGS,
     # 世界书高级规则（默认保留 Veyra 旧单书预算行为；全局预算仅显式开启时生效）
     "world_info_use_global_budget": False,
     "world_info_budget": 25,
@@ -444,18 +461,57 @@ def delete_session(session_id: str) -> bool:
 # ── 剧场独立配置与密钥 ───────────────────────────────────────────────────────
 
 
+def _normalize_mvu_settings(raw: Any = None, base: Any = None) -> dict[str, Any]:
+    def apply_layer(target: dict[str, Any], layer: Any) -> None:
+        if not isinstance(layer, dict):
+            return
+        if layer.get("更新方式") in ("随AI输出", "额外模型解析"):
+            target["更新方式"] = str(layer.get("更新方式"))
+        extra = layer.get("额外模型解析配置")
+        if not isinstance(extra, dict):
+            return
+        out = target["额外模型解析配置"]
+        if extra.get("模型来源") in ("与插头相同", "自定义"):
+            out["模型来源"] = str(extra.get("模型来源"))
+        if "api地址" in extra or "base_url" in extra:
+            raw_url = extra.get("api地址") if "api地址" in extra else extra.get("base_url")
+            out["api地址"] = str(raw_url or "").strip()[:300]
+        if "接口协议" in extra or "api_protocol" in extra:
+            raw_proto = extra.get("接口协议") if "接口协议" in extra else extra.get("api_protocol")
+            out["接口协议"] = theater_providers.normalize_protocol(raw_proto)
+        if "模型名称" in extra:
+            out["模型名称"] = str(extra.get("模型名称") or "").strip()[:120]
+        if isinstance(extra.get("启用自动请求"), bool):
+            out["启用自动请求"] = bool(extra.get("启用自动请求"))
+        if "请求次数" in extra:
+            try:
+                cnt = int(extra.get("请求次数"))
+            except (TypeError, ValueError):
+                cnt = 3
+            out["请求次数"] = max(1, min(10, cnt))
+
+    normalized = _copy_json(DEFAULT_MVU_SETTINGS)
+    apply_layer(normalized, base)
+    apply_layer(normalized, raw)
+    return normalized
+
+
 def _load_raw_config() -> dict[str, Any]:
     saved = _read_json_file(_config_file()) or {}
-    merged = dict(DEFAULT_CONFIG)
+    merged = _copy_json(DEFAULT_CONFIG)
     for key, default_val in DEFAULT_CONFIG.items():
         if key in saved and saved[key] is not None:
-            merged[key] = saved[key]
+            merged[key] = _copy_json(saved[key])
+    merged["mvu_settings"] = _normalize_mvu_settings(merged.get("mvu_settings"), DEFAULT_MVU_SETTINGS)
     return merged
 
 
 def _load_secret() -> dict[str, str]:
     saved = _read_json_file(_secret_file()) or {}
-    return {"api_key": str(saved.get("api_key") or "").strip()}
+    return {
+        "api_key": str(saved.get("api_key") or "").strip(),
+        "mvu_api_key": str(saved.get("mvu_api_key") or "").strip(),
+    }
 
 
 def get_config() -> dict[str, Any]:
@@ -466,6 +522,8 @@ def get_config() -> dict[str, Any]:
         **cfg,
         "has_api_key": bool(api_key),
         "api_key_masked": _mask_secret(api_key),
+        "has_mvu_api_key": bool(sec.get("mvu_api_key", "")),
+        "mvu_api_key_masked": _mask_secret(sec.get("mvu_api_key", "")),
     }
 
 
@@ -605,6 +663,10 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg["preset_scripts_enabled"] = bool(payload.get("preset_scripts_enabled"))
     if "ejs_enabled" in payload:
         cfg["ejs_enabled"] = bool(payload.get("ejs_enabled"))
+    if "mvu_settings" in payload:
+        if not isinstance(payload.get("mvu_settings"), dict):
+            raise ValueError("mvu_settings 必须是对象")
+        cfg["mvu_settings"] = _normalize_mvu_settings(payload["mvu_settings"], cfg.get("mvu_settings"))
     for bkey in (
         "world_info_use_global_budget",
         "world_info_recursive",
@@ -663,13 +725,18 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
 
     _atomic_write_json(_config_file(), cfg)
 
-    if "api_key" in payload:
-        raw_key = str(payload.get("api_key") or "").strip()
-        # 传 "__CLEAR__" 时清空，传空字符串时保留原密钥
-        if raw_key == "__CLEAR__":
-            _atomic_write_json(_secret_file(), {"api_key": ""})
-        elif raw_key:
-            _atomic_write_json(_secret_file(), {"api_key": raw_key})
+    if "api_key" in payload or "mvu_api_key" in payload:
+        sec = _load_secret()
+        for payload_key, secret_key in (("api_key", "api_key"), ("mvu_api_key", "mvu_api_key")):
+            if payload_key not in payload:
+                continue
+            raw_key = str(payload.get(payload_key) or "").strip()
+            # 传 "__CLEAR__" 时清空，传空字符串时保留原密钥
+            if raw_key == "__CLEAR__":
+                sec[secret_key] = ""
+            elif raw_key:
+                sec[secret_key] = raw_key
+        _atomic_write_json(_secret_file(), sec)
 
     return get_config()
 
@@ -1224,6 +1291,7 @@ def compute_sync_diff(payload: dict[str, Any]) -> dict[str, Any]:
             "world_info_include_names": bool(pc_cfg.get("world_info_include_names", True)),
             "world_info_character_strategy": int(pc_cfg.get("world_info_character_strategy", 1) or 0),
             "world_info_overflow_alert": bool(pc_cfg.get("world_info_overflow_alert", False)),
+            "mvu_settings": _normalize_mvu_settings(pc_cfg.get("mvu_settings"), DEFAULT_MVU_SETTINGS),
         },
         "extensions_meta": extensions_meta,
         "server_time": _now_ms(),
@@ -1319,16 +1387,44 @@ def apply_sync_push(payload: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _resolve_extra_model_endpoint(endpoint: Any, bridge: Any = None) -> dict[str, Any]:
+    ep = resolve_endpoint(bridge=bridge)
+    if not isinstance(endpoint, dict):
+        return ep
+    source = str(endpoint.get("source") or "same").strip().lower()
+    model_override = str(endpoint.get("model") or "").strip()
+    if source == "custom":
+        base_url = str(endpoint.get("base_url") or "").strip().rstrip("/")
+        api_key = str(_load_secret().get("mvu_api_key") or "").strip()
+        if not base_url:
+            raise ValueError("请先填写额外模型 API 地址")
+        if not api_key:
+            raise ValueError("请先填写额外模型 API Key")
+        provider = str(endpoint.get("provider") or "").strip()
+        api_protocol = theater_providers.normalize_protocol(endpoint.get("api_protocol") or "auto")
+        ep["base_url"] = base_url
+        ep["api_key"] = api_key
+        ep["provider"] = provider
+        ep["api_protocol"] = api_protocol
+        ep["protocol"] = theater_providers.resolve_protocol(base_url, provider, api_protocol)
+    if model_override:
+        ep["model"] = model_override
+    if not ep.get("model"):
+        raise ValueError("请填写额外模型名称")
+    return ep
+
+
 def complete_once(
     messages: list[dict[str, str]],
     sampling: dict[str, Any] | None = None,
     *,
     bridge: Any = None,
     client_factory: Any = None,
+    endpoint: dict[str, Any] | None = None,
 ) -> str:
     """一次性非流式模型补全（供 ST 兼容层 generateRaw 使用，零工具、零主记忆）。"""
     clean_msgs = _sanitize_messages_for_llm(messages)
-    ep = resolve_endpoint(bridge=bridge)
+    ep = _resolve_extra_model_endpoint(endpoint, bridge=bridge) if isinstance(endpoint, dict) else resolve_endpoint(bridge=bridge)
     if not ep["base_url"] or not ep["model"]:
         raise ValueError("请先在剧场设置或伙伴设置中配置模型与 API 地址")
 
@@ -1423,6 +1519,8 @@ def export_mobile_api_config(bridge: Any = None) -> dict[str, Any]:
         "world_info_include_names": bool(cfg.get("world_info_include_names", True)),
         "world_info_character_strategy": cfg.get("world_info_character_strategy", 1),
         "world_info_overflow_alert": bool(cfg.get("world_info_overflow_alert", False)),
+        "mvu_settings": _normalize_mvu_settings(cfg.get("mvu_settings"), DEFAULT_MVU_SETTINGS),
+        "mvu_api_key": _load_secret().get("mvu_api_key", ""),
     }
 
 
@@ -1435,6 +1533,9 @@ def list_models(payload: dict[str, Any] | None = None, bridge: Any = None) -> di
     cfg = _load_raw_config()
     proxy_mode = str(cfg.get("proxy_mode") or "system").strip()
     proxy_url = str(cfg.get("proxy_url") or "").strip()
+
+    if str(body.get("key_source") or "").strip().lower() == "mvu" and not api_key:
+        api_key = str(_load_secret().get("mvu_api_key") or "").strip()
 
     if use_companion is True or (use_companion is None and not base_url and not api_key):
         ep = resolve_endpoint(bridge=bridge)
@@ -1601,6 +1702,9 @@ def test_connection(payload: dict[str, Any] | None = None, bridge: Any = None) -
     cfg = _load_raw_config()
     proxy_mode = str(cfg.get("proxy_mode") or "system").strip()
     proxy_url = str(cfg.get("proxy_url") or "").strip()
+
+    if str(body.get("key_source") or "").strip().lower() == "mvu" and not api_key:
+        api_key = str(_load_secret().get("mvu_api_key") or "").strip()
 
     if use_companion is True or (use_companion is None and not base_url and not api_key):
         ep = resolve_endpoint(bridge=bridge)
