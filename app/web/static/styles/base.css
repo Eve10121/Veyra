@@ -160,7 +160,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 16px 10px 14px;
+  padding: calc(16px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 10px calc(14px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   border-right: 1px solid var(--line);
   background: linear-gradient(180deg, var(--panel) 0%, var(--bg) 100%);
   backdrop-filter: blur(20px);
@@ -348,7 +348,7 @@ header {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 11px 28px;
+  padding: calc(11px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 28px 11px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
   backdrop-filter: blur(16px);

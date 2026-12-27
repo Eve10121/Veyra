@@ -354,11 +354,13 @@
         'VARIABLE_INITIALIZED:"mag_variable_initialized",' +
         'VARIABLE_UPDATE_STARTED:"mag_variable_update_started",' +
         'VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",' +
+        'BEFORE_MESSAGE_UPDATE:"mag_before_message_update",' +
         'SINGLE_VARIABLE_UPDATED:"mag_single_variable_updated"' +
       '};' +
       'var mvuApi={' +
         'events:events,' +
         'shouldEnable:true,' +
+        'parseMessage:function(text,previous){return rt._invokeMvuAction("mvuParseMessage",{text:text,previous:previous});},' +
         'getMvuData:function(opt){return rt.getVariables(opt||{type:"message"});},' +
         'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});},' +
         'getRecordFromMvuData:function(data,kind){if(!data||typeof data!=="object")return undefined;if(kind==="display")return data.display_data;if(kind==="delta")return data.delta_data;return data.stat_data;},' +
@@ -421,6 +423,121 @@
       }
     }
     return hay.toLowerCase().includes(q.toLowerCase());
+  }
+
+  // 仅在脚本 iframe 内注册真实 Schema，转换函数不跨窗口传输。
+  function installMvuSchema(expectRegistration) {
+    const providers = [];
+    const registerOther = window.registerVariableSchema;
+    const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+    const schemas = () => providers.map(get => get()).map(schema => {
+      if (!schema?.safeParseAsync) throw new Error('注册的 MVU Schema 无法解析');
+      return schema;
+    });
+    window.registerMvuSchema = input => {
+      if (!window.z?.core?.version) throw new Error('本地 Zod 资源未加载，无法校验 MVU 变量');
+      providers.push(typeof input === 'function' ? input : () => input);
+    };
+    window.registerVariableSchema = (schema, options) => {
+      if (options?.type === 'message' && schema?.shape?.stat_data) return window.registerMvuSchema(schema.shape.stat_data);
+      return registerOther?.(schema, options);
+    };
+    window.TavernHelper.registerVariableSchema = window.registerVariableSchema;
+    const unwrap = schema => {
+      for (let n = 0; n < 16; n++) {
+        const def = schema?._zod?.def;
+        if (!def) return null;
+        if (def.type === 'pipe') schema = def.in?._zod?.def?.type === 'transform' ? def.out : def.in;
+        else if (def.innerType) schema = def.innerType;
+        else return def;
+      }
+      return null;
+    };
+    // 逐字段读取显式默认值。旧档其他分支校验失败时也能恢复缺失的叶子。
+    eventOn('veyra_mvu_schema_paths', async request => {
+      if (expectRegistration && !providers.length) throw new Error('角色卡的 MVU 结构脚本尚未注册，请检查脚本日志后重试');
+      if (!providers.length) return;
+      request.registered = true;
+      for (const schema of schemas()) {
+        for (const entry of request.paths) {
+          let def = unwrap(schema);
+          let field, parent;
+          for (const key of entry.keys) {
+            parent = def;
+            if (def?.type === 'object' && def.shape && own(def.shape, key)) field = def.shape[key];
+            else if (def?.type === 'record') field = def.valueType;
+            else { field = def = null; break; }
+            def = unwrap(field);
+          }
+          if (parent?.type === 'object' && field) entry.declared = true;
+          if (entry.missing) {
+            // 明确声明的字段或字典条目才可补写，不让预处理把未知对象变成空值。
+            if (own(entry, 'candidate') && field && ['object','record'].includes(parent?.type)) {
+              const object = entry.candidate !== null && typeof entry.candidate === 'object';
+              const fields = object ? Object.keys(entry.candidate) : [];
+              const known = object ? def?.type === 'object' && fields.length > 0 &&
+                fields.every(k => own(def.shape, k)) : ['string','number','boolean','enum','literal'].includes(def?.type);
+              const name = entry.keys.at(-1);
+              const key = parent.type === 'record' ? await parent.keyType.safeParseAsync(name) : null;
+              const valid = known && (!key || (key.success && key.data === name)) &&
+                (await field.safeParseAsync(entry.candidate)).success;
+              entry.acceptedField = entry.acceptedField !== false && valid;
+            }
+            const type = field?._zod?.def?.type;
+            if (parent?.type === 'object' && (type === 'default' || type === 'prefault')) {
+              const result = await field.safeParseAsync(undefined);
+              if (result.success && result.data !== undefined) {
+                if (own(entry, 'initial') && JSON.stringify(entry.initial) !== JSON.stringify(result.data)) {
+                  throw Error('多个结构声明的默认值不一致');
+                }
+                entry.initial = result.data;
+              }
+            }
+            continue;
+          }
+          // any / unknown 没有限定容器类型，保留世界书或其他作用域的明确声明。
+          if (def && def.type !== 'any' && def.type !== 'unknown') {
+            entry.record = entry.record !== false && def.type === 'record';
+          }
+        }
+      }
+    });
+    // 结构之外的脚本账本不应因 Zod 默认剔除未知键而消失。
+    function mergeParsed(old, parsed) {
+      if (!parsed || typeof parsed !== 'object' || !old || typeof old !== 'object') return parsed;
+      if (Array.isArray(parsed)) return parsed.map((v, i) => mergeParsed(old[i], v));
+      const result = Array.isArray(old) ? {} : { ...old };
+      for (const [key, value] of Object.entries(parsed)) {
+        if (key !== '__proto__') result[key] = mergeParsed(old[key], value);
+      }
+      return result;
+    }
+    eventOn('veyra_mvu_validate', async (request, before) => {
+      if (expectRegistration && !providers.length) throw new Error('角色卡的 MVU 结构脚本尚未注册，请检查脚本日志后重试');
+      for (const schema of schemas()) {
+        request.checked++;
+        const parsed = await schema.safeParseAsync(request.data || {});
+        if (parsed.success) {
+          request.data = mergeParsed(request.data, parsed.data);
+          continue;
+        }
+        const baseline = await schema.safeParseAsync(before || {});
+        const existing = new Set((baseline.error?.issues || []).map(i => JSON.stringify([i.path, i.code, i.message])));
+        for (const issue of parsed.error.issues) {
+          const path = issue.path.map(String);
+          const read = obj => path.reduce((v, key) => v?.[key], obj);
+          const prior = existing.has(JSON.stringify([issue.path, issue.code, issue.message])) &&
+            JSON.stringify(read(before)) === JSON.stringify(read(request.data));
+          request.issues.push({ path, prior, message: issue.message });
+        }
+      }
+    });
+  }
+
+  // 将明确的 registerMvuSchema 具名导入绑定到本地适配器，其他模块沿用原加载方式。
+  function bindLocalMvuSchema(source) {
+    return source.replace(/\bimport\s*\{\s*registerMvuSchema(?:\s+as\s+([$\w]+))?\s*,?\s*\}\s*from\s*(['"])https:\/\/(?:[\w-]+\.)?jsdelivr\.net\/gh\/StageDog\/tavern_resource(?:@[^/'"]+)?\/dist\/util\/mvu_zod\.js(?:\?[^'"]*)?\2\s*;?/gi,
+      (_, alias) => 'const ' + (alias || 'registerMvuSchema') + ' = window.registerMvuSchema;\n');
   }
 
   function buildRunnerSrcdoc(script, options) {
@@ -506,14 +623,18 @@
       '</script>';
 
     // 同卡所有启用脚本按顺序注入同一个 iframe：后一条能看到前一条挂到 window 上的东西（如 Mvu）
+    let expectRegistration = false;
     const bodyTag = scripts.map((sc) => {
       const label = `<script>try{window.__veyraScriptId=${JSON.stringify(String((sc && sc.id) || ''))};window.__veyraScriptName=${JSON.stringify(String((sc && sc.name) || ''))};}catch(_){}</script>`;
       if (opts.nativeMvu !== false && isNativelyHandledMvuScript(sc)) {
         return label + `<script data-veyra-mvu-native>\n${buildNativeMvuBootstrapCode()}\n</script>`;
       }
-      const one = escapeScriptClose((sc && sc.content) || '');
+      const raw = String(sc?.content || '');
+      const bound = bindLocalMvuSchema(raw);
+      if (bound !== raw) expectRegistration = true;
+      const one = escapeScriptClose(bound);
       if (!one.trim()) return '';
-      return label + (needsModuleScript(one)
+      return label + (needsModuleScript(raw)
         ? `<script type="module">\n${one}\n</script>`
         : `<script>\n${one}\n</script>`);
     }).join('\n');
@@ -525,7 +646,9 @@
       lodashTag +
       vueTag +
       yamlTag +
+      (regexRenderer?.buildZodScriptTag?.() || '') +
       bridgeTag +
+      '<script>(' + installMvuSchema.toString() + ')(' + expectRegistration + ');</script>' +
       errTrap +
       '</head><body>' +
       bodyTag +

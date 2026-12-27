@@ -979,11 +979,11 @@ body.rail-mini .shell {
   left: 0;
   z-index: 40;
   width: 58px;
-  padding: 16px 8px;
+  padding: calc(16px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 8px calc(16px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
 .rail.mini:not(.just-collapsed):hover {
   width: var(--rail-w, 192px);
-  padding: 16px 10px;
+  padding: calc(16px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 10px calc(16px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   background: var(--rail-bg);
   box-shadow: 16px 0 40px rgba(15, 23, 42, 0.16);
 }
@@ -1066,11 +1066,11 @@ body.rail-mini .rail-toggle::before {
     left: 0;
     z-index: 40;
     width: 58px;
-    padding: 16px 8px;
+    padding: calc(16px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 8px calc(16px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .rail:hover {
     width: var(--rail-w, 192px);
-    padding: 16px 10px;
+    padding: calc(16px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 10px calc(16px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
     background: var(--rail-bg);
     box-shadow: 16px 0 40px rgba(15, 23, 42, 0.16);
   }
@@ -1090,7 +1090,7 @@ body.rail-mini .rail-toggle::before {
     gap: 0;
   }
   header {
-    padding: 10px 16px;
+    padding: calc(10px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 16px 10px;
   }
   main, .panel {
     padding-left: 16px;

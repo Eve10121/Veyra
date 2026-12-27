@@ -1,5 +1,5 @@
 {
-    "versionCode":  173,
-    "versionName":  "0.4.19",
-    "notes":  "新增 MVU 额外变量更新模型：单独 API/密钥/协议、自动解析与提示词模式切换"
+  "versionCode": 174,
+  "versionName": "0.4.20",
+  "notes": "优化离线剧场 MVU 逐条结算、路径纠错和只读展示字段识别，新增可选 AI 路径确认，修复变量重复统计问题。"
 }

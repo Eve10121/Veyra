@@ -80,6 +80,15 @@
       );
     }
 
+    // 右键/长按只认真正的消息气泡（以及图片附件与系统事件气泡），
+    // 不再把整条 .row 的空白区域都当成消息，否则鼠标移到气泡旁边也会弹出菜单。
+    function messageRowAt(target) {
+      const hit = target && typeof target.closest === 'function'
+        ? target.closest('.bubble, .sysnote, .shot, .attach-thumb')
+        : null;
+      return hit ? hit.closest('.row, .sysnote') : null;
+    }
+
     async function openMsgMenu(row, x, y) {
       if (picking || !row) return;
       if (!row.dataset.id) {
@@ -279,7 +288,7 @@
     }
 
     log.addEventListener('contextmenu', (e) => {
-      const row = e.target.closest('.row, .sysnote');
+      const row = messageRowAt(e.target);
       if (!row) return;
       e.preventDefault();
       hideMsgMenu();
@@ -292,7 +301,7 @@
     };
     log.addEventListener('pointerdown', (e) => {
       if (picking || e.pointerType === 'mouse') return;
-      const row = e.target.closest('.row, .sysnote');
+      const row = messageRowAt(e.target);
       if (!row) return;
       cancelPress();
       pressTimer = setTimeout(() => {

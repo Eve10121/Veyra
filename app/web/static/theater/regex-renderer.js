@@ -1024,31 +1024,47 @@
     };
     // 同步启动所有监听器，保持 makeFirst 的调用顺序。单个失败不跳过其他脚本。
     // 对于 MVU 的 mag_variable_update_ended，按注册顺序串行执行并将脚本原地修改后的 variables 回传父页面落盘。
+    let activeMvuTicket, activeMvuArgs;
+    function stageMessageData(idx, next) {
+      if (!activeMvuArgs || idx !== state.lastMessageId) return;
+      if (activeMvuArgs.context) activeMvuArgs.args[0].variables = next;
+      else activeMvuArgs.args[0] = next;
+    }
     async function _dispatchWithAck(data) {
+      if (data.mvuPhase) activeMvuTicket = data.ticket;
       let ok = true;
       let ranCount = 0;
+      let detail = '';
       let args = [];
       try {
         if (data.snapshot) api._syncSnapshot(data.snapshot);
         args = Array.isArray(data.args) ? data.args : data.payload === undefined ? [] : [data.payload];
+        if (data.mvuPhase && data.event.startsWith('mag_')) {
+          activeMvuArgs = { args, context: data.event === 'mag_before_message_update' };
+        }
         const listeners = (bus.get(data.event) || []).slice();
+        if (data.event === 'mag_variable_initialized') {
+          for (const fn of bus.get('mag_variable_initiailized') || []) if (!listeners.includes(fn)) listeners.push(fn);
+        }
         ranCount = listeners.length;
-        if (data.event === 'mag_variable_update_ended') {
+        if (data.mvuPhase || data.event === 'mag_variable_update_ended') {
           for (const fn of listeners) {
-            try { await fn(...args); } catch (_) { ok = false; }
+            try { await fn(...args); } catch (err) { ok = false; detail ||= String(err?.message || err).slice(0, 240); }
           }
         } else {
           const results = await Promise.allSettled(listeners.map(async fn => fn(...args)));
           ok = results.every(r => r.status === 'fulfilled');
         }
       } finally {
-        const ackMsg = { type: 'veyra-th-event-ack', event: data.event, ticket: data.ticket, ok };
+        const ackMsg = { type: 'veyra-th-event-ack', event: data.event, ticket: data.ticket, ok, detail };
         if (data.returnPayload && ranCount > 0 && args.length > 0 && args[0] && typeof args[0] === 'object') {
           try {
             ackMsg.mutated = true;
-            ackMsg.payload = cloneDeep(args[0]);
-          } catch (_) { /* 忽略不可序列化对象 */ }
+            if (data.mvuPhase) ackMsg.args = cloneDeep(args);
+            else ackMsg.payload = cloneDeep(args[0]);
+          } catch (_) { ackMsg.ok = false; }
         }
+        if (activeMvuTicket === data.ticket) activeMvuTicket = activeMvuArgs = undefined;
         postFn(ackMsg);
       }
     }
@@ -1155,7 +1171,7 @@
 
     const emitVarsToParent = (mode, vars, option) => {
       if (typeof postFn === 'function') {
-        postFn({ type: VARS_MSG_TYPE, mode, vars: cloneDeep(vars), option: option || { type: 'chat' } });
+        postFn({ type: VARS_MSG_TYPE, mode, vars: cloneDeep(vars), option: option || { type: 'chat' }, mvuTicket: activeMvuTicket });
       }
     };
 
@@ -1177,6 +1193,7 @@
         const target = state.messages[idx];
         if (target) {
           target.data = next;
+          stageMessageData(idx, next);
           const si = Number(target.swipe_id) || 0;
           if (!Array.isArray(target.swipes_data)) target.swipes_data = [];
           target.swipes_data[si] = cloneDeep(next);
@@ -1208,6 +1225,7 @@
         const target = state.messages[idx];
         if (target) {
           target.data = merged;
+          stageMessageData(idx, merged);
           const si = Number(target.swipe_id) || 0;
           if (!Array.isArray(target.swipes_data)) target.swipes_data = [];
           target.swipes_data[si] = cloneDeep(merged);
@@ -1334,11 +1352,15 @@
             cur.data = cloneDeep(u.data);
             if (Array.isArray(cur.swipes_data)) cur.swipes_data[si] = cloneDeep(u.data);
           }
+          if (u.data || u.swipes_data) stageMessageData(idx, cur.data);
+          if (activeMvuArgs?.context && idx === state.lastMessageId && typeof u.message === 'string') {
+            activeMvuArgs.args[0].message_content = u.message;
+          }
           if (typeof u.name === 'string') cur.name = u.name;
         }
       }
       if (typeof postFn === 'function') {
-        postFn({ type: SET_MSGS_MSG_TYPE, messages: cloneDeep(list), option: option || {} });
+        postFn({ type: SET_MSGS_MSG_TYPE, messages: cloneDeep(list), option: option || {}, mvuTicket: activeMvuTicket });
       }
       return Promise.resolve();
     };
@@ -1870,12 +1892,14 @@
       _invokeMvuAction: invokeMvuAction,
       tavern_events,
       _: lodash,
-      z: miniZod,
+      z: (typeof window !== 'undefined' && window.z?.core?.version) ? window.z : miniZod,
       _state: state,
       _syncSnapshot(nextSnap) {
         if (!nextSnap || typeof nextSnap !== 'object') return;
         if (Array.isArray(nextSnap.messages)) state.messages = nextSnap.messages;
         if (Number.isFinite(Number(nextSnap.lastMessageId))) state.lastMessageId = Number(nextSnap.lastMessageId);
+        if (nextSnap.mvuRow) state.messages[state.lastMessageId] = nextSnap.mvuRow;
+        if (Number.isInteger(nextSnap.currentMessageId)) state.currentMessageId = nextSnap.currentMessageId;
         if (nextSnap.chatVariables && typeof nextSnap.chatVariables === 'object') state.chatVariables = nextSnap.chatVariables;
         if (nextSnap.globalVariables && typeof nextSnap.globalVariables === 'object') state.globalVariables = nextSnap.globalVariables;
         if (nextSnap.scriptVariables && typeof nextSnap.scriptVariables === 'object') state.scriptVariables = nextSnap.scriptVariables;
@@ -1930,8 +1954,9 @@
       'try{if(typeof window.Mvu==="undefined"&&window.parent&&window.parent.Mvu)window.Mvu=window.parent.Mvu;}catch(_){}' +
       'if(typeof window.Mvu==="undefined"){' +
         'window.Mvu={' +
-          'events:{COMMAND_PARSED:"mag_command_parsed",VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",SINGLE_VARIABLE_UPDATED:"mag_single_variable_updated"},' +
+          'events:{BEFORE_MESSAGE_UPDATE:"mag_before_message_update",COMMAND_PARSED:"mag_command_parsed",VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",SINGLE_VARIABLE_UPDATED:"mag_single_variable_updated"},' +
           'getMvuData:function(opt){return rt.getVariables(opt||{type:"message"});},' +
+          'parseMessage:function(text,previous){return rt._invokeMvuAction("mvuParseMessage",{text:text,previous:previous});},' +
           'replaceMvuData:function(data,opt){return rt.replaceVariables(data,opt||{type:"message"});},' +
           'getRecordFromMvuData:function(data,kind){if(!data||typeof data!=="object")return undefined;if(kind==="display")return data.display_data;if(kind==="delta")return data.delta_data;return data.stat_data;},' +
           'isDuringExtraAnalysis:function(){return Boolean(window.__veyraMvuExtraAnalysis);},' +
@@ -2283,20 +2308,46 @@
     for (const job of pendingAcks.values()) if (job.frames.has(frame)) job.cancel();
     if (registeredButtons.delete(frame)) notifyButtons();
   }
+  // 按挂载顺序在各作用域间传递同一阶段的结果，禁止后返回的旧副本覆盖先前的改动。
+  async function runMvuPhase(event, args, snapshot, options = {}) {
+    const frames = Array.from(document.querySelectorAll('iframe.th-script-runner'));
+    const phase = { args, listeners: 0, frames: frames.length };
+    for (const frame of frames) {
+      if (options.current && !options.current()) throw new Error('当前候选已变化');
+      const row = snapshot.mvuRow || snapshot.messages?.[snapshot.lastMessageId];
+      if (row && event.startsWith('mag_')) {
+        row.data = event === 'mag_before_message_update' ? phase.args[0].variables : phase.args[0];
+        row.swipes_data[row.swipe_id] = row.data;
+      }
+      const ack = await broadcastToIframesAndWait(event, phase.args, snapshot, {
+        mvuFrame: frame, runnersOnly: true, returnPayload: true, timeoutMs: 5000,
+      });
+      if (ack.failed || ack.timedOut || ack.cancelled || !ack.acked) {
+        throw new Error(ack.detail || (event + (ack.timedOut ? ' 等待脚本超时' : ' 脚本执行失败')));
+      }
+      if (Array.isArray(ack.args)) {
+        phase.listeners++;
+        phase.args = ack.args;
+      }
+    }
+    return phase;
+  }
+
   function broadcastToIframesAndWait(event, payloadOrArgs, snapshot, options = {}) {
     const { signal, timeoutMs = 1500, runnersOnly = false, returnPayload = false } = options;
     const result = returnPayload
       ? { sent: 0, acked: 0, failed: 0, timedOut: 0, cancelled: !!signal?.aborted, mutated: false, payload: null }
       : { sent: 0, acked: 0, failed: 0, timedOut: 0, cancelled: !!signal?.aborted };
     if (result.cancelled || typeof document === 'undefined') return Promise.resolve(result);
-    if (event !== 'generation_started' && event !== 'message_sent' && event !== 'mag_variable_update_ended') {
+    if (!options.mvuFrame && event !== 'generation_started' && event !== 'message_sent' && event !== 'mag_variable_update_ended') {
       broadcastToIframes(event, payloadOrArgs, snapshot);
       return Promise.resolve(result);
     }
     installIframeResizeListener();
     const ticket = ++ticketSeq;
-    const frames = new Set(document.querySelectorAll('iframe.th-script-runner'));
+    const frames = new Set(options.mvuFrame ? [options.mvuFrame] : document.querySelectorAll('iframe.th-script-runner'));
     const msg = { type: EVENT_MSG_TYPE, event, snapshot: snapshot || null };
+    if (options.mvuFrame) msg.mvuPhase = true;
     if (returnPayload) msg.returnPayload = true;
     if (Array.isArray(payloadOrArgs)) msg.args = payloadOrArgs;
     else if (payloadOrArgs !== undefined) msg.payload = payloadOrArgs;
@@ -2314,13 +2365,22 @@
         resolve(result);
       }
       function cancel() { result.cancelled = true; finish(); }
+      let receivedCardVariables = false;
       function ack(frame, ok, ackData) {
         if (!frames.delete(frame)) return;
         if (ok) result.acked++;
         else result.failed++;
+        if (options.mvuFrame && ackData) {
+          result.args = ackData.args;
+          result.detail = ackData.detail;
+        }
         if (returnPayload && ackData && ackData.mutated && ackData.payload && typeof ackData.payload === 'object') {
-          result.mutated = true;
-          result.payload = ackData.payload;
+          // 结算时各作用域收到的是独立副本。其他脚本较晚回执不能覆盖角色卡的归档结果。
+          if (!receivedCardVariables || !options.preferCardVariables) {
+            result.mutated = true;
+            result.payload = ackData.payload;
+            receivedCardVariables = frame.dataset?.scope === 'card';
+          }
         }
         if (!frames.size) finish();
       }
@@ -2443,6 +2503,19 @@
   }
 
   // 酒馆全局的完整版官方 lodash（window._）：消除手写垫片反复缺 _.xxx 方法的问题
+  let zodSource = '';
+  async function loadZodSource() {
+    if (zodSource) return zodSource;
+    const response = await fetch(resolveVendorUrl('zod-4.4.3.min.js'), { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('Zod 加载失败（HTTP ' + response.status + '）');
+    zodSource = await response.text();
+    return zodSource;
+  }
+
+  function buildZodScriptTag() {
+    return zodSource ? '<script data-veyra-zod>' + zodSource.replace(/<\/script/gi, '<\\/script') + '</script>' : '';
+  }
+
   const lodashVendorCache = { text: '' };
 
   async function loadLodashSource() {
@@ -2798,10 +2871,12 @@
           void frame.offsetHeight;
         }
       } else if (data.type === VARS_MSG_TYPE && typeof bridgeHandlers.onVarsUpdate === 'function') {
+        if (data.mvuTicket != null && !pendingAcks.get(data.mvuTicket)?.frames.has(frame)) return;
         runFrameUpdate(frame, bridgeHandlers.onVarsUpdate, data);
       } else if (data.type === SLASH_MSG_TYPE && typeof bridgeHandlers.onTriggerSlash === 'function') {
         bridgeHandlers.onTriggerSlash(String(data.command || ''));
       } else if (data.type === SET_MSGS_MSG_TYPE && typeof bridgeHandlers.onSetChatMessages === 'function') {
+        if (data.mvuTicket != null && !pendingAcks.get(data.mvuTicket)?.frames.has(frame)) return;
         runFrameUpdate(frame, bridgeHandlers.onSetChatMessages, data);
       } else if (data.type === INJECT_PROMPTS_MSG_TYPE && typeof bridgeHandlers.onInjectPrompts === 'function') {
         runFrameUpdate(frame, bridgeHandlers.onInjectPrompts, data);
@@ -2902,6 +2977,9 @@
     buildVueScriptTag,
     loadYamlSource,
     buildYamlScriptTag,
+    runMvuPhase,
+    loadZodSource,
+    buildZodScriptTag,
     loadLodashSource,
     buildLodashScriptTag,
     cardStorageKey,

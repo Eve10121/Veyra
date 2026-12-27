@@ -1017,7 +1017,7 @@ textarea:focus-visible {
     left: 0;
     width: 244px;
     max-width: 86vw;
-    padding: 14px 10px calc(14px + env(safe-area-inset-bottom, 0px));
+    padding: calc(14px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 10px calc(14px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
     z-index: 96;
     overflow-y: auto;
     /* 抽屉要不透光（前面那条 .rail 的背景带了 8% 透明，抽屉上会发虚） */
@@ -1079,7 +1079,7 @@ textarea:focus-visible {
   .app:has(#panel:not([hidden])) > header {
     display: flex;
     min-height: 46px;
-    padding: 6px 10px;
+    padding: calc(6px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 10px 6px;
     background: transparent;
     border-bottom: 0;
     box-shadow: none;
@@ -1153,7 +1153,7 @@ body.rail-resizing .rail {
 }
 .attach-sheet-panel {
   width: min(440px, 100%);
-  margin: 0 12px calc(14px + env(safe-area-inset-bottom, 0px));
+  margin: 0 12px calc(14px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   padding: 14px;
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1240,7 +1240,7 @@ body.rail-resizing .rail {
 
 @media (max-width: 600px) {
   .attach-sheet-panel {
-    margin: 0 0 calc(0px + env(safe-area-inset-bottom, 0px));
+    margin: 0 0 calc(0px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
     border-radius: 20px 20px 0 0;
     width: 100%;
   }

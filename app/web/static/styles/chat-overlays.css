@@ -583,8 +583,8 @@ header .more-menu button.danger-item b {
 }
 .img-viewer button {
   position: absolute;
-  top: max(14px, env(safe-area-inset-top));
-  right: max(14px, env(safe-area-inset-right));
+  top: max(14px, var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+  right: max(14px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
   width: 40px;
   height: 40px;
   border-radius: 50%;
@@ -604,7 +604,7 @@ html.img-open body { overflow: hidden; }
  * 所以：按钮不许压缩 + 名字省略号截断 + 内边距收紧，一行放得下。 */
 @media (max-width: 520px) {
   header {
-    padding: 8px 10px;
+    padding: calc(8px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 10px 8px;
     gap: 8px;
   }
   header .who {

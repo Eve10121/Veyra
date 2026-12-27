@@ -546,8 +546,9 @@ test('消息级变量同步到 chat_metadata.variables 时保留 玩法开关 / 
   const uiSrc = fs.readFileSync(path.join(__dirname, '../web/static/theater/theater-ui.js'), 'utf8');
   assert.equal(uiSrc.includes('function assignChatVarsFromMessage('), true);
   assert.equal(uiSrc.includes('function mergeMsgVarsIntoChat('), true);
-  assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, updated.variables)'), true);
-  assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, nextVars)'), true);
+  assert.ok(uiSrc.includes('recordSwipeVariables(target, result.variables, draft, idx)'));
+  assert.ok(uiSrc.includes('session.chat_metadata = draft.chat_metadata'));
+  assert.ok(uiSrc.includes('assignChatVarsFromMessage(targetSession, nextVars)'));
   assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, rolled)'), true);
   assert.equal(uiSrc.includes('assignChatVarsFromMessage(session, result.variables || {})'), true);
 });
@@ -612,7 +613,19 @@ test('mvuRetryExtraModel 透传 sampling.model 并按请求次数重试直至拿
   };
   const fn = vm.runInNewContext(
     `(async function(action, session, state, card, statusEl, varUtils, transport, resolveMvuEffectiveSettings, activeMessageContent, getFloorVariablesBefore, worldbookSnapshotFor, recordSwipeVariables, assignChatVarsFromMessage, settleMvuFloorAndBroadcast, showStageToast) { ${block} })`,
-    { Number, Math, String, Array, JSON, RegExp, Boolean }
+    { Number, Math, String, Array, JSON, RegExp, Boolean, p:{},
+      normalizedMvuText: text => text,
+      mvuBaseBefore: s => s.messages[0].variables,
+      mvuMode: () => 'smart', mvuRuleEntries: () => [],
+      renderMvuRuleChunks: async () => ['HP 规则'],
+      settleFloor: async (idx, source) => {
+        assert.equal(source, 'extra-model');
+        const vars = require('../web/static/theater/st-compat-shim').variables;
+        const result = vars.applyUpdateVariableBlock(session.messages[0].variables, session.messages[idx].content);
+        vars.writeMessageVariables(session.messages[idx], result.variables, session, idx);
+        return result;
+      }
+    }
   );
   const res = await fn(
     'mvuRetryExtraModel',
@@ -620,19 +633,13 @@ test('mvuRetryExtraModel 透传 sampling.model 并按请求次数重试直至拿
     { activeSession: session, streaming: false, config: { max_tokens: 1024 } },
     { id: 'c1' },
     { textContent: '' },
-    {
-      applyUpdateVariableBlock(prev, raw) {
-        if (String(raw).includes('<UpdateVariable>')) {
-          return { applied: true, variables: { stat_data: { hp: 90 } } };
-        }
-        return { applied: false, variables: prev };
-      },
-    },
+    require('../web/static/theater/st-compat-shim').variables,
     () => ({
       async complete(req) {
         calls.push(req);
         if (calls.length === 1) throw new Error('temp timeout');
         if (calls.length === 2) return '没有更新块';
+        if (calls.length === 3) return '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/hp","value":30},{"op":"replace","path":"/missing","value":1}]</JSONPatch></UpdateVariable>';
         return '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/hp","value":90}]</JSONPatch></UpdateVariable>';
       },
     }),
@@ -645,12 +652,14 @@ test('mvuRetryExtraModel 透传 sampling.model 并按请求次数重试直至拿
     async () => { settledCount += 1; },
     (msg, tone) => { toasts.push({ msg, tone }); }
   );
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.equal(calls[0].sampling.model, 'extra-flash');
   assert.equal(calls[2].sampling.model, 'extra-flash');
+  assert.match(calls[2].messages[1].content, /HP 规则/);
+  assert.equal(session.chat_metadata.variables.stat_data.hp, 90);
   assert.equal(res.ok, true);
   assert.equal(res.notified, true);
-  assert.equal(res.attempts, 3);
+  assert.equal(res.attempts, 4);
   assert.equal(settledCount, 1);
   assert.equal(session.messages[2].variables.stat_data.hp, 90);
   assert.equal(toasts.length, 1);

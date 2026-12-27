@@ -151,6 +151,34 @@ test('代写输出会剥离预设格式标签，仅保留纯正文', () => {
   assert.equal(transforms.stripImpersonationMarkup(thinking), '正文');
 });
 
+test('MVU 路径目录优先当前对象，隐藏值和内部键，预算不足不挤占历史', () => {
+  const pipeline = require('../web/static/theater/prompt-pipeline.js');
+  globalThis.VeyraTheater.preset = pe;
+  const data = { _cache:{hidden:2}, $meta:'secret', list:['secret'], jobs:{} };
+  for(let i=0;i<150;i++) data.jobs['item'+i]={status:'secret'};
+  data.jobs['a/b~c']={status:'private'};
+  const directory=pipeline.mvuPathDirectory(data,'a/b~c','status');
+  assert.match(directory,/\/jobs\/a~1b~0c\/status/);
+  assert.doesNotMatch(directory,/secret|private|hidden|_cache|\$meta|list/);
+  assert.ok(directory.length < 820);
+  const crowded = Object.fromEntries(Array.from({length:50},(_,i)=>['行李'+i,'秘密']));
+  const partial=pipeline.mvuPathDirectory({行李:crowded,安排:{周末湖边散步:{进展:'秘密'}}},'带上行李，去湖边');
+  assert.match(partial,/\/安排\/周末湖边散步\/进展/);
+  const content='规则 <UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+  const build=patch=>pipeline.buildTheaterRequest({
+    card:{id:'card_paths',data:{name:'Test',system_prompt:content}},
+    session:{messages:[{role:'user',content:'a/b~c'}],chat_metadata:{variables:{stat_data:data}}},
+    settings:{user_name:'User'},...patch,
+  }).messages.map(m=>m.content).join('\n');
+  const preset={id:'test',prompts:[{identifier:'main',content}],prompt_order:[{identifier:'main',enabled:true}]};
+  for (const patch of [{},{preset}]) assert.match(build(patch),/现有变量路径节选/);
+  assert.doesNotMatch(build({mvuSettings:{更新方式:'额外模型解析'}}),/现有变量路径节选/);
+  assert.doesNotMatch(build({generationType:'impersonate'}),/现有变量路径节选/);
+  const short=build({settings:{max_context:1,max_tokens:1}});
+  assert.doesNotMatch(short,/现有变量路径节选/);
+  assert.match(short,/a\/b~c/);
+});
+
 test('普通 MVU 请求追加 JSONPatch 路径约束，非 MVU 请求不追加', () => {
   globalThis.VeyraTheater = globalThis.VeyraTheater || {};
   globalThis.VeyraTheater.macros = require('../web/static/theater/macro-engine.js');

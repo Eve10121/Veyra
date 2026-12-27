@@ -73,6 +73,7 @@ function buildTestPageHtml() {
     </div>
   </div>
 <script src="/regex-renderer.js"></script>
+<script src="/template-sandbox.js"></script>
 <script>
   const R = window.VeyraTheater.regexRenderer;
   R.installIframeResizeListener();
@@ -187,6 +188,142 @@ async function launchCdpSession(browserBin, url) {
   return { send, evalJs, close };
 }
 
+// Run the production UI, bridge and sandbox against an in-memory session.
+async function verifyMvuReplay(review=false, checkScroll=false) {
+  const T = window.VeyraTheater;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  for (const file of ['macro-engine','prompt-pipeline','display-transforms','st-compat-shim','mvu-runtime','tavern-script-runner','theater-ui']) {
+    if (review) break;
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/static/theater/' + file + '.js';
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+  }
+  const seed = {stat_data:{balance:100, bag:{}, scene:{}, visits:0}};
+  const card = {id:'card_test', data:{name:'Test',extensions:{tavern_helper:{scripts:[{
+    id:'listener',enabled:true,name:'listener',content:
+      'registerMvuSchema(z.object({scene:z.object({count:z.number().prefault(1)})}));' +
+      'eventOn("mag_variable_update_ended", (v,old)=>{ v.stat_data.visits=old.stat_data.visits+1; });'
+  }]}}}};
+  const blocked = ops => ({
+    role:'assistant',content:'<UpdateVariable><JSONPatch>'+JSON.stringify(ops)+'</JSONPatch></UpdateVariable>',
+    variables:structuredClone(seed),extra:{mvuRuns:{0:{status:'blocked'}},mvuIssues:{0:[{block:1,index:0,reason:'目标不存在'}]}}
+  });
+  const messages = [{role:'assistant',content:'opening',variables:seed},{role:'user',content:'first'},
+    blocked([{op:'insert',path:'/bag/item',value:1},{op:'delta',path:'/scene/count',value:1}]),
+    {role:'user',content:'second'},
+    blocked([{op:'replace',path:'/bag/item',value:2},{op:'delta',path:'/balance',value:-10}]),
+    {role:'user',content:'third'},
+    blocked([{op:'replace',path:'/scene/count',value:'bad'},{op:'replace',path:'/bag/item',value:3}]),
+    {role:'user',content:'waiting'}];
+  if (review) {
+    messages.splice(1);
+    if (checkScroll) messages[0].content='old reply\n'.repeat(90);
+    seed.stat_data.jobs={item:{status:'old'}};
+    localStorage.setItem('veyra_theater_mvu_confirm_paths','1');
+  }
+  messages.forEach((m,i)=>Object.assign(m,{id:'m'+i,swipe_id:0,swipes:[m.content]}));
+  const original = {id:'sess_test',title:'source',card_id:card.id,messages,chat_metadata:{variables:seed}};
+  const saved=[];
+  const storage = {
+    listCards:async()=>[card],getConfig:async()=>({}),getSession:async()=>structuredClone(original),
+    listSessions:async()=>[original,...saved],saveSession:async data=>{
+      const copy=structuredClone(data);
+      if (review) saved.push(copy);
+      else if (!copy.id) {copy.id='branch';saved.push(copy);}
+      return copy;
+    }
+  };
+  let calls=0;
+  const transport={
+    async stream(req) {
+      if (checkScroll) {
+        req.onDelta('new reply','new reply');
+        await wait(60);
+      }
+      await req.onDone(blocked([{op:'replace',path:'/other/list/item/status',value:'done'}]).content,false,'');
+    },
+    async complete(req) {
+      calls++;
+      return JSON.stringify(JSON.parse(req.messages[1].content).map(row=>row.id));
+    }
+  };
+  T.store={getStorage:()=>storage,getTransport:()=>transport};
+  const panelEl=document.createElement('div');
+  document.body.replaceChildren(panelEl);
+  const controller=T.createController({panelEl,setPanel:()=>{}});
+  try {
+    await controller.renderTheaterChat();
+    if (review) {
+      await wait(250);
+      const log=panelEl.querySelector('#thLog');
+      if (checkScroll) log.style.cssText='flex:none;height:320px;overflow-y:auto';
+      panelEl.querySelector('#send_textarea').value='continue';
+      panelEl.querySelector('#thSend').click();
+      for (let i=0;i<100 && !saved.at(-1)?.messages[2]?.extra?.mvuRuns?.[0];i++) await wait(50);
+      const msg=saved.at(-1)?.messages[2];
+      if (!msg) throw Error('review failed '+panelEl.innerText.slice(-200));
+      if (checkScroll) {
+        const frame = idx => {
+          const f=document.createElement('iframe');
+          f.dataset.frameId='scroll-test-'+idx;
+          f.style.cssText='display:block;height:100px;width:90%';
+          f.srcdoc='<script>onmessage=e=>parent.postMessage({type:"veyra-theater-iframe-resize",id:"scroll-test-'+idx+'",height:e.data},"*")<\/script>';
+          log.querySelector('.th-row[data-idx="'+idx+'"] .th-bubble-body').appendChild(f);
+          return f;
+        };
+        const old=frame(0), latest=frame(2);
+        const resize=async (f,h)=>{
+          f.contentWindow.postMessage(h,'*');
+          for(let i=0;i<50 && parseInt(f.style.height)!==h;i++) await wait(20);
+          if (parseInt(f.style.height)!==h) throw Error('iframe resize missing');
+          await wait(60);
+        };
+        const gap=()=>Math.round(log.scrollHeight-log.scrollTop-log.clientHeight);
+        await wait(150);
+        if (log.scrollHeight<=log.clientHeight) throw Error('fixture does not scroll');
+        const gaps=[gap()];
+        await resize(old,1000);
+        gaps.push(gap());
+        await resize(latest,700);
+        gaps.push(gap());
+        log.scrollTop-=240;
+        await wait(60);
+        const reading=log.scrollTop;
+        await resize(latest,1000);
+        const drift=Math.round(log.scrollTop-reading);
+        const anchor=latest.getBoundingClientRect().top;
+        await resize(old,1200);
+        const oldDrift=Math.round(latest.getBoundingClientRect().top-anchor);
+        const button=panelEl.querySelector('#thScrollBottom');
+        const visible=!button.hidden;
+        button.click();
+        await resize(latest,1250);
+        return {gaps,drift,oldDrift,visible,after:gap(),hidden:button.hidden};
+      }
+      return [calls,msg.variables.stat_data.jobs.item.status,msg.extra.mvuRuns[0].status,
+        msg.extra.mvuIssues[0][0].modelConfirmed,msg.variables.stat_data.visits];
+    }
+    const buttons=panelEl.querySelectorAll('[data-act="mvu-replay"]');
+    if (buttons.length!==1) throw Error('Expected one recovery button, got '+buttons.length);
+    const btn=buttons[0];
+    btn.closest('details').open=true;
+    await wait(250);
+    btn.click();
+    btn.click();
+    for(let i=0;i<140 && btn.disabled;i++) await wait(50);
+    if (!saved.length) throw Error('Replay failed '+panelEl.innerText.slice(-300));
+    const d=saved[0];
+    return [saved.length,d.messages[6].variables.stat_data,d.chat_metadata.variables.stat_data.balance,
+      d.messages[7].content,d.chat_metadata.branched_from.floor,original.chat_metadata.variables.stat_data.balance,
+      d.messages[6].extra.mvuRuns[0].status,d.messages[6].extra.mvuIssues[0][0].index,
+      panelEl.querySelectorAll('[data-act="mvu-replay"]').length];
+  } finally {controller.destroyRunners();}
+}
+
 test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏不截断且无多余全屏按钮', async (t) => {
   const browserBin = findBrowserBin();
   if (!browserBin || typeof WebSocket === 'undefined') {
@@ -198,6 +335,16 @@ test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏
   const theaterCss = fs.readFileSync(path.join(THEATER_DIR, 'theater.css'), 'utf8');
   const regexJs = fs.readFileSync(path.join(THEATER_DIR, 'regex-renderer.js'), 'utf8');
   const server = http.createServer((req, res) => {
+    if (/^\/static\/theater\/(?:macro-engine|prompt-pipeline|display-transforms|st-compat-shim|mvu-runtime|tavern-script-runner|theater-ui|vendor\/(?:zod-4\.4\.3\.min|lodash\.min|vue\.global\.prod|js-yaml\.min))\.js$/.test(req.url)) {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(fs.readFileSync(path.join(THEATER_DIR, req.url.slice('/static/theater/'.length))));
+      return;
+    }
+    if (req.url === '/template-sandbox.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(fs.readFileSync(path.join(THEATER_DIR, 'template-sandbox.js')));
+      return;
+    }
     if (req.url === '/theater.css') {
       res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
       res.end(theaterCss);
@@ -296,6 +443,27 @@ test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏
     assert.equal(fsCheck.buttons, 0, '不应再渲染宿主全屏按钮');
     assert.equal(fsCheck.bars, 0, '不应再渲染空标题条');
     assert.equal(fsCheck.labels, 0, '状态栏正文/按钮区不应出现全屏字样');
+    const workerCheck = await cdp.evalJs(`(async () => {
+      const sb = window.VeyraTheater.templateSandbox;
+      const ctx = {
+        messages: [{role:'user',content:'sample'}],
+        libraries: [{id:'helper',source:"initializeGlobal('Helper', { read: fn => fn(-1)[0].message });"}]
+      };
+      const row = {role:'system', content:"<%- window.top.Helper.read(TavernHelper.getChatMessages) %>"};
+      const result = await sb.renderMessages([row,row], ctx, {timeoutMs:1500});
+      const clean = await sb.renderMessages([{role:'system',content:'<%- typeof window %>'}], {}, {timeoutMs:1500});
+      return [...result.messages, ...clean.messages].map(m => m.content);
+    })()`);
+    assert.deepEqual(workerCheck, ['sample','sample','undefined']);
+    const recovery = await cdp.evalJs('('+verifyMvuReplay.toString()+')()');
+    assert.deepEqual(recovery,[1,{balance:90,bag:{item:3},scene:{count:2},visits:3},90,'waiting',0,100,'partial',0,0]);
+    const review = await cdp.evalJs('('+verifyMvuReplay.toString()+')(true)');
+    assert.deepEqual(review,[1,'done','settled',true,1]);
+    for (const width of [390,1280]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<500});
+      const scroll=await cdp.evalJs('('+verifyMvuReplay.toString()+')(true,true)');
+      assert.deepEqual(scroll,{gaps:[0,0,0],drift:0,oldDrift:0,visible:true,after:0,hidden:true});
+    }
   } finally {
     await cdp.close();
     server.close();

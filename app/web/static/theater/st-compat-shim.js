@@ -403,15 +403,281 @@
     }
     return depth === 0 ? { inner: text.slice(startIdx, i - 1), end: i } : null;
   }
+  const forbiddenKeys = new Set(['__proto__', 'prototype', 'constructor']);
+  const owns = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  const container = v => v !== null && typeof v === 'object';
+  const isIndex = k => /^(0|[1-9]\d*)$/.test(k);
+  const pointer = keys => '/' + keys.map(k => k.replace(/~/g, '~0').replace(/\//g, '~1')).join('/');
+
+  function mvuKeys(path) {
+    if (typeof path !== 'string' || !path.trim() || /~(?![01])/.test(path)) return null;
+    const keys = path.replace(/^\//, '').split('/').map(k => k.replace(/~1/g, '/').replace(/~0/g, '~'));
+    if (keys.some(k => !k || forbiddenKeys.has(k))) return null;
+    if (keys[0] !== 'stat_data') keys.unshift('stat_data');
+    return keys.length > 1 ? keys : null;
+  }
+
+  function lookup(root, keys) {
+    let node = root;
+    for (const k of keys) {
+      if (!container(node) || !owns(node, k) || (Array.isArray(node) && !isIndex(k))) return undefined;
+      node = node[k];
+    }
+    return node;
+  }
+
+  // 锁定模块和末尾的对象名、字段名，仅对中间目录做一次增删改。
+  function matchingPaths(root, keys, item) {
+    if (keys.length < 4 || keys.some(isIndex) || container(item.value) || item.value == null) return [];
+    const module = lookup(root, keys.slice(0, 2));
+    const dirs = keys.slice(2, -2);
+    const suffix = keys.slice(-2);
+    const hits = new Map();
+    let budget = 2000;
+    function visit(node, route, i, edited) {
+      if (route.length > 64) budget = 0;
+      if (--budget < 0 || !isPlainObject(node) || hits.size > 12) return;
+      if (i === dirs.length) {
+        const value = lookup(node, suffix);
+        if (typeof value === typeof item.value && (item.op !== 'delta' || Number.isFinite(value))) {
+          const path = route.concat(suffix);
+          hits.set(pointer(path), path);
+        }
+      }
+      if (i < dirs.length && owns(node, dirs[i])) visit(node[dirs[i]], route.concat(dirs[i]), i + 1, edited);
+      if (edited) return;
+      if (i < dirs.length) visit(node, route, i + 1, true);
+      for (const k of Object.keys(node)) {
+        if (budget < 0 || hits.size > 12) break;
+        if (!k || forbiddenKeys.has(k) || isIndex(k) || !isPlainObject(node[k])) continue;
+        visit(node[k], route.concat(k), i, true);
+        if (i < dirs.length) visit(node[k], route.concat(k), i + 1, true);
+      }
+    }
+    visit(module, keys.slice(0, 2), 0, false);
+    return budget < 0 || hits.size > 12 ? [] : Array.from(hits.values());
+  }
+
+  // MVU 世界书使用缩进式变量更新规则。只读取字典声明，不执行卡内模板。
+  // 兼容模板把 YAML 分成多个带转义换行的字符串输出的情况。
+  function declaredMvuMaps(entries) {
+    const maps = new Set();
+    if (!Array.isArray(entries)) return maps;
+    for (const e of entries) {
+      if (!e || e.enabled === false || e.disable === true || !/\[mvu_update\]/i.test(e.name || e.comment || '')) continue;
+      const source = String(e.content || '').replace(/\\n/g, '\n').replace(/\r/g, '');
+      // 卡片也可以用独立的 JSON Pointer 行声明“字典名: {动态键: {字段…}}”。
+      // 只识别声明本身，不把正文中提到的路径当作字典。
+      for (const match of source.matchAll(/^ *(\/[^\s:：{}]+)[:：] *\{ *[^{}\s:：,，]+[:：] *\{[^{}\n]+\} *\} *$/gm)) {
+        const keys = mvuKeys(match[1]);
+        if (keys) maps.add(pointer(keys));
+      }
+      const start = source.indexOf('变量更新规则:');
+      if (start < 0) continue;
+      const lines = source.slice(start).split('\n');
+      let module = '';
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].replace(/^<%[-=]\s*[^"']*["']/, '');
+        const top = /^  ([^:\s/]+):/.exec(line);
+        if (top) { module = top[1]; continue; }
+        const field = /^    ([^:\s/]+):\s*$/.exec(line);
+        if (!module || !field) continue;
+        const type = lines.slice(i + 1, i + 5).join('\n');
+        if (/^      type:\s*(?:\|[-+]?\s*)?\{\s*\[[^\]\n]+:\s*string\s*\]\s*:/.test(type)) {
+          maps.add(pointer(['stat_data', module, field[1]]));
+        }
+      }
+    }
+    return maps;
+  }
+
+  // 只接受独占一行、父级完全一致的直接引用。不能把普通说明或模板代码当作权限声明。
+  function mvuDisplayBindings(data, entries) {
+    const bindings = new Map(), result = new Map();
+    if (!isPlainObject(data) || !Array.isArray(entries)) return result;
+    for (const e of entries) {
+      if (!e || e.enabled === false || e.disable === true ||
+          !/format_message_variable/i.test(e.content || '')) continue;
+      const stack = [];
+      for (const line of String(e.content).split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const indent = line.length - line.trimStart().length;
+        while (stack.length && stack.at(-1).indent >= indent) stack.pop();
+        const match = /^ *([^\s./:{}<>[\]：]+)[:：] *(.*)$/.exec(line.trimEnd());
+        if (!match || (indent && !stack.length)) { stack.length = 0; continue; }
+        const [,label,rhs] = match;
+        if (!rhs) { stack.push({indent,label}); continue; }
+        const keys = ['stat_data', ...stack.map(s=>s.label), label];
+        if (keys.some(k=>forbiddenKeys.has(k) || /^[_$]/.test(k))) continue;
+        const alias = pointer(keys);
+        const src = /^\{\{\s*format_message_variable\s*::\s*stat_data\.([^\s{}]+)\s*\}\}$/i.exec(rhs);
+        const ref = src ? ['stat_data', ...src[1].split('.')] : [];
+        const valid = ref.length === keys.length && ref.at(-1).startsWith('_') &&
+          !forbiddenKeys.has(ref.at(-1)) && ref.slice(0,-1).every((key,i)=>keys[i] === key);
+        const target = valid ? pointer(ref) : null;
+        bindings.set(alias, bindings.has(alias) && bindings.get(alias) !== target ? null : target);
+      }
+    }
+    const root = { stat_data:data };
+    for (const [alias,target] of bindings) {
+      if (!target || lookup(root,mvuKeys(alias)) !== undefined || lookup(root,mvuKeys(target)) === undefined) continue;
+      result.set(alias,target);
+    }
+    return result;
+  }
+
+  function applyMvuOperation(root, item, mode, getDeclaredMaps) {
+    const rawOp = String(item?.op || '').toLowerCase();
+    const op = (mode === 'smart' || mode === 'tavern') && rawOp === 'set' ? 'replace' : rawOp;
+    let keys = mvuKeys(item?.path);
+    if (!keys) return { reason: '路径为空或无效' };
+    const create = op === 'add' || op === 'insert';
+    if (!create && !['delta', 'replace', 'remove', 'move'].includes(op)) return { reason: '不支持的操作' };
+    if (!['move', 'remove'].includes(op) && !owns(item, 'value')) return { reason: '缺少 value' };
+    const legacy = mode === 'compat';
+    // 空卡允许在隐式 stat_data 根上新增第一个键，仍禁止凭空造出中间目录。
+    if (create && keys.length === 2 && keys[1] !== '-' && !owns(root, 'stat_data')) root.stat_data = {};
+    let cur = lookup(root, keys);
+    let corrected;
+    if (!legacy && cur === undefined && !create && op !== 'move') {
+      const matches = mode === 'smart' && (op === 'replace' || op === 'delta')
+        ? matchingPaths(root, keys, item) : [];
+      // 只允许去掉一层多余前缀，剩余路径须精确命中已有的唯一对象字段。
+      if (mode === 'smart' && op === 'replace' && !matches.length && keys.length >= 5 &&
+          !keys.some(k => k.startsWith('_') || isIndex(k)) && !container(item.value) &&
+          lookup(root, keys.slice(0,3)) === undefined) {
+        const target = ['stat_data', ...keys.slice(2)];
+        if (mvuChange(root, {...item, op}, pointer(target))) {
+          let count = 0;
+          const complete = visitMvuTargets(root, path => {
+            if (path.at(-2) === keys.at(-2) && path.at(-1) === keys.at(-1) && ++count > 1) return false;
+          });
+          if (complete && count === 1) matches.push(target);
+        }
+      }
+      if (matches.length !== 1) return {
+        reason: matches.length ? '有多个可能的目标' : '目标不存在',
+        candidates: matches.map(pointer),
+      };
+      keys = matches[0];
+      corrected = pointer(keys);
+      cur = lookup(root, keys);
+    }
+    const key = keys[keys.length - 1];
+    let parent = lookup(root, keys.slice(0, -1));
+    const append = (create || (op === 'move' && !legacy)) && key === '-';
+    if (!legacy && create && !append && keys.length >= 3 && parent === undefined) {
+      const owner = lookup(root, keys.slice(0, -2));
+      const field = keys[keys.length - 2];
+      if (isPlainObject(owner) && !owns(owner, field) && getDeclaredMaps().has(pointer(keys.slice(0, -1)))) {
+        // 只补声明过的一层字典。数字记号也是字典键，不能交给 setPath 推断为数组。
+        owner[field] = {};
+        parent = owner[field];
+      }
+    }
+    if (!legacy) {
+      if (!container(parent)) return { reason: '父目录不存在或不是容器' };
+      if (Array.isArray(parent)) {
+        if (!append && (!isIndex(key) || Number(key) > parent.length)) return { reason: '数组下标无效' };
+      } else if (append) return { reason: '追加目标不是数组' };
+    }
+    if (op === 'remove') {
+      if (cur === undefined || !unsetPath(root, keys)) return { reason: '删除目标不存在' };
+    } else if (op === 'move') {
+      const from = mvuKeys(item.from);
+      const value = from && lookup(root, from);
+      if (!from || value === undefined) return { reason: '移动来源不存在' };
+      if (from.every((k, i) => keys[i] === k)) {
+        return from.length === keys.length ? {} : { reason: '不能移入自身' };
+      }
+      // 同数组移除会改变目的下标，在副本上按移除后的树重新校验。
+      const draft = cloneDeep(root);
+      unsetPath(draft, from);
+      const dest = lookup(draft, keys.slice(0, -1));
+      if (!legacy && (!container(dest) || (Array.isArray(dest) && !append && (!isIndex(key) || Number(key) > dest.length)))) {
+        return { reason: '移动后目标无效' };
+      }
+      if (Array.isArray(dest) && !legacy) dest.splice(append ? dest.length : Number(key), 0, value);
+      else setPath(draft, keys, value);
+      root.stat_data = draft.stat_data;
+    } else if (op === 'delta') {
+      if (!legacy && (!Number.isFinite(cur) || !Number.isFinite(item.value))) return { reason: '增量与原值必须为有限数字' };
+      const result = legacy ? (Number(cur) || 0) + (Number(item.value) || 0) : cur + item.value;
+      if (!Number.isFinite(result)) {
+        return { reason: '增量与原值必须为有限数字' };
+      }
+      setPath(root, keys, result);
+    } else if (append) {
+      if (legacy && !Array.isArray(parent)) setPath(root, keys.slice(0, -1), [item.value]);
+      else parent.push(item.value);
+    } else {
+      setPath(root, keys, item.value);
+    }
+    return { corrected };
+  }
+
+  // 在显示和解析副本上补齐模型漏掉的结束标签。只认本块中的数组结尾，
+  // 不把后面的选项、提示或状态栏纳入变量块，也不改写存档原文。
+  function normalizeMvuTags(rawText, streaming = false) {
+    const text = String(rawText || '');
+    if (!/<update_?variable\b/i.test(text)) return text;
+    return text.replace(/(<(update_?variable)\b[^>]*>)([\s\S]*?)(?=<\/?update_?variable\b|$)/gi,
+      (part, open, name, body, offset) => {
+        const tail = text.slice(offset + part.length);
+        const closed = /^<\/update_?variable\s*>/i.test(tail);
+        if (!/<JSONPatch\b/i.test(body)) return !closed && streaming && !tail ? '' : part;
+        // 正常闭合的块可以有多个 JSONPatch，保留所有块及其间的指令。
+        const fixed = body.replace(/(\]\s*)<?\/JSONPatch>?[ \t]*(?=\r?\n|<|$)/gi, '$1</JSONPatch>');
+        if (closed) return open + fixed;
+        const end = /<\/JSONPatch\s*>/ig;
+        let last = 0;
+        while (end.exec(fixed)) last = end.lastIndex;
+        if (!last) {
+          // 两个结束标签都缺失时，只有完整 JSON 数组且边界明确才允许恢复。
+          const match = /<JSONPatch\b[^>]*>\s*(\[[\s\S]*?\])(?=\s*(?:<[A-Za-z_]|$))/i.exec(body);
+          if (match) {
+            try {
+              if (Array.isArray(JSON.parse(match[1]))) {
+                const pos = match.index + match[0].length;
+                return open + body.slice(0, pos) + '</JSONPatch></' + name + '>' + body.slice(pos);
+              }
+            } catch (_) { /* 不执行截断的 JSON */ }
+          }
+          return streaming && !tail ? '' : part;
+        }
+        return open + fixed.slice(0, last) + '</' + name + '>' + fixed.slice(last);
+      });
+  }
+
 
   /**
    * 解析正文中的 <UpdateVariable>...</UpdateVariable> 块，基于 baseVars 克隆生成新变量快照。
    * 支持 _.set / _.assign / _.merge / _.unset / _.remove 与纯 JSON 补丁对象。
    */
-  function applyUpdateVariableBlock(baseVars, rawText) {
-    const next = cloneDeep(isPlainObject(baseVars) ? baseVars : {});
-    const text = String(rawText || '');
-    if (!text) return { changed: false, applied: false, variables: next };
+  function applyUpdateVariableBlock(baseVars, rawText, mode = 'smart', entries, hooks = {}) {
+    return updateVariableSteps(baseVars, rawText, mode, entries, hooks, false).next().value;
+  }
+
+  // 同步预览与脚本结算共用解析顺序。仅异步结算在每条成功写入后等待结构校验。
+  function* updateVariableSteps(baseVars, rawText, mode, entries, hooks, isolate = true) {
+    const display = hooks.display || mvuDisplayBindings(baseVars?.stat_data, entries);
+    const protectedPaths = new Set(display.values());
+    let declared;
+    const getDeclaredMaps = () => {
+      if (!declared) {
+        declared = declaredMvuMaps(entries);
+        for (const [path, allowed] of hooks.maps || []) {
+          if (allowed) declared.add(path);
+          else declared.delete(path);
+        }
+      }
+      return declared;
+    };
+    let next = cloneDeep(isPlainObject(baseVars) ? baseVars : {});
+    const text = normalizeMvuTags(rawText);
+    const diagnostics = [];
+    let block = 0;
+    if (!text) return { changed: false, applied: false, variables: next, diagnostics };
 
     const blockRe = /<(?:UpdateVariable|update_variable)\b[^>]*>([\s\S]*?)<\/(?:UpdateVariable|update_variable)>/gi;
     let changed = false;
@@ -436,62 +702,62 @@
       const jpRe = /<JSONPatch\b[^>]*>([\s\S]*?)<\/JSONPatch>/gi;
       let jpm;
       while ((jpm = jpRe.exec(body)) !== null) {
-        const rawArr = String(jpm[1] || '').trim();
-        if (!rawArr) continue;
-        try {
-          const ops = JSON.parse(rawArr);
-          if (!Array.isArray(ops)) continue;
-          for (const item of ops) {
-            if (!item || typeof item !== 'object') continue;
-            const op = String(item.op || '').toLowerCase();
-            const rawPath = String(item.path || '').trim();
-            if (!rawPath) continue;
-            const segs = rawPath.replace(/^\/+/, '').split('/').filter(Boolean)
-              .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
-            if (!segs.length) continue;
-            // MVU 的 JSONPatch 路径默认相对于 stat_data（除非显式以 stat_data 开头）
-            const targetPath = segs[0] === 'stat_data' ? segs : ['stat_data'].concat(segs);
-            const lastSeg = targetPath[targetPath.length - 1];
-            if (op === 'add' && lastSeg === '-') {
-              const parentPath = targetPath.slice(0, -1);
-              let arr = getPath(next, parentPath);
-              if (!Array.isArray(arr)) {
-                arr = [];
-                setPath(next, parentPath, arr);
-              }
-              arr.push(cloneDeep(item.value));
-              changed = true;
-            } else if (op === 'replace' || op === 'add' || op === 'insert') {
-              setPath(next, targetPath, cloneDeep(item.value));
-              changed = true;
-            } else if (op === 'delta') {
-              const cur = Number(getPath(next, targetPath, 0)) || 0;
-              const diff = Number(item.value) || 0;
-              setPath(next, targetPath, cur + diff);
-              changed = true;
-            } else if (op === 'move' && typeof item.from === 'string') {
-              const fromSegs = item.from.replace(/^\/+/, '').split('/').filter(Boolean)
-                .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
-              if (fromSegs.length) {
-                const fromPath = fromSegs[0] === 'stat_data' ? fromSegs : ['stat_data'].concat(fromSegs);
-                const val = getPath(next, fromPath);
-                unsetPath(next, fromPath);
-                setPath(next, targetPath, cloneDeep(val));
-                changed = true;
-              }
-            } else if (op === 'remove') {
-              if (unsetPath(next, targetPath)) changed = true;
+        block++;
+        let ops;
+        try { ops = JSON.parse(jpm[1]); } catch (_) { /* 下方报告不完整的补丁 */ }
+        if (!Array.isArray(ops)) {
+          diagnostics.push({ block, reason: 'JSONPatch 需要有效的 JSON 数组' });
+          continue;
+        }
+        for (const [index, item] of ops.entries()) {
+          const id = block + ':' + index;
+          const operation = hooks.commands?.has(id) ? hooks.commands.get(id) : item;
+          if (operation === null && hooks.commands?.has(id)) continue;
+          if (display.size) {
+            const keys = mvuKeys(operation?.path);
+            const path = keys && pointer(keys);
+            const from = operation?.op === 'move' && mvuKeys(operation.from);
+            const alias = display.has(path) && lookup(next,keys) === undefined && !hooks.declared?.has(id);
+            if (alias || protectedPaths.has(path) || (from && (protectedPaths.has(pointer(from)) || display.has(pointer(from))))) {
+              const skip = ['smart','tavern'].includes(mode) &&
+                ['replace','set','insert','add'].includes(operation.op) && owns(operation,'value');
+              diagnostics.push({block,index,op:item.op,path:item.path,
+                ...(skip ? {ignoredDisplay:true} : {reason:'只读展示字段不能修改'})});
+              continue;
             }
           }
-        } catch (_) { /* 忽略单块损坏 JSONPatch */ }
+          const draft = isolate ? cloneDeep(next) : next;
+          const initial = hooks.defaults?.get(id);
+          if (initial && lookup(draft, initial.keys) === undefined &&
+              isPlainObject(lookup(draft, initial.keys.slice(0,-1)))) {
+            setPath(draft, initial.keys, cloneDeep(initial.value));
+          }
+          let result = applyMvuOperation(draft, operation, mode, getDeclaredMaps);
+          if (!result.reason && isolate) {
+            const reason = yield { draft, previous:next };
+            if (reason) result = { reason };
+          }
+          if (!result.reason) {
+            next = draft;
+            changed = true;
+          }
+          if (result.reason || result.corrected) {
+            diagnostics.push({ block, index, op: String(item?.op || ''), path: String(item?.path || ''), ...result });
+          }
+        }
       }
 
       // 2. 解析 _.set(...) / _.assign(...) / _.merge(...) / _.unset(...) / _.remove(...)
+      const commands = body.replace(jpRe, '');
+      if (/<JSONPatch\b/i.test(commands)) {
+        diagnostics.push({ block: ++block, reason: 'JSONPatch 标签未闭合' });
+        continue;
+      }
       const callRe = /_\.(set|assign|merge|unset|remove)\s*\(/g;
       let cm;
-      while ((cm = callRe.exec(body)) !== null) {
+      while ((cm = callRe.exec(commands)) !== null) {
         const op = cm[1];
-        const parsed = extractCallArgs(body, callRe.lastIndex);
+        const parsed = extractCallArgs(commands, callRe.lastIndex);
         if (!parsed) break;
         callRe.lastIndex = parsed.end;
         const args = splitTopLevelArgs(parsed.inner);
@@ -526,7 +792,7 @@
       }
     }
 
-    return { changed, applied: changed, variables: next };
+    return { changed, applied: changed, variables: next, diagnostics };
   }
 
   /**
@@ -766,7 +1032,7 @@
   /**
    * 从角色卡 data.extensions.tavern_helper.variables、character_book [initvar] 及开场白提取初始变量快照。
    */
-  function extractInitialCardVariables(card) {
+  function extractInitialCardVariables(card, mode = 'smart', diagnostics, entries) {
     const parsed = parseTavernHelperExtension(card);
     let vars = parsed.variables;
     const bookInit = extractCharacterBookInitVars(card);
@@ -776,7 +1042,8 @@
     }
     const d = (card && card.data) || {};
     if (typeof d.first_mes === 'string' && d.first_mes) {
-      const applied = applyUpdateVariableBlock(vars, d.first_mes);
+      const applied = applyUpdateVariableBlock(vars, d.first_mes, mode, entries || d.character_book?.entries);
+      if (diagnostics) diagnostics.push(...applied.diagnostics);
       if (applied.changed) vars = applied.variables;
     }
     return vars;
@@ -837,14 +1104,123 @@
     return next;
   }
 
+  // 跨模块匹配只给玩家预览，绝不由生成流程直接写入。
+  function visitMvuTargets(root, visit) {
+    const stack = [[root?.stat_data, ['stat_data']]];
+    let left = 50000;
+    while (stack.length) {
+      const [node, keys] = stack.pop();
+      if (!container(node)) continue;
+      if (keys.length >= 48) return false;
+      for (const key of Object.keys(node)) {
+        if (--left < 0) return false;
+        if (!key || forbiddenKeys.has(key)) continue;
+        const path = keys.concat(key);
+        const value = node[key];
+        if (visit(path, value) === false) return false;
+        if (container(value)) stack.push([value, path]);
+      }
+    }
+    return true;
+  }
+
+  function mvuChange(root, item, path) {
+    const keys = mvuKeys(path);
+    if (!keys || !item || !owns(item, 'value')) return null;
+    const before = lookup(root, keys);
+    const op = String(item.op).toLowerCase();
+    const kind = v => v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
+    if (before === undefined || kind(before) !== kind(item.value)) return null;
+    if (op === 'delta' && (!Number.isFinite(before) || !Number.isFinite(item.value))) return null;
+    if (op !== 'replace' && op !== 'delta') return null;
+    const after = op === 'delta' ? before + item.value : item.value;
+    if (typeof after === 'number' && !Number.isFinite(after)) return null;
+    return { path: pointer(keys), before, after };
+  }
+
+  function suggestMvuRepairs(root, items) {
+    const byField = new Map();
+    const rows = items.map(item => {
+      const keys = mvuKeys(item?.path);
+      if (!keys || keys.length < 3) return null;
+      const field = keys[keys.length - 1];
+      if (!byField.has(field)) byField.set(field, []);
+      const row = { keys, item, hits: [], best: 1 };
+      byField.get(field).push(row);
+      return row;
+    });
+    if (!byField.size) return [];
+    const complete = visitMvuTargets(root, path => {
+      const matching = byField.get(path[path.length - 1]);
+      if (!matching || path.some(k => isIndex(k) || k.startsWith('_'))) return;
+      for (const row of matching) {
+        const { keys, item } = row;
+        let n = 0;
+        while (n < Math.min(keys.length, path.length) - 1 &&
+               keys[keys.length - 1 - n] === path[path.length - 1 - n]) n++;
+        // 至少同时匹配对象名和字段，长后缀优先。数组下标和内部字段只供手选。
+        if (n < 2 || n < row.best || keys.some(isIndex)) continue;
+        const dest = pointer(path);
+        if (dest === pointer(keys) || !mvuChange(root, item, dest)) continue;
+        if (n > row.best) { row.hits = []; row.best = n; }
+        if (row.hits.length < 16) row.hits.push({
+          path: dest, from: pointer(keys.slice(0, -n)), to: pointer(path.slice(0, -n)), object: path[path.length - n],
+        });
+      }
+    });
+    if (!complete) return []; // 扫描被截断时无法断言唯一性。
+    const groups = new Map();
+    for (const row of rows) {
+      if (!row || row.hits.length !== 1) continue;
+      const hit = row.hits[0];
+      const key = JSON.stringify([hit.from, hit.to, hit.object]);
+      if (!groups.has(key)) groups.set(key, new Set());
+      groups.get(key).add(hit.path);
+    }
+    return rows.map(row => {
+      if (!row) return null;
+      const hit = row.hits.length === 1 ? row.hits[0] : null;
+      const count = hit ? groups.get(JSON.stringify([hit.from, hit.to, hit.object])).size : 0;
+      return { choices: row.hits.map(h => h.path), hit, count };
+    });
+  }
+
+  // 诊断序号与执行器保持一致。只替换已确认的 path，原操作和值由消息提供。
+  function mapMvuPatches(text, visit) {
+    let block = 0;
+    return normalizeMvuTags(text).replace(/<(?:UpdateVariable|update_variable)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|update_variable)>/gi, chunk =>
+      chunk.replace(/(<JSONPatch\b[^>]*>)([\s\S]*?)(<\/JSONPatch>)/gi, (whole, open, body, close) => {
+        block++;
+        let ops;
+        try { ops = JSON.parse(body); } catch (_) { return whole; }
+        if (!Array.isArray(ops)) return whole;
+        let touched = false;
+        ops.forEach((item, i) => {
+          const path = visit(item, block + ':' + i);
+          if (path && item) { item.path = path; touched = true; }
+        });
+        return touched ? open + JSON.stringify(ops) + close : whole;
+      }));
+  }
+
   const variableUtils = {
+    mvuDisplayBindings,
+    mvuChange,
+    suggestMvuRepairs,
+    mapMvuPatches,
+    visitMvuTargets,
+    mvuKeys,
+    pointer,
+    lookup,
     cloneDeep,
     isPlainObject,
     getPath,
     setPath,
     unsetPath,
     mergeDeep,
+    normalizeMvuTags,
     applyUpdateVariableBlock,
+    updateVariableSteps,
     parseTavernHelperExtension,
     updateCardScriptEnabled,
     extractInitialCardVariables,
@@ -931,7 +1307,7 @@
     let lastSessionId = '';
     let metaTimer = null;
     let settingsTimer = null;
-    const VEYRA_EXTRA_KEYS = new Set(['variables', 'swipeVariables', 'loreTimers']);
+    const VEYRA_EXTRA_KEYS = new Set(['variables', 'swipeVariables', 'loreTimers', 'mvuIssues', 'mvuBase', 'mvuSettled', 'mvuRuns', 'mvuNeedsInitialization']);
     const VEYRA_META_KEYS = new Set(['variables', 'script_variables', 'global_variables', 'loreState']);
 
     function mergeExtraPreserveExtension(sessionExtra, stExtra) {
@@ -1709,6 +2085,7 @@
         VARIABLE_INITIALIZED: 'mag_variable_initialized',
         VARIABLE_UPDATE_STARTED: 'mag_variable_update_started',
         VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended',
+        BEFORE_MESSAGE_UPDATE: 'mag_before_message_update',
         SINGLE_VARIABLE_UPDATED: 'mag_single_variable_updated',
       },
       async getMvuData(option) {
@@ -1759,7 +2136,7 @@
         return true;
       },
       async parseMessage(text, prevData) {
-        return applyUpdateVariableBlock(prevData || {}, text).variables;
+        return applyUpdateVariableBlock(prevData || {}, text, 'smart', host.activeCard?.data?.character_book?.entries).variables;
       },
       async reloadInitVar(draft) {
         const target = isPlainObject(draft) ? draft : { stat_data: {} };

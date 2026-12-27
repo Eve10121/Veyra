@@ -792,7 +792,7 @@ main::-webkit-scrollbar-thumb:hover,
 .voice-hud {
   position: fixed;
   left: 50%;
-  bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(104px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   transform: translateX(-50%);
   z-index: 35;
   display: flex;
@@ -940,7 +940,7 @@ main::-webkit-scrollbar-thumb:hover,
 footer {
   position: sticky;
   bottom: 0;
-  padding: 12px clamp(20px, 5vw, 64px) 18px;
+  padding: 12px clamp(20px, 5vw, 64px) calc(18px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, var(--bg) 38%, var(--bg) 100%);
   z-index: 6;
 }

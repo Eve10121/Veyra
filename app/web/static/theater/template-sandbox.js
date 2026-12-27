@@ -25,6 +25,110 @@
   const MAX_TIMEOUT_MS = 2000;
   const MAX_TEMPLATE_CHARS = 256 * 1024;
   const MAX_OUTPUT_CHARS = 512 * 1024;
+  // Reviewed independent library revisions. No card names or field rules in the evaluator.
+  const reviewedLibraries = new Set(['d273ea6fe8d0aad6ea259d65873bee53b6040a17493e478b7185d27effd8e0ac']);
+  async function libraryKey(cardId, script) {
+    if (!cardId || !script?.id || !script.content || !root.crypto?.subtle) return '';
+    const bytes = new TextEncoder().encode(script.content.trim().replace(/\r\n?/g, '\n'));
+    const digest = new Uint8Array(await root.crypto.subtle.digest('SHA-256', bytes));
+    return 'veyra.ejs.lib.' + JSON.stringify([cardId, script.id]) + ':' +
+      Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function libraryEnabled(key, store) {
+    if (!key) return false;
+    let choice;
+    try { choice = (store === undefined && typeof window !== 'undefined' ? root.localStorage : store)?.getItem(key); } catch (_) {}
+    return choice == null ? reviewedLibraries.has(key.slice(-64)) : choice === '1';
+  }
+
+  async function cardLibraries(card, store) {
+    if (card?.data?.extensions?.veyra_trusted !== true) return [];
+    const vars = root.VeyraTheater?.variables ||
+      (typeof module === 'object' && module.exports ? require('./st-compat-shim.js').variables : null);
+    const scripts = vars?.parseTavernHelperExtension(card)?.scripts || [];
+    const libs = [];
+    for (const sc of scripts) {
+      if (!sc.enabled || !sc.content || sc.content.length > MAX_TEMPLATE_CHARS) continue;
+      const key = await libraryKey(card.id, sc);
+      if (libraryEnabled(key, store)) libs.push({id:sc.id, source:sc.content});
+    }
+    return libs;
+  }
+
+  // Serialize one snapshot per request. Keep original IDs even for hidden messages.
+  function messageRows(messages, user, char) {
+    return (messages || []).map((raw, i) => {
+      const m = raw || {};
+      const role = m.role || 'assistant';
+      const swipes = m.swipes?.length && Array.isArray(m.swipes) ? m.swipes.map(String) : [String(m.content ?? m.message ?? '')];
+      const swipe_id = Math.max(0, Math.min(swipes.length - 1, Math.trunc(Number(m.swipe_id)) || 0));
+      const extra = m.extra || {};
+      const swipes_data = swipes.map((_, n) => m.swipes_data?.[n] ?? extra.swipeVariables?.[n] ??
+        (n === swipe_id ? m.variables ?? m.data ?? extra.variables : null) ?? {});
+      const { swipeVariables, variables, mvuBase, ...info } = extra;
+      return {
+        message_id: i, role, name: String(m.name || (role === 'user' ? user : char) || ''),
+        is_hidden: !!(m.is_hidden || m.hidden || m.is_system || extra.bbs_hidden || extra.is_hidden),
+        swipe_id, swipes, swipes_data, extra:info, swipes_info:m.swipes_info || m.swipe_info || [],
+        message: swipes[swipe_id], content: swipes[swipe_id],
+      };
+    });
+  }
+
+  // These functions also run inside the generated Worker / Node VM.
+  function createReader(rows, clone) {
+    return function getChatMessages(range, options = {}) {
+      if (!rows.length) return [];
+      const expression = String(range ?? '0--1').trim().replace(/\{\{\s*lastMessageId\s*\}\}/gi, String(rows.length - 1));
+      const match = /^(-?\d+)(?:\s*-\s*(-?\d+))?$/.exec(expression);
+      if (!match) return [];
+      const clamp = n => Math.max(0, Math.min(rows.length - 1, n < 0 ? rows.length + n : n));
+      const a = clamp(Number(match[1])), b = clamp(Number(match[2] ?? match[1]));
+      const result = [];
+      for (let i = Math.min(a,b); i <= Math.max(a,b); i++) {
+        const row = rows[i];
+        if (options.role && options.role !== 'all' && row.role !== options.role) continue;
+        if (options.hide_state && options.hide_state !== 'all' && (options.hide_state === 'hidden') !== row.is_hidden) continue;
+        const {message_id, name, role, is_hidden, swipe_id, swipes, swipes_data, swipes_info} = row;
+        const item = {message_id, name, role, is_hidden, swipe_id, swipes, swipes_data};
+        if (options.include_swipes) item.swipes_info = swipes.map((_, n) => swipes_info[n] || (n === swipe_id ? row.extra : {}));
+        else Object.assign(item, {message:row.message, content:row.message, data:swipes_data[swipe_id], extra:swipes_info[swipe_id] || row.extra});
+        result.push(clone(item));
+      }
+      return result;
+    };
+  }
+
+  function loadLibraries(libraries, helper, lodash, missing) {
+    if (!libraries?.length) return undefined;
+    const scope = new Proxy(Object.create(null), {
+      get(target, key) {
+        if (typeof key === 'string' && !(key in target) && missing.size < 32) missing.add(key.slice(0, 96));
+        return target[key];
+      }
+    });
+    scope.top = scope.parent = scope.window = scope;
+    scope.TavernHelper = helper;
+    scope.initializeGlobal = (name, value) => {
+      if (typeof name !== 'string' || !name || (name in scope && scope[name] !== value)) throw Error('共用脚本注册名冲突');
+      scope[name] = value;
+    };
+    for (const lib of libraries) {
+      try {
+        const previous = new Map(Object.entries(scope));
+        const init = new Function('window','parent','top','globalThis','initializeGlobal','TavernHelper','_', '"use strict";\n' + lib.source);
+        init(scope,scope,scope,scope,scope.initializeGlobal,helper,lodash);
+        for (const [key, value] of previous) {
+          if (scope[key] !== value) throw Error('共用脚本覆盖已有注册名 ' + key);
+        }
+      } catch (err) {
+        throw Error('EJS 共用脚本 ' + lib.id + ' 初始化失败 ' + err.message);
+      }
+    }
+    return scope;
+  }
+
 
   function hasEjsSyntax(text) {
     if (typeof text !== 'string' || !text) return false;
@@ -163,6 +267,8 @@
   function buildSandboxRuntimeSource() {
     return `
       'use strict';
+      ${createReader.toString()}
+      ${loadLibraries.toString()}
       function __clone(v) {
         if (v === null || typeof v !== 'object') return v;
         try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; }
@@ -424,17 +530,31 @@
                 ? Object.assign({ 更新方式: '随AI输出' }, __clone(ctx.mvuSettings))
                 : { 更新方式: '随AI输出' };
             }
+            if (t === 'message') {
+              const rows = ctx.messages;
+              if (!rows.length) return __clone(msgVars);
+              const latest = o.message_id === undefined || o.message_id === 'latest';
+              const id = latest ? -1 : Number(o.message_id);
+              if (!Number.isInteger(id) || id < -rows.length || id >= rows.length) throw Error('消息楼层超出范围');
+              const row = latest ? rows.slice().reverse().find(m => !m.is_hidden) : rows[id < 0 ? rows.length + id : id];
+              return __clone(row?.swipes_data[row.swipe_id] || {});
+            }
             if (t === 'global') return __clone(globalVars);
-            if (t === 'message') return __clone(msgVars);
             return __clone(mergedVars);
           },
-          getChatMessages() { return __clone(ctx.messages || []); },
+          getChatMessages: createReader(ctx.messages, __clone),
           getLastMessageId() { return Number(ctx.lastMessageId) || 0; },
         };
+        const missing = new Set();
+        const scope = loadLibraries(ctx.libraries, TavernHelper, __lodash, missing);
+        missing.clear();
+        const visible = ctx.messages.filter(m => !m.is_hidden).map(({message_id, role, name, content, message}) =>
+          ({message_id, role, name, content, message}));
         const fn = new Function(
           '__esc', 'getvar', 'setvar', 'getLocalVar', 'setLocalVar', 'getGlobalVar', 'setGlobalVar', '_', 'TavernHelper',
           'char', 'user', 'lastMessageId', 'lastMessage', 'lastUserMessage', 'lastCharMessage',
           'is_group', 'messages', 'chat', 'chat_metadata', 'variables',
+          'window', 'globalThis', 'getChatMessages', 'getVariables', 'parent', 'top',
           compiledBody
         );
         const output = String(fn(
@@ -446,12 +566,12 @@
           String(ctx.lastUserMessage || ''),
           String(ctx.lastCharMessage || ''),
           Boolean(ctx.is_group),
-          __clone(ctx.messages || []),
-          __clone(ctx.messages || []),
+          __clone(visible),
+          __clone(visible),
           __clone(ctx.chat_metadata || {}),
-          __clone(mergedVars)
+          __clone(mergedVars), scope, scope || globalThis, TavernHelper.getChatMessages, TavernHelper.getVariables, scope, scope
         ) || '');
-        return { output, varChanges, chatVariables: chatVars, globalVariables: globalVars, messageVariables: msgVars };
+        return { output, varChanges, missing: Array.from(missing), chatVariables: chatVars, globalVariables: globalVars, messageVariables: msgVars };
       }
     `;
   }
@@ -471,10 +591,13 @@
           try { Object.defineProperty(self, k, { value: undefined, writable: false, configurable: false }); } catch (_) {}
         });
         ${buildSandboxRuntimeSource()}
+        let snapshot;
         self.onmessage = function (ev) {
           var req = ev && ev.data;
           if (!req || typeof req.id !== 'number') return;
           try {
+            if (req.snapshot) snapshot = req.snapshot;
+            if (snapshot) Object.assign(req.ctx, snapshot);
             var res = __runOne(String(req.body || ''), req.ctx || {});
             _postMessage({ id: req.id, ok: true, res: res });
           } catch (err) {
@@ -485,35 +608,34 @@
     `;
   }
 
-  let sharedWorker = null;
-  let sharedWorkerUrl = '';
+  const defaultBatch = {};
   let workerReqSeq = 0;
 
-  function disposeWorker() {
-    if (sharedWorker) {
-      try { sharedWorker.terminate(); } catch (_) { /* 忽略 */ }
-      sharedWorker = null;
+  function disposeWorker(batch = defaultBatch) {
+    if (batch.worker) {
+      try { batch.worker.terminate(); } catch (_) { /* 忽略 */ }
+      batch.worker = null;
     }
-    if (sharedWorkerUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      try { URL.revokeObjectURL(sharedWorkerUrl); } catch (_) { /* 忽略 */ }
-      sharedWorkerUrl = '';
+    if (batch.url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(batch.url); } catch (_) { /* 忽略 */ }
+      batch.url = '';
     }
   }
 
-  function ensureBrowserWorker() {
-    if (sharedWorker) return sharedWorker;
+  function ensureBrowserWorker(batch) {
+    if (batch.worker) return batch.worker;
     if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
       return null;
     }
     const blob = new Blob([buildWorkerSource()], { type: 'application/javascript' });
-    sharedWorkerUrl = URL.createObjectURL(blob);
-    sharedWorker = new Worker(sharedWorkerUrl);
-    return sharedWorker;
+    batch.url = URL.createObjectURL(blob);
+    batch.worker = new Worker(batch.url);
+    return batch.worker;
   }
 
-  function runInBrowserWorker(compiledBody, ctx, timeoutMs) {
+  function runInBrowserWorker(compiledBody, ctx, timeoutMs, batch = defaultBatch) {
     return new Promise((resolve) => {
-      const worker = ensureBrowserWorker();
+      const worker = ensureBrowserWorker(batch);
       if (!worker) {
         resolve({ ok: false, timedOut: false, error: '当前运行环境不支持 Worker 沙盒' });
         return;
@@ -535,20 +657,28 @@
         else done({ ok: false, timedOut: false, error: d.error || 'EJS 模板执行异常' });
       };
       const onErr = (ev) => {
-        disposeWorker();
+        disposeWorker(batch);
         done({ ok: false, timedOut: false, error: (ev && ev.message) || 'EJS 沙盒 Worker 异常' });
       };
       const timer = setTimeout(() => {
         // 硬超时：直接 terminate 杀掉死循环线程，下一次请求自动重建干净 Worker
-        disposeWorker();
+        disposeWorker(batch);
         done({ ok: false, timedOut: true, error: `EJS 模板执行超时（>${timeoutMs}ms）` });
       }, timeoutMs);
       worker.addEventListener('message', onMsg);
       worker.addEventListener('error', onErr);
       try {
-        worker.postMessage({ id, body: compiledBody, ctx });
+        if (batch === defaultBatch) {
+          worker.postMessage({ id, body: compiledBody, ctx });
+        } else {
+          // A request owns its worker. Transfer the immutable history and sources only once.
+          const { messages, libraries, ...dynamic } = ctx;
+          const snapshot = batch.sent === worker ? undefined : { messages, libraries };
+          worker.postMessage({ id, body: compiledBody, ctx: dynamic, snapshot });
+          batch.sent = worker;
+        }
       } catch (err) {
-        disposeWorker();
+        disposeWorker(batch);
         done({ ok: false, timedOut: false, error: (err && err.message) || String(err) });
       }
     });
@@ -589,14 +719,7 @@
       if (!obj || typeof obj !== 'object') return {};
       try { return JSON.parse(JSON.stringify(obj)); } catch (_) { return {}; }
     };
-    const msgs = Array.isArray(c.messages)
-      ? c.messages.map((m, idx) => ({
-        message_id: Number.isFinite(Number(m && m.message_id)) ? Number(m.message_id) : idx,
-        role: String((m && m.role) || 'assistant'),
-        name: String((m && m.name) || ''),
-        content: String((m && (m.content !== undefined ? m.content : m.message)) || '').slice(0, 8000),
-      }))
-      : [];
+    const msgs = Array.isArray(c.messages) ? messageRows(c.messages, c.user, c.char) : [];
     return {
       char: String(c.char || ''),
       user: String(c.user || ''),
@@ -606,6 +729,7 @@
       lastCharMessage: String(c.lastCharMessage || ''),
       is_group: Boolean(c.is_group),
       messages: msgs,
+      libraries: Array.isArray(c.libraries) ? c.libraries.map(x => ({ id: String(x.id), source: String(x.source) })) : [],
       chat_metadata: safeClone(c.chat_metadata),
       chatVariables: safeClone(c.chatVariables),
       globalVariables: safeClone(c.globalVariables),
@@ -617,7 +741,7 @@
   /**
    * 渲染单条含 EJS 语法的文本。绝不在主页面执行模板代码。
    */
-  async function renderTemplate(template, rawCtx, options) {
+  async function renderTemplate(template, rawCtx, options, batch) {
     const raw = String(template === undefined || template === null ? '' : template);
     if (!hasEjsSyntax(raw)) {
       return { ok: true, output: raw, changed: false, timedOut: false, error: '', varChanges: [] };
@@ -634,7 +758,7 @@
     }
     const opts = (options && typeof options === 'object') ? options : {};
     const timeoutMs = Math.max(20, Math.min(MAX_TIMEOUT_MS, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
-    const ctx = sanitizeContext(rawCtx);
+    const ctx = batch ? rawCtx : sanitizeContext(rawCtx);
 
     let compiledBody = '';
     try {
@@ -653,7 +777,7 @@
     const isNode = typeof process !== 'undefined' && process.versions && process.versions.node && typeof Worker !== 'function';
     const execRes = isNode
       ? await runInNodeVm(compiledBody, ctx, timeoutMs)
-      : await runInBrowserWorker(compiledBody, ctx, timeoutMs);
+      : await runInBrowserWorker(compiledBody, ctx, timeoutMs, batch);
 
     if (!execRes || !execRes.ok) {
       return {
@@ -674,6 +798,7 @@
       ok: true,
       output,
       changed: output !== raw,
+      missing: execRes.res?.missing || [],
       timedOut: false,
       error: '',
       varChanges: Array.isArray(execRes.res && execRes.res.varChanges) ? execRes.res.varChanges : [],
@@ -692,12 +817,22 @@
    * - dryRun 与正式请求均不直接修改外部入参对象，由调用方决定是否应用临时变更。
    */
   async function renderMessages(messages, rawCtx, options) {
+    const batch = {};
+    try {
+      return await renderBatch(messages, rawCtx, options, batch);
+    } finally {
+      disposeWorker(batch);
+    }
+  }
+
+  async function renderBatch(messages, rawCtx, options, batch) {
     const list = Array.isArray(messages) ? messages : [];
     const opts = (options && typeof options === 'object') ? options : {};
     const workingCtx = sanitizeContext(rawCtx);
     const outMessages = [];
     const allVarChanges = [];
     const diagnostics = [];
+    const trace = [];
     let rendered = 0;
     let failed = 0;
     let timedOut = 0;
@@ -710,7 +845,11 @@
         continue;
       }
       const beforeLen = item.content.length;
-      const res = await renderTemplate(item.content, workingCtx, opts);
+      const res = await renderTemplate(item.content, workingCtx, opts, batch);
+      if (opts.trace) trace.push({
+        input: idx, output: res.ok && item.role === 'system' && !res.output.trim() ? null : outMessages.length,
+        length: res.output.length, ok: res.ok, missing: res.missing || [],
+      });
       if (res.ok) {
         rendered += 1;
         savedChars += Math.max(0, beforeLen - res.output.length);
@@ -740,6 +879,7 @@
       varChanges: opts.dryRun ? [] : allVarChanges,
       diagnostics,
       stats: {
+        ...(opts.trace ? { trace } : {}),
         rendered,
         failed,
         timedOut,
@@ -749,6 +889,7 @@
   }
 
   return {
+    libraryKey, libraryEnabled, cardLibraries, messageRows,
     DEFAULT_TIMEOUT_MS,
     hasEjsSyntax,
     compileEjsToBody,
