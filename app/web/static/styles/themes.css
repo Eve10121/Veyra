@@ -665,7 +665,7 @@
    ════════════════════════════════════════════════════════════════ */
 
 /* 每套配色只给「主色 + 背景色相」，明暗由 data-mode 决定 */
-:root[data-theme="studio"]   { --tint: #64748b; --accent: #4f6ef7; --accent-2: #7c5cff; --on-accent: #ffffff; }
+:root[data-theme="studio"]   { --tint: #64748b; --accent: #61bee7; --accent-2: #7c5cff; --on-accent: #141821; }
 :root[data-theme="original"] { --tint: #b06ab3; --accent: #d63384; --on-accent: #ffffff; }
 :root[data-theme="canopy"]   { --tint: #6f8f5a; --accent: #8a8a2e; --accent-fill: #6e6e25; --on-accent: #ffffff; }
 :root[data-theme="current"]  { --tint: #3aa6a6; --accent: #0f9b8e; --accent-fill: #0c7c72; --on-accent: #ffffff; }

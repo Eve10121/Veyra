@@ -6,7 +6,7 @@
 
     // 配色预设：浅色/深色各一张卡，id 和 CSS 的 :root[data-theme=...] 对齐
     const THEMES = [
-      { id: 'studio', name: '靛蓝', light: { bg: '#f4f5f8', panel: '#ffffff', accent: '#3b6ef6', text: '#141821' }, dark: { bg: '#0a0b0e', panel: '#15171d', accent: '#3b6ef6', text: '#f2f4f8' } },
+      { id: 'studio', name: '靛蓝', light: { bg: '#f4f5f8', panel: '#ffffff', accent: '#61bee7', text: '#141821' }, dark: { bg: '#0a0b0e', panel: '#15171d', accent: '#61bee7', text: '#f2f4f8' } },
       { id: 'original', name: '玫红', light: { bg: '#f8f0f8', panel: '#ffffff', accent: '#d63384', text: '#2a1420' }, dark: { bg: '#130a15', panel: '#1e1322', accent: '#d63384', text: '#f6eaf4' } },
       { id: 'canopy', name: '橄榄', light: { bg: '#f1f5ec', panel: '#ffffff', accent: '#8a8a2e', text: '#1c2114' }, dark: { bg: '#0b120c', panel: '#151f16', accent: '#8a8a2e', text: '#eef6e7' } },
       { id: 'current', name: '青碧', light: { bg: '#edf5f5', panel: '#ffffff', accent: '#0f9b8e', text: '#0f2424' }, dark: { bg: '#071315', panel: '#0f1f21', accent: '#0f9b8e', text: '#e6f8f8' } },

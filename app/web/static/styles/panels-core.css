@@ -1402,7 +1402,7 @@ body.rail-mini .rail-toggle::before {
   background: var(--accent-fill);
   border: none;
   box-shadow: none;
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 500;
   transition:
     background 150ms var(--ease-smooth),
