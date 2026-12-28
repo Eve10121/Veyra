@@ -1,6 +1,6 @@
 # Veyra
 
-![Veyra 双模式功能全景图（伙伴模式与剧场模式）](screenshots/veyra-overview.png)
+![Veyra 双模式功能全景图（伙伴模式与剧场模式）](assets/veyra-overview.png)
 
 [![CI](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml/badge.svg)](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml)
 
