@@ -1,8 +1,14 @@
 # Veyra
 
+![Veyra 双模式功能全景图（伙伴模式与剧场模式）](screenshots/veyra-overview.png)
+
 [![CI](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml/badge.svg)](https://github.com/Eve10121/Veyra/actions/workflows/ci.yml)
 
-跑在本机的桌面 AI 伙伴：有人格和记忆，能聊天、看图、联网搜索、读写 Word 文档、提醒日程；内置与伙伴模式完全隔离的**剧场模式（SillyTavern 角色卡 / 世界书 / 预设 / 酒馆助手 / 第三方扩展兼容，支持手机离线独立游玩与双向同步）**；在 Windows 上还支持《明日方舟》与《崩坏：星穹铁道》日常脚本、桌宠小窗及桌面控制。
+Veyra 是运行在本机的桌面 AI 伙伴，有独立的人格和记忆，能聊天、看图、联网搜索、读写 Word 文档和提醒日程。通过**跨天委托与主动跟进**，你可以把一件事拆成几步，随时查看成果，隔天接着做，让她在约好的时间询问进度。
+
+在 Windows 上，**统一游戏日常队列**可以按顺序调度《明日方舟》《崩坏：星穹铁道》等游戏的日常脚本。聊天页上方的实时进度条会显示正在执行哪一款游戏。队列逐款生成战报，跑完可按设置自动收尾。Windows 还支持桌宠小窗和桌面控制。
+
+独立的**剧场模式**兼容 SillyTavern 角色卡、世界书、预设、酒馆助手和第三方扩展，支持手机离线游玩与电脑双向同步。
 
 > **只是想用起来** → 看 [使用说明.md](docs/使用说明.md)（启动、配模型、人格与记忆、扩展、手机访问、排错）。
 > 这份 README 是给**改代码**的人看的。
@@ -10,27 +16,23 @@
 
 > **免责声明（游戏脚本风险）**：Veyra 仅提供第三方开源游戏自动化脚本的本地调度、队列管理与下载封装，不包含亦不修改任何游戏客户端代码。使用任何第三方游戏自动化脚本本身均存在违反游戏服务条款、账号受限或封禁等风险，是否启用相关功能请自行评估并自行承担全部后果。
 
-## 界面
-
-![对话：让它跑《明日方舟》日常并回报结果](screenshots/chat.png)
-
-![开始：一键接入模型](screenshots/start.png)
-
 ## 现在是什么样
 
 | 能力 | 说明 |
 |---|---|
 | 入口与平台 | Windows：`Veyra.exe`（WebView2 窗口）+ 桌宠小窗；Linux / macOS：`./start.sh` 本地网页服务；三端均支持手机浏览器 / APK |
 | 人格与会话 | 每个会话有独立的人设、会话与记忆，key 形如 `web:<人格名>`，彼此隔离 |
+| 跨天委托与主动跟进 | 在聊天或任务中心确认目标、步骤和资料，查看每步成果，重启后从未完成的步骤继续。支持单次或每日跟进、改期、当天静默和停止提醒，完成或取消后不再催促（[试用指南](docs/PERSONAL-AGENT-TRIAL.md)） |
 | 记忆 | 常驻摘要（≤600 字，专名锚定）→ 批次摘要（每 20 条一句，只追加）→ 归档原文检索（SQLite FTS5 + BM25 增量索引 + 按天时间衰减）；外加精简全量注入的长期慢变量档案与可读可编辑的 Markdown 记忆笔记 |
 | 扩展 | 跨平台：提醒、待办、便签、天气、系统信息、`docgen` 写 Word；仅 Windows：MAA 明日方舟、三月七小助手（星铁）、关程序、桌宠、Windows 控制 |
+| 统一游戏日常队列 | Windows 上的聊天指令、游戏管家和定时任务共用一条队列，支持多游戏按序调度。聊天页上方的实时进度条显示当前游戏和完成进度，可随时停止。任务中心可查看逐款战报、只重试失败项，跑完后可按设置自动收尾 |
 | MCP | 扩展页「MCP 服务」可粘贴 Claude Desktop / Cursor 风格的 `mcpServers` JSON，接入文件系统、Obsidian、Playwright、GitHub 等外部 MCP；支持 stdio + Streamable HTTP、风险等级、对话模式隔离与子工具禁用（[说明](docs/MCP.md)） |
 | 任务过程 | 干活时实时显示「思考 / 运行命令 / 桌面操作 / 文件 / 网页 / 游戏任务」每一步，带状态、耗时，点开可看参数和结果；刷新后历史里也能回看 |
 | 文档 | **收** Word（.doc/.docx）/ Excel（.xlsx）/ PDF / 纯文本 → 抽正文进对话；**产** `.docx`（`write_doc`：可按模板套排版、填占位符、指定目录） |
 | 搜索 | 三层：DeepSeek 原生服务端搜索（带引用摘要）→ 模型网关 `/tools/search` → Bing RSS / DuckDuckGo 抓取；启动日志会写走的是哪层 |
 | 语音 | TTS（本地 GPT-SoVITS / 千问云端 / 浏览器 speechSynthesis，纯标准库实现，兼容 Python 3.13+）、ASR（sherpa-onnx + SenseVoice） |
 | 手机 | 局域网 / Tailscale 浏览器直连，或从 Releases 下载 APK（`Veyra-*-android.apk`）安装；内置**手机离线剧场**，无电脑时也能直连模型 API 游玩，连回电脑后一键双向同步 |
-| 剧场模式 | 与伙伴模式、主记忆和现实工具**完全隔离**的角色扮演工作台：支持 SillyTavern V2/V3 角色卡（PNG/JSON）、世界书（Lorebook）、酒馆预设（含 SPreset 工具流与消息压合）、正则与沙盒状态栏渲染（支持 Vue / YAML / jQuery / Lodash）、内置酒馆助手（渲染设置、全局/预设/角色卡/世界书多作用域脚本管理、提示词/变量/日志查看器）与 Git 链接安装第三方扩展（如柏宝书） |
+| 剧场模式 | 与伙伴模式、主记忆和现实工具隔离。支持 SillyTavern V2/V3 角色卡（PNG/JSON）和预设（含 SPreset 工具流与消息压合），对齐酒馆宏、世界书高级规则和提示词管理器，支持 **Claude / Gemini 原生协议**。<br>**原生接管 MVU 变量更新**，支持 JSONPatch 路径约束、额外模型解析配置、逐条校验与自动恢复。<br>内置酒馆助手，可按全局、预设、角色卡或世界书管理脚本，查看提示词、变量和日志。支持正则与沙盒状态栏渲染（Vue / YAML / jQuery / Lodash），可通过 Git 链接安装第三方扩展（如柏宝书） |
 
 ## 快速开始
 
@@ -66,7 +68,7 @@ docker compose up -d --build
 docker run -d --name veyra -p 8765:8765 -v "$PWD/data:/app/data" ghcr.io/eve10121/veyra:latest
 ```
 
-> GHCR 镜像随每个 `v*` tag 发布：`ghcr.io/eve10121/veyra:v0.1.7` + `:latest`。
+> GHCR 镜像随每个 `v*` tag 发布。可指定版本（如 `ghcr.io/eve10121/veyra:v0.4.19`），也可使用 `:latest`。
 
 ### 构建 Windows 分发包
 
@@ -88,9 +90,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 **普通用户不用自己配 Android SDK 编译**：发版时 CI 会打一个通用调试版 APK 挂到
 [GitHub Releases](https://github.com/Eve10121/Veyra/releases)，直接下载其中的 `Veyra-*-android.apk` 装到手机即可。
 
-> **签名说明**：从 v0.1.10 起，APK 统一使用仓库内 `mobile/android/app/veyra-debug.keystore` 签名，
-> 以后各版本可以互相覆盖安装（这是 debug 证书，只用于侧载，不适合上架应用商店）。
-> 更早的 v0.1.9 及以前是 CI 每次随机生成的 debug 签名，从旧版升级到 v0.1.10 需要**先卸载一次**。
+> 从 `v0.1.10` 起，APK 统一使用同一份 debug 证书签名，后续版本可直接覆盖安装。该证书仅用于侧载，不适合上架应用商店。
 
 更新检查会先问电脑上的 `/api/app/version`；电脑没托管新包（或手机还没连电脑）时，
 会自动回退到 GitHub Releases，直接下载公开的 APK 更新。
@@ -106,12 +106,12 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 |---|---|
 | `app\` | 可运行副本，**所有改动都在这里** |
 | `app\agent_core\` | 渠道无关内核：配置、会话、模型、工具表、记忆、检索、对话引擎 `engine\` |
-| `app\services\` | 服务层：`chat_bridge.py`（对话桥接）、`idle_watchdog.py`（宿主保活与单实例）、`theater*.py`（剧场会话/世界书/预设/Git 扩展与同步）、`tts/` 目录包（缓存/合成/进程管理）、记忆/档案/检索、扩展、ASR、远程访问、版本快照、游戏锁 |
-| `app\server\routes_*.py` | HTTP 接口（chat / config / memory / extensions / games / persona / theater / versions / ui / app / pet / tts / media / proactive） |
+| `app\services\` | `chat_bridge.py`（对话桥接）、`idle_watchdog.py`（宿主保活与单实例）、`task_*.py`（伙伴委托、持久化与跟进）、`bg_tasks.py`（后台任务注册、进度推送与停止）、`game_queue.py`（多游戏调度与自动收尾）、`game_reports.py`（战报存储与查询）。<br>另有 `theater*.py`（剧场会话、世界书、预设、Git 扩展与同步）、`tts/`（缓存、合成与进程管理）、记忆与检索、扩展、ASR、远程访问、版本快照及游戏锁 |
+| `app\server\routes_*.py` | HTTP 接口（app / backup / chat / config / extensions / game_play / games / kb / mcp / media / memory / onboarding / persona / pet / proactive / schedules / sessions / tasks / theater / tts / ui / versions） |
 | `app\chat_web.py` | 精简 HTTP 服务入口（Handler、日志与启动装配；核心桥接已拆至 `services/chat_bridge.py`） |
 | `app\agent_setup.py` | 把 `Settings` 装配成 Agent（人格、记忆、工具表、扩展装载） |
 | `app\web\` | 前端：`chat.html` + `static\app.js` + `styles/*.css` + `panels/*.js` + `features/*.js` + `static\theater\*`（PC 与手机离线端共用的剧场引擎、兼容壳与 UI），**零构建、无 npm** |
-| `data\` | 运行后生成（不随仓库）：会话、记忆、归档、扩展、配置、日志、图片、版本快照 |
+| `data\` | 本地数据，包括会话、记忆、归档、任务库、游戏战报、扩展、配置、日志、图片和版本快照 |
 | `mobile\` | Capacitor 工程（Android APK） |
 | `docs\` | 文档：`使用说明.md`（用户手册）、`ARCHITECTURE.md`、`handoff\`（开发日志）、`archive\`（历史归档） |
 | `tools\` | 统一门禁 `check.py`、构建脚本（图标、启动器、快捷方式）、真对话冒烟、价格表同步（`sync-prices.py`）、版本号统一（`bump-version.py`）、QQ 记忆导入（历史用途） |
@@ -119,7 +119,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 | `runtime\` | 本地生成（不随仓库）：`asr-venv`（ASR 依赖，装不进便携 Python）、`webview` 宿主运行时 |
 | `_removed\` | 本地留档（不随仓库）：下线组件与旧产物的历史副本 |
 | `.python\` | 本地便携 Python（不随仓库；`tools/vendor-docx.py` 会往里装依赖） |
-| `screenshots\` | README 用的界面截图 |
+| `screenshots\` | 双模式功能全景图和历史界面截图 |
 | `start.sh` | Linux / macOS 启动脚本（纯服务模式运行 `app/chat_web.py`） |
 | `Veyra.exe` | Windows 启动器（`launcher.cs` 编译，`/target:winexe`，无控制台） |
 | `desktop.pyw` | Windows 桌面入口：`pythonw` 跑它 → 接日志 → 进 `chat_web`（`--exit-if-idle 15`） |
@@ -266,6 +266,7 @@ python tools/smoke-chat.py
 |---|---|
 | [docs/使用说明.md](docs/使用说明.md) | 给使用者的完整手册 |
 | [伙伴委托 · 七天试用](docs/PERSONAL-AGENT-TRIAL.md) | 跨天跟进、游戏日常、关闭与恢复、试用记录表 |
+| [docs/MCP.md](docs/MCP.md) | 接入外部 MCP 服务、导入配置、测试连接与管理工具权限 |
 | [docs/DOCGEN.md](docs/DOCGEN.md) | 让她写 Word：标记语法、套模板、保存目录、**来源闸**、搜索三层链 |
 | [docs/UI-CODE-MAP.md](docs/UI-CODE-MAP.md) | 前端改动定位表（含 🔒「不能换的行」） |
 | [docs/UI-BUTTON-BUBBLE.md](docs/UI-BUTTON-BUBBLE.md) | 只改按钮/气泡时的属性对照表 |
