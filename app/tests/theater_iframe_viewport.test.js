@@ -188,11 +188,161 @@ async function launchCdpSession(browserBin, url) {
   return { send, evalJs, close };
 }
 
+// Optional heap probe. Compare the same mounted frames before and after full history access.
+async function measureDisplayHeap(cdp) {
+  const usage = async () => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    return (await cdp.send('Runtime.getHeapUsage')).usedSize;
+  };
+  const mount = async () => {
+    const r = window.VeyraTheater.regexRenderer;
+    const messages = Array.from({length:120},(_,i)=>{
+      const data = {stat_data:{items:Array.from({length:300},(_,j)=>({id:j, count:i+j, label:'物品'+j}))}};
+      return {message_id:i,message:'row',swipes:['row'],swipe_id:0,data,swipes_data:[data]};
+    });
+    const get = r.createDisplaySnapshotBatch(i=>({messages,currentMessageId:i,lastMessageId:119}));
+    const host = document.createElement('div');
+    host.id = 'heap-probe';
+    document.body.appendChild(host);
+    host.innerHTML = Array.from({length:6},(_,i)=>r.renderMessageWithRegex('<html><body>status</body></html>',
+      {allowSameOrigin:true,renderMarkdown:x=>x,getThSnapshot:()=>get(114+i)})).join('');
+    const frames = Array.from(host.querySelectorAll('iframe'));
+    for (let i=0; i<150 && frames.some(f=>!f.contentWindow.TavernHelper); i++) {
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    return frames.map(f=>f.contentWindow.TavernHelper.getChatMessages(-1)[0].data.stat_data.items.length);
+  };
+  const base = await usage();
+  try {
+    assert.deepEqual(await cdp.evalJs('('+mount.toString()+')()'),Array(6).fill(300));
+    const latest = await usage();
+    await cdp.evalJs(`document.querySelectorAll('#heap-probe iframe').forEach(f=>{
+      f.contentWindow.TavernHelper._state.messages.forEach(row=>void row.data);
+    })`);
+    const full = await usage();
+    console.log('JS heap bytes', {base,latest,full});
+  } finally {
+    await cdp.evalJs("document.getElementById('heap-probe')?.remove()");
+  }
+}
+
+async function verifySandboxBroadcast() {
+  const r = window.VeyraTheater.regexRenderer;
+  const frames = ['th-html-frame','th-script-runner'].map(name=>{
+    const frame = document.createElement('iframe');
+    frame.className = name;
+    frame.setAttribute('sandbox','allow-scripts');
+    frame.srcdoc = r.buildTavernHelperInlineScript(name,{messages:[]}) +
+      `<script>
+        for (const event of ['message_updated','mag_variable_update_ended','variable_updated']) {
+          TavernHelper.eventOn(event,()=>{
+            const row = TavernHelper.getChatMessages(0)[0];
+            parent.postMessage({probe:[event,row.data.balance,row.message]},'*');
+          });
+        }
+        parent.postMessage({probe:['ready']},'*');
+      </script>`;
+    return frame;
+  });
+  const seen = [[],[]];
+  function collect(e) {
+    const idx = frames.findIndex(f=>f.contentWindow===e.source);
+    if (idx>=0 && e.data?.probe) seen[idx].push(e.data.probe);
+  }
+  window.addEventListener('message',collect);
+  try {
+    document.body.append(...frames);
+    for (let i=0;i<100 && seen.some(list=>!list.length);i++) await new Promise(resolve=>setTimeout(resolve,20));
+    const data = {balance:42};
+    r.broadcastSnapshotEvents([
+      {event:'mag_variable_update_ended',displayOnly:true,payload:[data,{}]},
+      {event:'message_updated',payload:0},
+      {event:'variable_updated',payload:data},
+    ],{messages:[{swipe_id:0,message:'updated',swipes:['updated'],data,swipes_data:[data]}],lastMessageId:0});
+    for (let i=0;i<100 && (seen[0].length<4 || seen[1].length<3);i++) await new Promise(resolve=>setTimeout(resolve,20));
+    return seen;
+  } finally {
+    window.removeEventListener('message',collect);
+    frames.forEach(f=>f.remove());
+  }
+}
+
+async function verifyDisplayBatch() {
+  const r = window.VeyraTheater.regexRenderer;
+  const title = "O'Brien & \"月亮\" <标签> \u2028下一行\u2029";
+  const data = {stat_data:{title}};
+  const messages = [
+    {message_id:0, role:'assistant', message:'b', swipes:['a','b'], swipe_id:1,
+      data, swipes_data:[{stat_data:{title:'old'}},data]},
+    {message_id:1, role:'assistant', message:'c', swipes:['c'], swipe_id:0,
+      data:{value:2}, swipes_data:[{value:1}]},
+  ];
+  let builds = 0;
+  const batch = () => r.createDisplaySnapshotBatch(i => {
+    builds++;
+    return {messages, currentMessageId:i, lastMessageId:1, cardId:'fixture'};
+  });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  async function render(get, ids) {
+    host.innerHTML = ids.map(i => r.renderMessageWithRegex('<html><body>status</body></html>',
+      {allowSameOrigin:true,renderMarkdown:x=>x,getThSnapshot:()=>get(i)})).join('');
+    const frames = Array.from(host.querySelectorAll('iframe'));
+    for (let i=0; i<100 && frames.some(f=>!f.contentWindow.TavernHelper); i++) {
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    return frames.map(f=>f.contentWindow.TavernHelper);
+  }
+  try {
+    const [a,b] = await render(batch(), [0,1]);
+    a._state.messages[0].data.stat_data.title = 'local';
+    const [first,second] = b.getChatMessages('0-1');
+    const result = [builds,a.getCurrentMessageId(),b.getCurrentMessageId(),a.getLastMessageId(),
+      first.data.stat_data.title===title,first.swipes_data[0].stat_data.title,
+      first.swipes_data[1].stat_data.title===title,second.data.value,second.swipes_data[0].value];
+    data.stat_data.title = 'edited';
+    const [next] = await render(batch(),[1]);
+    result.push(builds,next.getChatMessages(0)[0].data.stat_data.title);
+    const rows = Array.from({length:120},(_,i)=>({...messages[0],message_id:i}));
+    const [long] = await render(r.createDisplaySnapshotBatch(i=>({
+      messages:rows,currentMessageId:i,lastMessageId:119,cardId:'long',
+    })),[119]);
+    const history = long._state.messages;
+    const pending = () => history.filter(row=>Object.getOwnPropertyDescriptor(row,'data').get).length;
+    result.push(history[0].message,pending());
+    history[119].data.stat_data.title = 'changed';
+    result.push(pending(),long.getChatMessages(0)[0].data.stat_data.title,pending());
+    history[1].data = {value:42};
+    result.push(history[1].data.value,history[1].swipes_data[1].stat_data.title,pending());
+    const seen = [];
+    for (const event of ['message_received','mag_variable_update_ended','variable_updated']) {
+      long.eventOn(event,(value,before)=>{
+        const current = long._state.messages;
+        seen.push([event,value,before ?? null,current[119].data.stat_data.title,
+          !!Object.getOwnPropertyDescriptor(current[0],'data').get]);
+        current[119].data.stat_data.title = 'local';
+        Promise.resolve().then(()=>seen.push('tick'));
+      });
+    }
+    const snap = {messages:rows,currentMessageId:119,lastMessageId:119};
+    r.broadcastSnapshotEvents([
+      {event:'message_received',payload:119},
+      {event:'mag_variable_update_ended',payload:[2,1],displayOnly:true},
+    ],snap);
+    result.push(long.getChatMessages(119)[0].data.stat_data.title);
+    data.stat_data.title = 'new';
+    r.broadcastSnapshotEvents([{event:'variable_updated',payload:3}],snap);
+    for (let i=0;i<100 && seen.length<6;i++) await new Promise(resolve=>setTimeout(resolve,10));
+    result.push(seen);
+    return result;
+  } finally { host.remove(); }
+}
+
 // Run the production UI, bridge and sandbox against an in-memory session.
 async function verifyMvuReplay(review=false, checkScroll=false) {
   const T = window.VeyraTheater;
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-  for (const file of ['macro-engine','prompt-pipeline','display-transforms','st-compat-shim','mvu-runtime','tavern-script-runner','theater-ui']) {
+  for (const file of ['macro-engine','prompt-pipeline','display-transforms','st-compat-shim','mvu-runtime','mvu-consistency','tavern-script-runner','theater-ui']) {
     if (review) break;
     await new Promise((resolve, reject) => {
       const script = document.createElement('script');
@@ -221,6 +371,10 @@ async function verifyMvuReplay(review=false, checkScroll=false) {
     {role:'user',content:'waiting'}];
   if (review) {
     messages.splice(1);
+    if (!checkScroll) card.data.extensions.mvu_consistency=[
+      {title:'记录凭据',when:{path:'/visits',op:'increased'},then:[{path:'/receipt',op:'added'}]},
+      {title:'脚本执行',when:{path:'/jobs/item/status',op:'equals',value:'done'},then:[{path:'/visits',op:'increased'}]},
+    ];
     if (checkScroll) messages[0].content='old reply\n'.repeat(90);
     seed.stat_data.jobs={item:{status:'old'}};
     localStorage.setItem('veyra_theater_mvu_confirm_paths','1');
@@ -304,8 +458,11 @@ async function verifyMvuReplay(review=false, checkScroll=false) {
         await resize(latest,1250);
         return {gaps,drift,oldDrift,visible,after:gap(),hidden:button.hidden};
       }
+      const audit=panelEl.querySelector('.th-mvu-audit');
       return [calls,msg.variables.stat_data.jobs.item.status,msg.extra.mvuRuns[0].status,
-        msg.extra.mvuIssues[0][0].modelConfirmed,msg.variables.stat_data.visits];
+        msg.extra.mvuIssues[0][0].modelConfirmed,msg.variables.stat_data.visits,
+        msg.extra.mvuRuns[0].consistency?.issues.map(x=>x.title),
+        audit?.textContent.includes('记录凭据'),audit?.open,audit?.querySelectorAll('button').length];
     }
     const buttons=panelEl.querySelectorAll('[data-act="mvu-replay"]');
     if (buttons.length!==1) throw Error('Expected one recovery button, got '+buttons.length);
@@ -324,7 +481,9 @@ async function verifyMvuReplay(review=false, checkScroll=false) {
   } finally {controller.destroyRunners();}
 }
 
-test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏不截断且无多余全屏按钮', async (t) => {
+const stressMode = process.env.THEATER_STRESS === '1';
+test(stressMode ? '长存档连续游玩、重开清理与历史回看' :
+  '真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏不截断且无多余全屏按钮', async (t) => {
   const browserBin = findBrowserBin();
   if (!browserBin || typeof WebSocket === 'undefined') {
     t.skip('本地无可用 Chromium 浏览器或 WebSocket');
@@ -335,7 +494,7 @@ test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏
   const theaterCss = fs.readFileSync(path.join(THEATER_DIR, 'theater.css'), 'utf8');
   const regexJs = fs.readFileSync(path.join(THEATER_DIR, 'regex-renderer.js'), 'utf8');
   const server = http.createServer((req, res) => {
-    if (/^\/static\/theater\/(?:macro-engine|prompt-pipeline|display-transforms|st-compat-shim|mvu-runtime|tavern-script-runner|theater-ui|vendor\/(?:zod-4\.4\.3\.min|lodash\.min|vue\.global\.prod|js-yaml\.min))\.js$/.test(req.url)) {
+    if (/^\/static\/theater\/(?:macro-engine|prompt-pipeline|display-transforms|st-compat-shim|mvu-runtime|mvu-consistency|tavern-script-runner|theater-ui|vendor\/(?:zod-4\.4\.3\.min|lodash\.min|vue\.global\.prod|js-yaml\.min))\.js$/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(fs.readFileSync(path.join(THEATER_DIR, req.url.slice('/static/theater/'.length))));
       return;
@@ -365,6 +524,10 @@ test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏
   const cdp = await launchCdpSession(browserBin, url);
   try {
     await cdp.send('Page.enable');
+    if (stressMode) {
+      await require('./theater_long_session.cjs')(cdp);
+      return;
+    }
     const viewports = [
       { name: 'small-android', width: 360, height: 780, mobile: true, minFixedH: 580 },
       { name: 'iphone', width: 390, height: 844, mobile: true, minFixedH: 680 },
@@ -455,10 +618,21 @@ test('真实浏览器多视口回归：360x780 / 390x844 / 1280x800 下状态栏
       return [...result.messages, ...clean.messages].map(m => m.content);
     })()`);
     assert.deepEqual(workerCheck, ['sample','sample','undefined']);
+    if (process.env.THEATER_HEAP_PROBE === '1') await measureDisplayHeap(cdp);
+    const sandbox = await cdp.evalJs('('+verifySandboxBroadcast.toString()+')()');
+    const common = [['message_updated',42,'updated'],['variable_updated',42,'updated']];
+    assert.deepEqual(sandbox,[[['ready'],['mag_variable_update_ended',42,'updated'],...common],[['ready'],...common]]);
+    const batch = await cdp.evalJs('('+verifyDisplayBatch.toString()+')()');
+    assert.deepEqual(batch,[1,0,1,1,true,'old',true,2,1,2,'edited','b',120,119,'edited',118,42,'edited',117,
+      'edited',[
+        ['message_received',119,null,'edited',true],'tick',
+        ['mag_variable_update_ended',2,1,'edited',true],'tick',
+        ['variable_updated',3,null,'new',true],'tick',
+      ]]);
     const recovery = await cdp.evalJs('('+verifyMvuReplay.toString()+')()');
     assert.deepEqual(recovery,[1,{balance:90,bag:{item:3},scene:{count:2},visits:3},90,'waiting',0,100,'partial',0,0]);
     const review = await cdp.evalJs('('+verifyMvuReplay.toString()+')(true)');
-    assert.deepEqual(review,[1,'done','settled',true,1]);
+    assert.deepEqual(review,[1,'done','settled',true,1,['记录凭据'],true,false,0]);
     for (const width of [390,1280]) {
       await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<500});
       const scroll=await cdp.evalJs('('+verifyMvuReplay.toString()+')(true,true)');

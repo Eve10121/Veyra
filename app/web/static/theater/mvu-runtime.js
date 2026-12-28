@@ -161,7 +161,8 @@
     }
 
     [data] = await emit('mag_variable_update_started', [data]);
-    hooks.display = vars.mvuDisplayBindings(data.stat_data, entries);
+    hooks.protectedPaths = new Set();
+    hooks.display = vars.mvuDisplayBindings(data.stat_data, entries, hooks.protectedPaths);
     hooks.declared = new Set();
     vars.mapMvuPatches(text, (op, id) => {
       if (incremental && op?.op === 'set') op = { ...op, op: 'replace' };
@@ -387,6 +388,7 @@
       vars.writeMessageVariables(m, result.variables);
       m.extra.mvuIssues = { ...m.extra.mvuIssues, [key]:issues };
       m.extra.mvuRuns[key] = { source:'replay', status:result.partial ? 'partial' : 'settled',
+        consistency:result.consistency, confirmedPaths:result.confirmedPaths,
         schemas:result.checked, warnings:result.warnings?.slice(0,5), events:result.events?.filter(e=>e.listeners).map(e=>e.event) };
       previous = m.variables;
     }

@@ -44,6 +44,13 @@
       .replace(/>/g, '&gt;');
   }
 
+  // 历史快照以 JSON 为主。用单引号包裹时只转义对应的定界符，避免每个 JSON 双引号膨胀为六个字符。
+  function srcdocAttribute(doc, snapshot) {
+    if (!displaySnapshots.has(snapshot)) return '"' + escapeAttr(doc) + '"';
+    return "'" + doc.replace(/&/g, '&amp;').replace(/'/g, '&#39;')
+      .replace(/</g, '&lt;').replace(/>/g, '&gt;') + "'";
+  }
+
   // —— 沙盒 iframe 里的本地 jQuery ——
   // 角色卡的前端状态栏和 tavern_helper 脚本常直接用 `$` / `jQuery`；命中才注入，
   // 不命中就不拉（每张卡都塞 87KB 没必要）。
@@ -1920,7 +1927,85 @@
       .replace(/\u2029/g, '\\u2029');
   }
 
+  // 此函数会内联到独立窗口。只读正文时不构造各候选的变量树。
+  function deferDisplayVariables(row, json) {
+    const selected = row.swipe_id;
+    function restore() {
+      const swipes = JSON.parse(json);
+      Object.defineProperties(row, {
+        data:{value:swipes[selected], writable:true, enumerable:true, configurable:true},
+        swipes_data:{value:swipes, writable:true, enumerable:true, configurable:true},
+      });
+    }
+    for (const key of ['data','swipes_data']) {
+      Object.defineProperty(row,key,{
+        enumerable:true, configurable:true,
+        get() { restore(); return row[key]; },
+        set(value) { restore(); row[key] = value; },
+      });
+    }
+  }
+
+  function packHistory(snapshot) {
+    const restore = [], texts = [], pool = new Map();
+    const messages = snapshot.messages.map((row, i) => {
+      if (!row.data || !Array.isArray(row.swipes_data) || row.data !== row.swipes_data[row.swipe_id]) return row;
+      const json = safeJsonForScript(row.swipes_data);
+      if (!pool.has(json)) pool.set(json,pool.size);
+      restore.push([i,pool.get(json)]);
+      const compact = {...row, data:undefined, swipes_data:undefined};
+      if (typeof row.message === 'string' && row.message === row.swipes?.[row.swipe_id]) {
+        compact.message = undefined;
+        texts.push(i);
+      }
+      return compact;
+    });
+    return {json:safeJsonForScript({...snapshot,messages}),pool:Array.from(pool.keys()),texts,restore};
+  }
+
+  function unpackHistory(packed, defer) {
+    const snapshot = JSON.parse(packed.json);
+    for (const i of packed.texts) {
+      const row = snapshot.messages[i];
+      row.message = row.swipes[row.swipe_id];
+    }
+    for (const [i,key] of packed.restore) defer(snapshot.messages[i],packed.pool[key]);
+    return snapshot;
+  }
+
+  // 只复用同步绘制批次内的转义文本。每个 iframe 仍独立初始化全部楼层。
+  const displaySnapshots = new WeakMap();
+  function createDisplaySnapshotBatch(build) {
+    let prepared;
+    return index => {
+      if (!prepared) {
+        const snapshot = build(index);
+        const {json,pool,texts,restore} = packHistory(snapshot);
+        prepared = {
+          cardId:snapshot.cardId,
+          json,
+          // 单引号字符串保留 JSON 双引号，外层 srcdoc 会另行转义 HTML 属性。
+          pool:'[' + pool.map(s => "'" + s.replace(/\\/g,'\\\\').replace(/'/g,"\\'") + "'").join(',') + ']',
+          texts:JSON.stringify(texts),
+          restore:JSON.stringify(restore),
+          last:Math.max(0,snapshot.messages.length-1),
+        };
+      }
+      const handle = {cardId:prepared.cardId};
+      const id = Number.isInteger(index) ? Math.max(0,Math.min(prepared.last,index)) : prepared.last;
+      displaySnapshots.set(handle,{prepared,id});
+      return handle;
+    };
+  }
+
   function buildTavernHelperInlineScript(frameId, snapshot) {
+    const batch = displaySnapshots.get(snapshot);
+    const init = batch
+      ? `var snap=${batch.prepared.json};snap.currentMessageId=${batch.id};` +
+        `${batch.prepared.texts}.forEach(function(i){var row=snap.messages[i];row.message=row.swipes[row.swipe_id];});` +
+        `(function(pool,defer){${batch.prepared.restore}.forEach(function(pair){defer(snap.messages[pair[0]],pool[pair[1]]);});` +
+        `})(${batch.prepared.pool},deferVariables);`
+      : `var snap=${safeJsonForScript(snapshot)};`;
     return (
       '<script data-veyra-tavern-helper>' +
       '(function(){' +
@@ -1931,7 +2016,8 @@
       `var EVENT_MSG_TYPE=${JSON.stringify(EVENT_MSG_TYPE)};` +
       `var SET_MSGS_MSG_TYPE=${JSON.stringify(SET_MSGS_MSG_TYPE)};` +
       `var INJECT_PROMPTS_MSG_TYPE=${JSON.stringify(INJECT_PROMPTS_MSG_TYPE)};` +
-      `var snap=${safeJsonForScript(snapshot)};` +
+      `var deferVariables=${deferDisplayVariables.toString()},unpack=${unpackHistory.toString()},pendingBatch=null;` +
+      init +
       `var createRuntime=${createTavernHelperRuntime.toString()};` +
       'var rt=createRuntime(snap,function(msg){msg.id=frameId;try{window.parent.postMessage(msg,"*");}catch(_){}});' +
       'if(typeof window._==="undefined")window._=rt._;' +
@@ -2031,6 +2117,14 @@
         'if(d.type==="veyra-th-rpc-res"){rt._resolveRpc(d);return;}' +
         'if(d.type!==EVENT_MSG_TYPE)return;' +
         'if(d.ticket){rt._dispatchWithAck(d).catch(function(){});return;}' +
+        'if(d.batchId){' +
+          'if(d.history){pendingBatch={id:d.batchId,history:d.history};delete d.history;}' +
+          'if(pendingBatch&&pendingBatch.id===d.batchId){' +
+            'var packed=pendingBatch.history;' +
+            'if(d.lastInBatch)pendingBatch=null;' +
+            'd.snapshot=unpack(packed,deferVariables);' +
+          '}' +
+        '}' +
         'if(d.snapshot)rt._syncSnapshot(d.snapshot);' +
         'if(d.event){' +
           'if(Array.isArray(d.args))rt._emitLocal.apply(null,[d.event].concat(d.args));' +
@@ -2216,6 +2310,7 @@
     if (!segments.length) return '';
 
     const parts = [];
+    let thSnapshot = opts.thSnapshot;
     for (const seg of segments) {
       if (seg.type === 'markdown') {
         parts.push(renderMarkdown(seg.content));
@@ -2223,11 +2318,12 @@
         parts.push('<div class="th-frame-pending">状态栏渲染中，生成完成后自动展示…</div>');
       } else {
         const frameId = `thf_${++frameSeq}`;
+        if (!thSnapshot && opts.getThSnapshot) thSnapshot = opts.getThSnapshot();
         const srcdoc = buildSandboxedSrcdoc(seg.content, {
           frameId,
           isDark,
           textColor,
-          thSnapshot: opts.thSnapshot || null,
+          thSnapshot: thSnapshot || null,
           cardId: opts.cardId,
           jquerySource: opts.jquerySource,
           jquery: opts.jquery,
@@ -2237,7 +2333,7 @@
         parts.push(
           '<div class="th-frame-wrap">' +
             `<iframe class="th-html-frame" data-frame-id="${escapeAttr(frameId)}" ` +
-            `sandbox="${sandboxAttr}" allowfullscreen scrolling="no" srcdoc="${escapeAttr(srcdoc)}"></iframe>` +
+            `sandbox="${sandboxAttr}" allowfullscreen scrolling="no" srcdoc=${srcdocAttribute(srcdoc, thSnapshot)}></iframe>` +
           '</div>'
         );
       }
@@ -2406,8 +2502,40 @@
     });
   }
 
+  let broadcastSeq = 0;
+  // 仅用于一组共用快照、无需回执的连续通知。各事件仍独占一次消息任务。
+  function broadcastSnapshotEvents(events, snapshot) {
+    if (typeof document === 'undefined' || !events.length) return;
+    const batchId = ++broadcastSeq;
+    let history;
+    const frames = document.querySelectorAll('iframe.th-html-frame, iframe.th-script-runner');
+    const runnerEvents = events.filter(item => !item.displayOnly);
+    for (const frame of frames) {
+      const list = frame.classList.contains('th-script-runner') ? runnerEvents : events;
+      const win = frame.contentWindow;
+      if (!win || !list.length) continue;
+      history ??= packHistory(snapshot);
+      try {
+        const th = win.TavernHelper;
+        if (th?._syncSnapshot) th._syncSnapshot(unpackHistory(history,deferDisplayVariables));
+      } catch (_) { /* 非同源窗口通过消息同步 */ }
+      let sent = false;
+      for (const [i,{event,payload}] of list.entries()) {
+        const msg = {type:EVENT_MSG_TYPE,event,batchId,lastInBatch:i===list.length-1};
+        if (!sent) msg.history = history;
+        if (Array.isArray(payload)) msg.args = payload;
+        else if (payload !== undefined) msg.payload = payload;
+        try {
+          win.postMessage(msg,'*');
+          sent = true;
+        } catch (_) { /* 首条发送失败时，下一条仍携带快照 */ }
+      }
+    }
+  }
+
   function broadcastToIframes(event, payloadOrArgs, snapshot, excludeFrameId) {
     if (typeof document === 'undefined') return;
+    let serialized;
     const msg = { type: EVENT_MSG_TYPE, event, snapshot: snapshot || null };
     if (Array.isArray(payloadOrArgs)) msg.args = payloadOrArgs;
     else if (payloadOrArgs !== undefined) msg.payload = payloadOrArgs;
@@ -2424,7 +2552,8 @@
             try {
               const th = frame.contentWindow.TavernHelper;
               if (th && typeof th._syncSnapshot === 'function') {
-                th._syncSnapshot(JSON.parse(JSON.stringify(snapshot)));
+                serialized ??= JSON.stringify(snapshot);
+                th._syncSnapshot(JSON.parse(serialized));
               }
             } catch (_) { /* 沙盒跨源 iframe 走下方 postMessage */ }
           }
@@ -2968,6 +3097,7 @@
     needsStatusPlaceholder,
     segmentMixedContent,
     createTavernHelperRuntime,
+    createDisplaySnapshotBatch,
     buildTavernHelperInlineScript,
     referencesJQuery,
     resolveJQuerySource,
@@ -2993,6 +3123,7 @@
     renderMessageWithRegex,
     setIframeBridgeHandlers,
     broadcastToIframes,
+    broadcastSnapshotEvents,
     broadcastToIframesAndWait,
     listScriptButtons, clickScriptButton, releaseScriptFrame,
     installIframeResizeListener,

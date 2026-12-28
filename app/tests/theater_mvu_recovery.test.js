@@ -28,6 +28,60 @@ const entries=[{comment:'rules[mvu_update]',content:'/report/items: {name: {desc
 const settle=(previous,ops,mode='smart',removed)=>rt.settle({previous,mode,entries,phase,text:text(ops),removed});
 const bad = op('insert','/user/bag/unknown/note','memo');
 const clock = op('replace','/world/time',2);
+test('EJS projections retain parent indentation, guard every source, and never execute the template',async()=>{
+  const vars=globalThis.VeyraTheater.variables;
+  const previous={stat_data:{...seed.stat_data,_ledger:{points:11,view:{tier:'silver'}},world:{time:1,_day:'Mon'}}};
+  const entry={content:[
+    'world:',
+    '<%_',
+    "var ledger=getvar('stat_data._ledger', {defaults:null}), view=ledger && ledger.view ? ledger.view : null;",
+    'throw Error("must not execute");',
+    '_%>',
+    '<%_ if (view) { _%>',
+    '  score: <%- Math.round(Number(ledger.points) || 0) %>（<%= view.tier %>） # 自动算，唯读，供剧情参考',
+    '  label: <%- view.tier %> # read-only',
+    "  weekday: <%- getvar('stat_data.world._day') %>",
+    '  viewers: <%- ledger.live.viewers %> # 只读',
+    '<%_ } _%>',
+  ].join('\n')};
+  const paths=()=>[...vars.mvuDisplayBindings(previous.stat_data,[entry]).keys()];
+  assert.deepEqual(paths(),['/stat_data/world/score','/stat_data/world/label','/stat_data/world/weekday']);
+  const result=await rt.settle({previous,phase,mode:'smart',entries:[entry],text:text([
+    clock,op('delta','/user/wallet',15),op('replace','/world/score','invented'),
+    op('replace','/_ledger/view/tier','fake'),op('replace','/_ledger/points',42)])});
+  assert.equal(result.variables.stat_data.user.wallet,115);
+  assert.equal(result.variables.stat_data.world.time,2);
+  assert.deepEqual(result.variables.stat_data._ledger,previous.stat_data._ledger);
+  assert.equal(result.diagnostics.filter(x=>x.ignoredDisplay).length,3);
+  assert.equal(result.partial,false);
+  previous.stat_data._ledger.live={viewers:0};
+  assert.ok(paths().includes('/stat_data/world/viewers'));
+  previous.stat_data.world.score=0;
+  assert.ok(!paths().includes('/stat_data/world/score'));
+  entry.content=entry.content.replace('label:','newLabel:');
+  assert.ok(paths().includes('/stat_data/world/newLabel'));
+  entry.enabled=false;
+  assert.deepEqual(paths(),[]);
+});
+test('dynamic EJS, public data, mixed sources and conflicting aliases never authorize skipping a credit conflict',async()=>{
+  const previous={stat_data:{...seed.stat_data,_log:{n:44},_other:{n:12}}};
+  const header="world:\n<% const a=getvar('stat_data._log') || {}; %>\n";
+  const good='  total: <%- a.n %> # 只读';
+  const ops=[op('delta','/user/wallet',100),op('replace','/world/total',12)];
+  const run=entries=>rt.settle({previous,phase,mode:'smart',text:text(ops),entries});
+  for (const body of [
+    '  total: <%- a.n %>', '  total: <%- a[key] %> # 只读',
+    '  total: <%- calculate(a.n) %> # 只读',
+    "  total: <%- getvar('stat_data.world.time') %> # 只读",
+    "  total: <%- a.n %> (<%- getvar('stat_data.world.time') %>) # 只读",
+    '<% a = another; %>\n'+good,
+    '  <%- key %>:\n  '+good,
+    good+'\n'+good.replace('a.n',"getvar('stat_data._other.n')"),
+  ]) await assert.rejects(run([{content:header+body}]),/无法执行/);
+  await assert.rejects(run([{content:'world:\n'+good+"\n<% const a=getvar('stat_data._log'); %>"}]),/无法执行/);
+  assert.equal((await run([{content:header+good}])).variables.stat_data.user.wallet,200);
+  assert.equal(previous.stat_data.user.wallet,100);
+});
 test('display labels do not double-count script totals or block independent credits',async()=>{
   const display={content:'stats:\n  summary: {{format_message_variable::stat_data.stats._computed}}'};
   const previous={stat_data:{...seed.stat_data,stats:{_computed:'two'}}};

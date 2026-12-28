@@ -676,7 +676,7 @@ body.mode-theater .app > header {
   font-size: 13px;
 }
 
-.th-mvu-report {
+.th-mvu-report, .th-mvu-audit {
   width: min(100%, 640px);
   box-sizing: border-box;
   padding: 10px 12px;
@@ -690,8 +690,8 @@ body.mode-theater .app > header {
   line-height: 1.6;
 }
 
-.th-mvu-report summary { cursor: pointer; }
-.th-mvu-report > summary { font-weight: 600; }
+.th-mvu-report summary, .th-mvu-audit summary { cursor: pointer; }
+.th-mvu-report > summary, .th-mvu-audit > summary { font-weight: 600; }
 .th-mvu-report button {
   max-width: 100%;
   min-height: 32px;

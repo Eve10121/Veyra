@@ -297,6 +297,23 @@
       return '<div>原值 ' + mvuValue(change.before) + '</div><div>改为 ' + mvuValue(change.after) + '</div>';
     }
 
+    function consistencyPanel(msg) {
+      const checks = msg.extra?.mvuRuns?.[msg.swipe_id || 0]?.consistency?.issues;
+      if (!Array.isArray(checks) || !checks.length) return '';
+      const lines = checks.slice(0,12).flatMap(check => {
+        if (check?.kind === 'rule' && Array.isArray(check.paths)) {
+          return `第 ${check.floor} 楼「${check.title}」触发条件已满足（${check.trigger}），未观察到预期变化（${check.paths.join('、')}）。`;
+        }
+        if (!['double','missing'].includes(check?.kind)) return [];
+        const hint = check.kind === 'double' ? '可能重复入账' : '可能尚未入账';
+        return `${hint}。参照第 ${check.sample} 楼，队列移除一笔 ${check.amount} 的记录，${check.path} 实际变化为 ${check.actual}。其他同期收支也可能造成差异。`;
+      });
+      if (!lines.length) return '';
+      return '<details class="th-mvu-audit"><summary>结算核对 · ' + lines.length + ' 项待确认</summary>' +
+        lines.map(line => '<div class="th-mvu-line">' + esc(line) + '</div>').join('') +
+        '<div class="muted">本轮已保存。核对提示不会自动修改变量或阻止下一轮。</div></details>';
+    }
+
     function mvuPanel(msg, idx, latest, session) {
       const issues = mvuIssues(msg);
       const run = msg.extra?.mvuRuns?.[msg.swipe_id || 0];
@@ -970,6 +987,11 @@
       return varUtils?.normalizeMvuTags ? varUtils.normalizeMvuTags(text, streaming) : text;
     }
 
+    function displaySnapshotBatch(card, session) {
+      const build = index => buildThSnapshot(card, session, index);
+      return regexRenderer?.createDisplaySnapshotBatch?.(build) || build;
+    }
+
     function renderBubbleBodyOnlyHtml(displayText, opts) {
       const { card, session, msg, index, isStreaming } = opts;
       // 先补齐标签，再让角色卡原有的折叠正则处理，保留原文视图。
@@ -999,7 +1021,7 @@
           allowSameOrigin,
           isStreaming: hOpts.streamRender ? false : Boolean(isStreaming),
           renderMarkdown: mdRender,
-          thSnapshot: (isStreaming && !hOpts.streamRender) ? null : buildThSnapshot(card, session, index),
+          getThSnapshot: () => (opts.snapshotBatch || displaySnapshotBatch(card, session))(index),
           cardId: (card && card.id) || '',
         });
       }
@@ -1581,6 +1603,7 @@
     }
 
     let disposeSheetEvents = null;
+    let disposeToolsEvents = null;
     let disposeLogFollow = null;
     let lastPinnedTop = 0;
 
@@ -1661,6 +1684,8 @@
 
     /** 切面板/销毁时连带清理：抽屉可能挂在 body 上，不清会留在新面板上面。 */
     function disposeTheaterSheet() {
+      disposeToolsEvents?.();
+      disposeToolsEvents = null;
       disposeLogFollow?.();
       disposeLogFollow = null;
       closeTheaterSheet();
@@ -2230,7 +2255,7 @@
             '</div>' +
             `<div class="th-edit-hint">${editHint}</div>` +
           '</div>'
-        : `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg, index: idx, isStreaming: false })}</div>`;
+        : `<div class="th-bubble-body">${renderBubbleHtml(expanded, { card, session, msg, index: idx, isStreaming: false, snapshotBatch:vars.snapshotBatch })}</div>`;
 
       const swipeHtml = (!isUser && swipes && swipes.length > 1)
         ? `<span class="th-swipe-ctrl"><button type="button" data-act="swipe-prev" data-idx="${idx}" title="上一版">‹</button><span class="th-swipe-count">${swipeIdx + 1}/${swipes.length}</span><button type="button" data-act="swipe-next" data-idx="${idx}" title="下一版">›</button></span>`
@@ -2258,6 +2283,7 @@
           `<div class="th-row-speaker">${esc(speakerLabel)}${hiddenBadge}</div>` +
           `<div class="th-bubble">${bodyHtml}</div>` +
           mvuPanel(msg, idx, isLatestAssistant, session) +
+          consistencyPanel(msg) +
           '<div class="th-msg-bar">' +
             swipeHtml +
             `<button type="button" data-act="toggle-raw" data-idx="${idx}" title="在原文与渲染视图间切换">${isRaw ? '渲染' : '原文'}</button>` +
@@ -2273,9 +2299,31 @@
       );
     }
 
-    /** 增量追加或原地更新单条消息行，绝不重绘前面的历史楼层和状态栏 iframe，防止页面上跳。 */
+    /** 首次和增量绘制共用窗口大小。手动展开后只扩大一次，发送不会继续扩大。 */
     const LAZY_DEFAULT_VISIBLE = 24;
     const LAZY_LOAD_STEP = 20;
+
+    function visibleFloorLimit(session) {
+      return Math.max(LAZY_DEFAULT_VISIBLE, Number(state.visibleFloorLimits.get(session?.id)) || 0);
+    }
+
+    // 只移除窗口以外的旧行，保留其余 iframe 的执行环境。流式占位可能撤回，等收尾再裁剪。
+    function trimHistoryWindow(log, session) {
+      const messages = session?.messages;
+      if (!messages?.length || messages[messages.length-1]._streaming) return false;
+      const start = messages.length - visibleFloorLimit(session);
+      if (start <= 0) return false;
+      let row = log.querySelector(':scope > .th-row');
+      if (!row || Number(row.dataset.idx) >= start) return false;
+      while (row?.classList.contains('th-row') && Number(row.dataset.idx) < start) {
+        const next = row.nextElementSibling;
+        row.remove();
+        row = next;
+      }
+      log.querySelector(':scope > .th-lazy-bar')?.remove();
+      log.insertAdjacentHTML('afterbegin', buildLazyBarHtml(start, messages.length));
+      return true;
+    }
 
     function buildLazyBarHtml(startIdx, total) {
       if (startIdx <= 0) return '';
@@ -2294,6 +2342,8 @@
     function upsertMessageRow(card, session, msg, idx, vars, scrollToBottom) {
       const logEl = document.getElementById('thLog');
       if (!logEl || !msg) return null;
+      // 脚本写回已折叠楼层时，稍后展开会从会话重新读取，不把它追加到末尾。
+      if (idx < Number(logEl.querySelector(':scope > .th-lazy-bar')?.dataset.lazyStart)) return null;
       const emptyEl = logEl.querySelector('.th-log-empty');
       if (emptyEl) emptyEl.remove();
       const rowHtml = buildMessageRowHtml(card, session, msg, idx, vars);
@@ -2302,9 +2352,6 @@
         existing.outerHTML = rowHtml;
       } else {
         logEl.insertAdjacentHTML('beforeend', rowHtml);
-        if (session && session.id && state.visibleFloorLimits.has(session.id)) {
-          state.visibleFloorLimits.set(session.id, state.visibleFloorLimits.get(session.id) + 1);
-        }
         // 只标记新行；流式收尾替换、编辑及历史重绘不重复入场，动画结束后及时移除避免残留 transform 合成层。
         const newRow = logEl.lastElementChild;
         if (newRow) {
@@ -2312,7 +2359,9 @@
           newRow.addEventListener('animationend', () => newRow.classList.remove('is-entering'), { once: true });
         }
       }
-      if (scrollToBottom) {
+      const trimmed = (scrollToBottom || state.autoScrollPinned) && idx === session.messages.length - 1
+        && trimHistoryWindow(logEl, session);
+      if (scrollToBottom || trimmed) {
         scrollLogToEnd(logEl);
       }
       return logEl.querySelector(`.th-row[data-msg-id="${msg.id}"]`);
@@ -2327,15 +2376,13 @@
         return;
       }
 
-      const limit = Math.max(
-        LAZY_DEFAULT_VISIBLE,
-        (session && session.id && Number(state.visibleFloorLimits.get(session.id))) || LAZY_DEFAULT_VISIBLE
-      );
+      const limit = visibleFloorLimit(session);
       const startIdx = Math.max(0, msgs.length - limit);
       const rows = [];
+      const renderVars = {...vars, snapshotBatch:displaySnapshotBatch(card, session)};
       if (startIdx > 0) rows.push(buildLazyBarHtml(startIdx, msgs.length));
       for (let i = startIdx; i < msgs.length; i += 1) {
-        rows.push(buildMessageRowHtml(card, session, msgs[i], i, vars));
+        rows.push(buildMessageRowHtml(card, session, msgs[i], i, renderVars));
       }
       const html = rows.join('');
 
@@ -2444,14 +2491,24 @@
             return ack;
           };
           if (options.initialize) return await T.mvuRuntime.initialize(previous, target.swipe_id || 0, phase);
+          const entries = mvuRuleEntries(card);
           const result = await T.mvuRuntime.settle({
             previous, text, index: idx, swipe: target.swipe_id || 0, phase,
             current, confirmPaths:options.confirmPaths,
             confirmedPaths:source === 'reprocess' ? target.extra?.mvuRuns?.[target.swipe_id || 0]?.confirmedPaths : undefined,
-            mode: mvuMode(), entries: mvuRuleEntries(card), validatePreview: options.validatePreview, removed: options.removed,
+            mode: mvuMode(), entries, validatePreview: options.validatePreview, removed: options.removed,
           });
           if (!current()) throw new Error('当前候选已变化');
           if (options.requireListener && !result.listeners) throw new Error('卡片没有响应结算事件');
+          // 只核对业务脚本结束后的结果。核对本身不参与提交判定。
+          try {
+            result.consistency = T.mvuConsistency?.check({
+              messages:draft.messages, index:idx, before:result.before, after:result.variables,
+              entries, rules:card.data?.extensions?.mvu_consistency, partial:result.partial,
+            });
+          } catch (err) {
+            pushHelperLog('warn','MVU 结算核对未完成',String(err?.message || err));
+          }
           if (result.content !== text) {
             target.content = result.content;
             if (target.swipes?.length) target.swipes[target.swipe_id || 0] = result.content;
@@ -2459,6 +2516,7 @@
           saveMvuIssues(target, result.diagnostics);
           recordSwipeVariables(target, result.variables, draft, idx);
           saveMvuRun(target, {
+            consistency:result.consistency,
             confirmedPaths:result.confirmedPaths,
             source, status: result.partial ? 'partial' : 'settled', schemas: result.checked, warnings: result.warnings.slice(0, 5),
             events: result.events.filter(e => e.listeners).map(e => e.event),
@@ -2529,10 +2587,18 @@
         }
       }
 
-      function notifyMvuDisplay(result, snapshot, idx) {
+      function mvuDisplayEvent(result, idx) {
         if (!result || result.failed || !result.events) return;
         const vars = session.messages[idx]?.variables || {};
-        regexRenderer.broadcastToIframes('mag_variable_update_ended', [vars, result.before], snapshot, '__runners__');
+        return {event:'mag_variable_update_ended',payload:[vars,result.before],displayOnly:true};
+      }
+
+      function notifySnapshot(snapshot, events) {
+        const list = events.filter(Boolean);
+        if (regexRenderer.broadcastSnapshotEvents) return regexRenderer.broadcastSnapshotEvents(list,snapshot);
+        for (const {event,payload,displayOnly} of list) {
+          regexRenderer.broadcastToIframes(event,payload,snapshot,displayOnly ? '__runners__' : undefined);
+        }
       }
 
       const charName = (card.data && card.data.name) || '角色';
@@ -2592,9 +2658,22 @@
         if (!logEl) return true;
         return (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) <= 48;
       };
+      let historyAnchor = null;
+      const restoreHistoryAnchor = () => {
+        if (!historyAnchor) return;
+        const {row,offset,scrollTop} = historyAnchor;
+        // 只补偿前置楼层异步增高。用户已移动、返回底部或原行已被替换时立即交还滚动控制。
+        if (state.autoScrollPinned || !row.isConnected || Math.abs(logEl.scrollTop-scrollTop)>1) {
+          historyAnchor = null;
+          return;
+        }
+        const delta = row.getBoundingClientRect().top-logEl.getBoundingClientRect().top-offset;
+        if (Math.abs(delta)>0.5) logEl.scrollTop += delta;
+        historyAnchor.scrollTop = logEl.scrollTop;
+      };
       const syncScrollBottomBtn = () => {
         // 上翻阅读时让浏览器锚定可见内容，避免上方旧楼异步变高挤走正在看的段落。
-        if (logEl) logEl.style.overflowAnchor = state.autoScrollPinned ? '' : 'auto';
+        if (logEl) logEl.style.overflowAnchor = historyAnchor ? 'none' : state.autoScrollPinned ? '' : 'auto';
         if (!scrollBottomBtn) return;
         const show = !state.autoScrollPinned && !isLogNearBottom();
         scrollBottomBtn.hidden = !show;
@@ -2610,9 +2689,12 @@
           if (mid) state.thinkOpenMap.set(mid, Boolean(el.open));
         }, true);
         logEl.onscroll = () => {
+          if (historyAnchor && Math.abs(logEl.scrollTop-historyAnchor.scrollTop)>1) historyAnchor=null;
           // 脚本贴底触发的 scroll 可能晚于下一次 iframe 增高。位置没上移时不能误判成用户上翻。
+          const wasPinned = state.autoScrollPinned;
           state.autoScrollPinned = isLogNearBottom() ||
             (state.autoScrollPinned && logEl.scrollTop >= lastPinnedTop - 1);
+          if (!wasPinned && state.autoScrollPinned && trimHistoryWindow(logEl,session)) scrollLogToEnd(logEl);
           if (state.autoScrollPinned) lastPinnedTop = logEl.scrollTop;
           syncScrollBottomBtn();
         };
@@ -2626,6 +2708,7 @@
           logEl.addEventListener('click', onExpand, true);
           const resize = new ResizeObserver(() => {
             if (!logEl.isConnected) return;
+            restoreHistoryAnchor();
             if (isLogNearBottom()) state.autoScrollPinned = true;
             if (state.autoScrollPinned) scrollLogToEnd(logEl);
             syncScrollBottomBtn();
@@ -2649,7 +2732,10 @@
       }
       if (scrollBottomBtn) {
         scrollBottomBtn.onclick = () => {
-          if (logEl) scrollLogToEnd(logEl);
+          if (logEl) {
+            trimHistoryWindow(logEl,session);
+            scrollLogToEnd(logEl);
+          }
           syncScrollBottomBtn();
         };
       }
@@ -3332,8 +3418,13 @@
       const onDocKeyClosePop = (e) => {
         if (e.key === 'Escape' && toolsPop && !toolsPop.hidden) setToolsOpen(false);
       };
+      disposeToolsEvents?.();
       document.addEventListener('click', onDocClickClosePop);
       document.addEventListener('keydown', onDocKeyClosePop);
+      disposeToolsEvents = () => {
+        document.removeEventListener('click', onDocClickClosePop);
+        document.removeEventListener('keydown', onDocKeyClosePop);
+      };
       // 初次进入舞台异步刷一次上下文占用（显示角标与数值）
       setTimeout(() => { refreshContextBar(); }, 60);
 
@@ -3591,7 +3682,7 @@
         }
 
         const targetIdx = typeof targetMsgIndex === 'number' ? targetMsgIndex : (session.messages.length - 1);
-        const targetRow = upsertMessageRow(card, session, targetMsg, targetIdx, { charName, userName }, typeof targetMsgIndex !== 'number');
+        const targetRow = upsertMessageRow(card, session, targetMsg, targetIdx, { charName, userName }, typeof targetMsgIndex !== 'number' && state.autoScrollPinned);
         const bubbleBody = targetRow ? targetRow.querySelector('.th-bubble-body') : null;
 
         const rid = `th_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -3800,17 +3891,13 @@
               const lastIdx = Math.max(0, session.messages.length - 1);
               const snap = buildThSnapshot(card, session, lastIdx);
               const finalVars = (session.chat_metadata && session.chat_metadata.variables) || {};
-              if (aborted) {
-                regexRenderer.broadcastToIframes('generation_stopped', session.messages.length, snap);
-              } else {
-                if (!wasEmpty) {
-                  regexRenderer.broadcastToIframes('message_received', lastIdx, snap);
-                  regexRenderer.broadcastToIframes('character_message_rendered', lastIdx, snap);
-                }
-                regexRenderer.broadcastToIframes('generation_ended', session.messages.length, snap);
-              }
-              regexRenderer.broadcastToIframes('variable_updated', finalVars, snap);
-              notifyMvuDisplay(settlement, snap, doneIdx);
+              notifySnapshot(snap, [
+                !aborted && !wasEmpty && {event:'message_received',payload:lastIdx},
+                !aborted && !wasEmpty && {event:'character_message_rendered',payload:lastIdx},
+                {event:aborted ? 'generation_stopped' : 'generation_ended',payload:session.messages.length},
+                {event:'variable_updated',payload:finalVars},
+                mvuDisplayEvent(settlement,doneIdx),
+              ]);
             }
             if (stCompat) {
               const msgIdx = Math.max(0, session.messages.length - 1);
@@ -4105,11 +4192,13 @@
                 syncStContext(card, session, false);
                 if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
                   const snap = buildThSnapshot(card, session, idx);
-                  notifyMvuDisplay(settlement, snap, idx);
-                  regexRenderer.broadcastToIframes('message_updated', idx, snap);
-                  regexRenderer.broadcastToIframes('character_message_rendered', idx, snap);
-                  regexRenderer.broadcastToIframes(aborted ? 'generation_stopped' : 'generation_ended', session.messages.length, snap);
-                  regexRenderer.broadcastToIframes('variable_updated', (session.chat_metadata && session.chat_metadata.variables) || {}, snap);
+                  notifySnapshot(snap, [
+                    mvuDisplayEvent(settlement,idx),
+                    {event:'message_updated',payload:idx},
+                    {event:'character_message_rendered',payload:idx},
+                    {event:aborted ? 'generation_stopped' : 'generation_ended',payload:session.messages.length},
+                    {event:'variable_updated',payload:session.chat_metadata?.variables || {}},
+                  ]);
                 }
                 if (stCompat) {
                   stCompat.emit(stCompat.EVENT_TYPES.MESSAGE_UPDATED, idx);
@@ -4798,9 +4887,11 @@
                 const lastIdx = Math.max(0, session.messages.length - 1);
                 const snap = buildThSnapshot(card, session, lastIdx);
                 const finalVars = (session.chat_metadata && session.chat_metadata.variables) || {};
-                regexRenderer.broadcastToIframes('variable_updated', finalVars, snap);
-                notifyMvuDisplay(settlement, snap, settledIdx);
-                regexRenderer.broadcastToIframes('message_updated', Math.max(0, settledIdx), snap);
+                notifySnapshot(snap, [
+                  {event:'variable_updated',payload:finalVars},
+                  mvuDisplayEvent(settlement,settledIdx),
+                  {event:'message_updated',payload:Math.max(0,settledIdx)},
+                ]);
               }
             };
             if (action === 'mvuReprocessVariables') {
@@ -5282,8 +5373,10 @@
         }
         if (regexRenderer && typeof regexRenderer.broadcastToIframes === 'function') {
           const snap = buildThSnapshot(card, session, editIndex);
-          notifyMvuDisplay(settlement, snap, editIndex);
-          regexRenderer.broadcastToIframes('message_updated', editIndex, snap);
+          notifySnapshot(snap, [
+            mvuDisplayEvent(settlement,editIndex),
+            {event:'message_updated',payload:editIndex},
+          ]);
         }
         // 「保存并重新生成」：回复刚改好的这条用户消息
         if (result.shouldRegenerate) {
@@ -5527,17 +5620,23 @@
           if (session && session.id) {
             state.visibleFloorLimits.set(session.id, msgs.length - nextStart);
           }
-          const prevScrollHeight = logEl.scrollHeight;
-          const prevScrollTop = logEl.scrollTop;
+          const first = logEl.querySelector(':scope > .th-row');
+          if (!first) return;
+          state.autoScrollPinned = false;
+          historyAnchor = {row:first,scrollTop:logEl.scrollTop,
+            offset:first.getBoundingClientRect().top-logEl.getBoundingClientRect().top};
+          logEl.style.overflowAnchor = 'none';
           const prependParts = [];
+          const renderVars = {charName, userName, snapshotBatch:displaySnapshotBatch(card, session)};
           if (nextStart > 0) prependParts.push(buildLazyBarHtml(nextStart, msgs.length));
           for (let i = nextStart; i < curStart; i += 1) {
-            prependParts.push(buildMessageRowHtml(card, session, msgs[i], i, { charName, userName }));
+            prependParts.push(buildMessageRowHtml(card, session, msgs[i], i, renderVars));
           }
           if (lazyBar) lazyBar.remove();
           logEl.insertAdjacentHTML('afterbegin', prependParts.join(''));
           // 锚定视口位置，避免增量前置更早楼层时画面跳动，同时不重载已挂载的下方 iframe
-          logEl.scrollTop = prevScrollTop + (logEl.scrollHeight - prevScrollHeight);
+          restoreHistoryAnchor();
+          syncScrollBottomBtn();
           return;
         }
         const idx = Number(btn.dataset.idx);

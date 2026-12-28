@@ -491,37 +491,117 @@
     return maps;
   }
 
-  // 只接受独占一行、父级完全一致的直接引用。不能把普通说明或模板代码当作权限声明。
-  function mvuDisplayBindings(data, entries) {
-    const bindings = new Map(), result = new Map();
-    if (!isPlainObject(data) || !Array.isArray(entries)) return result;
-    for (const e of entries) {
-      if (!e || e.enabled === false || e.disable === true ||
-          !/format_message_variable/i.test(e.content || '')) continue;
+  // 只读静态分析，不执行 EJS。只跟踪路径确定、没有二次赋值的局部引用。
+  function displayTemplate(source) {
+    const aliases = new Map();
+    const direct = expr => {
+      const call = /^getvar\(\s*(['"])(stat_data(?:\.[\p{L}\p{N}_$-]+)+)\1\s*(?:,\s*\{\s*defaults\s*:\s*(?:null|\{\})\s*\})?\s*\)$/u.exec(expr);
+      if (call) return call[2].split('.');
+      if (!/^[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}\p{N}_$]+)*$/u.test(expr)) return null;
+      const [name,...tail] = expr.split('.');
+      const base = aliases.get(name);
+      return base ? base.concat(tail) : null;
+    };
+    const lines = source.replace(/<%([-=]?)_?([\s\S]*?)_?%>/g, (tag,output,code) => {
+      if (output) {
+        // 先使用后声明，可能从外层作用域读到了不同对象，不能反推为此处的别名。
+        for (const [name] of code.matchAll(/[\p{L}_$][\p{L}\p{N}_$]*(?=\.)/gu)) {
+          if (!aliases.has(name)) aliases.set(name,null);
+        }
+        return tag;
+      }
+      const clean = code.replace(/\/\*[\s\S]*?\*\//g,'').trim();
+      const assignments = /(?:^|[;,\n])\s*(?:var|const|let)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=\s*([^;]*?)(?=,\s*[\p{L}_$][\p{L}\p{N}_$]*\s*=|;|$)/gu;
+      for (const match of clean.matchAll(assignments)) {
+        const name = match[1], rhs = match[2].trim();
+        const ref = direct(rhs.replace(/\s*\|\|\s*\{\}\s*$/,''));
+        aliases.set(name, aliases.has(name) ? null : ref);
+        if (!ref) continue;
+        // 同一声明中的对象类型保护，如 b = a && ... ? a.summary : null。
+        const rest = clean.slice(match.index+match[0].length);
+        const guard = /^,\s*([\p{L}_$][\p{L}\p{N}_$]*)\s*=\s*([^?;]+)\?\s*([\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}\p{N}_$]+)+)\s*:\s*null\s*(?:;|$)/u.exec(rest);
+        if (guard && guard[3].startsWith(name+'.') && guard[2].includes(guard[3])) {
+          aliases.set(guard[1], aliases.has(guard[1]) ? null : direct(guard[3]));
+        }
+      }
+      for (const match of clean.matchAll(/(?:^|[;{}\n])\s*([\p{L}_$][\p{L}\p{N}_$]*)\s*=(?!=|>)/gu)) {
+        aliases.set(match[1],null);
+      }
+      return '';
+    });
+    function reference(expr) {
+      let value = expr.trim();
+      // 只剥离不会改变来源的显示包装，不求值、不解析任意函数或动态下标。
+      for (let depth=0;depth<4;depth++) {
+        const wrapper = /^(?:Math\.(?:round|floor|ceil)|Number|String|JSON\.stringify)\((.*)\)$/.exec(value);
+        if (wrapper) { value=wrapper[1].trim(); continue; }
+        if (/\|\|\s*0$/.test(value)) { value=value.replace(/\|\|\s*0$/,'').trim(); continue; }
+        break;
+      }
+      return direct(value);
+    }
+    return {lines,reference};
+  }
+
+  // 缓存不包含存档数据。切换楼层、候选或修改条目后必须重新核对实际键。
+  const displayEntryCache = new WeakMap();
+  function displayEntry(e) {
+    const source = String(e.content || '');
+    const cached = displayEntryCache.get(e);
+    if (cached?.source === source) return cached.rows;
+    const rows = [];
+    if (/format_message_variable|<%[-=]/i.test(source)) {
+      const template = /<%[-=]/.test(source) ? displayTemplate(source) : null;
       const stack = [];
-      for (const line of String(e.content).split(/\r?\n/)) {
+      for (const line of (template?.lines ?? source).split(/\r?\n/)) {
         if (!line.trim()) continue;
         const indent = line.length - line.trimStart().length;
         while (stack.length && stack.at(-1).indent >= indent) stack.pop();
         const match = /^ *([^\s./:{}<>[\]：]+)[:：] *(.*)$/.exec(line.trimEnd());
-        if (!match || (indent && !stack.length)) { stack.length = 0; continue; }
+        if (!match) {
+          if (/[:：]\s*$/.test(line)) stack.push({indent,label:'_dynamic'});
+          continue;
+        }
+        if (indent && !stack.length) continue;
         const [,label,rhs] = match;
         if (!rhs) { stack.push({indent,label}); continue; }
         const keys = ['stat_data', ...stack.map(s=>s.label), label];
         if (keys.some(k=>forbiddenKeys.has(k) || /^[_$]/.test(k))) continue;
         const alias = pointer(keys);
-        const src = /^\{\{\s*format_message_variable\s*::\s*stat_data\.([^\s{}]+)\s*\}\}$/i.exec(rhs);
-        const ref = src ? ['stat_data', ...src[1].split('.')] : [];
-        const valid = ref.length === keys.length && ref.at(-1).startsWith('_') &&
-          !forbiddenKeys.has(ref.at(-1)) && ref.slice(0,-1).every((key,i)=>keys[i] === key);
-        const target = valid ? pointer(ref) : null;
-        bindings.set(alias, bindings.has(alias) && bindings.get(alias) !== target ? null : target);
+        const [body,comment=''] = rhs.split(/\s+#\s*/,2);
+        const src = /^\{\{\s*format_message_variable\s*::\s*stat_data\.([^\s{}]+)\s*\}\}$/i.exec(body);
+        const outputs = template && /^<%[-=]/.test(body) ? [...body.matchAll(/<%[-=]([\s\S]*?)_?%>/g)] : [];
+        const refs = src ? [['stat_data', ...src[1].split('.')]] : outputs.map(m=>template.reference(m[1]));
+        const direct = refs.length===1 && refs[0]?.length===keys.length && refs[0].at(-1).startsWith('_') &&
+          refs[0].slice(0,-1).every((key,i)=>keys[i]===key) && (src || outputs[0][0]===body);
+        const marked = outputs.length>0 && /(?:^|[\s,，;；、])(?:唯读|只读|read[- ]only)(?=$|[\s,，;；、。])/i.test(comment) &&
+          !body.replace(/<%[-=][\s\S]*?%>/g,'').match(/[^\s()（）/·,，]/);
+        const valid = (direct || marked) && refs.every(ref=>ref && ref.some(k=>k.startsWith('_')) &&
+          !ref.some(k=>!k || forbiddenKeys.has(k)));
+        rows.push([alias,valid ? refs.map(pointer) : null]);
       }
     }
-    const root = { stat_data:data };
-    for (const [alias,target] of bindings) {
-      if (!target || lookup(root,mvuKeys(alias)) !== undefined || lookup(root,mvuKeys(target)) === undefined) continue;
-      result.set(alias,target);
+    displayEntryCache.set(e,{source,rows});
+    return rows;
+  }
+
+  function mvuDisplayBindings(data, entries, protectedPaths) {
+    const bindings = new Map(), result = new Map();
+    if (!isPlainObject(data) || !Array.isArray(entries)) return result;
+    const root = {stat_data:data};
+    for (const e of entries) {
+      if (!e || typeof e!=='object' || e.enabled === false || e.disable === true) continue;
+      for (const [alias,targets] of displayEntry(e)) {
+        if (!bindings.has(alias)) bindings.set(alias,targets);
+        else if (JSON.stringify(bindings.get(alias))!==JSON.stringify(targets)) bindings.set(alias,null);
+      }
+    }
+    for (const [alias,targets] of bindings) {
+      const keys=mvuKeys(alias);
+      if (!targets || !keys || !isPlainObject(lookup(root,keys.slice(0,-1))) || lookup(root,keys)!==undefined ||
+          targets.some(target=>lookup(root,mvuKeys(target))===undefined)) continue;
+      result.set(alias,targets[0]);
+      if (protectedPaths) for (const target of targets) protectedPaths.add(target);
     }
     return result;
   }
@@ -660,8 +740,8 @@
 
   // 同步预览与脚本结算共用解析顺序。仅异步结算在每条成功写入后等待结构校验。
   function* updateVariableSteps(baseVars, rawText, mode, entries, hooks, isolate = true) {
-    const display = hooks.display || mvuDisplayBindings(baseVars?.stat_data, entries);
-    const protectedPaths = new Set(display.values());
+    const protectedPaths = hooks.protectedPaths || new Set();
+    const display = hooks.display || mvuDisplayBindings(baseVars?.stat_data, entries, protectedPaths);
     let declared;
     const getDeclaredMaps = () => {
       if (!declared) {
