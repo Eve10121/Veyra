@@ -629,6 +629,8 @@ test(stressMode ? '长存档连续游玩、重开清理与历史回看' :
         ['mag_variable_update_ended',2,1,'edited',true],'tick',
         ['variable_updated',3,null,'new',true],'tick',
       ]]);
+    await cdp.evalJs(fs.readFileSync(path.join(THEATER_DIR, 'theater-offline.js'), 'utf8'));
+    await cdp.evalJs('('+require('./theater_credentials.cjs').toString()+')()');
     const recovery = await cdp.evalJs('('+verifyMvuReplay.toString()+')()');
     assert.deepEqual(recovery,[1,{balance:90,bag:{item:3},scene:{count:2},visits:3},90,'waiting',0,100,'partial',0,0]);
     const review = await cdp.evalJs('('+verifyMvuReplay.toString()+')(true)');

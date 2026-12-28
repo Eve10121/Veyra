@@ -1,4 +1,4 @@
-// 手机端离线剧场存储（IndexedDB + Capacitor Preferences 密钥）与原生流式传输（NativeLlmPlugin）
+// 手机端离线剧场存储（IndexedDB + 加密凭据）与原生流式传输（NativeLlmPlugin）
 // 与 PC 端 data/theater/ 同构 Schema，零外部依赖，方便 Phase 3 双向增量同步。
 (function (root, factory) {
   const api = factory();
@@ -189,64 +189,122 @@
     return `${base}/chat/completions`;
   }
 
-  // ── 密钥读写（Capacitor Preferences 优先，降级 localStorage）──
+  // 密文与普通配置分开，配置同步、导出及设置面板都不接触凭据记录。
+  const credentialKey = slot => 'credential:v1:' + slot;
+  const legacyKey = slot => slot === 'mvu' ? PREF_MVU_API_KEY : PREF_API_KEY;
+  const keyError = '无法读取离线密钥，请重试或在剧场设置中重新填写';
+
+  async function sealCredential(slot, value) {
+    const key = credentialKey(slot);
+    // 保留清除标记，避免旧版存储暂时不可访问时，已清除的值下次又被迁回。
+    if (!value) return { key, kind: 'cleared' };
+    const plugin = capPlugin('TheaterSecrets');
+    if (plugin) {
+      const { iv, ciphertext } = await plugin.seal({ slot, value });
+      if (!iv || !ciphertext) throw new Error('密钥加密失败');
+      return { key, kind: 'android', iv, ciphertext };
+    }
+    if (typeof window !== 'undefined' && window.Capacitor?.getPlatform?.() === 'android') {
+      throw new Error('当前安装包缺少密钥保护组件，请更新应用');
+    }
+    if (!globalThis.crypto?.subtle) throw new Error('当前环境不支持加密保存密钥');
+    // 独立浏览器使用 IndexedDB 的 CryptoKey 结构化克隆，不导出密钥材料。
+    const wrappingKey = await crypto.subtle.generateKey({ name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name:'AES-GCM', iv, additionalData:new TextEncoder().encode(key) },
+      wrappingKey, new TextEncoder().encode(value));
+    return { key, kind:'web', wrappingKey, iv, ciphertext };
+  }
+
+  async function openCredential(slot, record) {
+    if (record.kind === 'cleared') return '';
+    const { iv, ciphertext } = record;
+    if (record.kind === 'android') {
+      const result = await capPlugin('TheaterSecrets').open({ slot, iv, ciphertext });
+      if (!result?.value) throw new Error(keyError);
+      return result.value;
+    }
+    if (record.kind !== 'web') throw new Error(keyError);
+    const plain = await crypto.subtle.decrypt(
+      { name:'AES-GCM', iv, additionalData:new TextEncoder().encode(credentialKey(slot)) },
+      record.wrappingKey, ciphertext);
+    return new TextDecoder().decode(plain);
+  }
+
+  // 等待事务真正提交。只在迁移时使用 add，避免并发读取覆盖刚保存的密钥。
+  async function writeMeta(records, migrating = false) {
+    const db = await openDb();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('meta','readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new Error('保存离线设置失败'));
+        const store = tx.objectStore('meta');
+        try {
+          for (const record of records) {
+            if (migrating) store.add(record);
+            else store.put(record);
+          }
+        } catch (err) {
+          tx.abort();
+          reject(err);
+        }
+      });
+    } finally { db.close(); }
+  }
+
+  const cleanupState = new Map();
+  function credentialWarning(slot, value) {
+    if (value === null) return keyError;
+    return cleanupState.get(slot) === false ? '旧版明文未能清理，下次读取时会重试' : '';
+  }
+  async function removeLegacy(slot) {
+    if (cleanupState.get(slot)) return;
+    const key = legacyKey(slot);
+    let cleaned = true;
+    try { localStorage.removeItem(key); } catch (_) { cleaned = false; }
+    try {
+      const pref = capPlugin('Preferences');
+      if (pref) await pref.remove({ key });
+    } catch (_) { cleaned = false; }
+    cleanupState.set(slot, cleaned);
+  }
+
+  async function readCredential(slot) {
+    try {
+      const key = credentialKey(slot);
+      let record = await idbGet('meta', key);
+      if (!record) {
+        const pref = capPlugin('Preferences');
+        const legacy = legacyKey(slot);
+        const previous = pref ? (await pref.get({key:legacy})).value : null;
+        const value = String(previous ?? localStorage.getItem(legacy) ?? '').trim();
+        if (previous == null && !value) return '';
+        const encrypted = await sealCredential(slot, value);
+        let migrated = true;
+        try { await writeMeta([encrypted], true); }
+        catch (err) {
+          if (err.name !== 'ConstraintError') throw err;
+          migrated = false;
+        }
+        record = await idbGet('meta', key);
+        const verified = await openCredential(slot, record);
+        if (migrated && verified !== value) throw new Error(keyError);
+        await removeLegacy(slot);
+        return verified;
+      }
+      const value = await openCredential(slot, record);
+      await removeLegacy(slot);
+      return value;
+    } catch (_) {
+      throw new Error(keyError);
+    }
+  }
+
   const secretStore = {
-    async getKey() {
-      const pref = capPlugin('Preferences');
-      if (pref && pref.get) {
-        try {
-          const r = await pref.get({ key: PREF_API_KEY });
-          return String((r && r.value) || '').trim();
-        } catch (_) { /* 降级 */ }
-      }
-      try {
-        return String(localStorage.getItem(PREF_API_KEY) || '').trim();
-      } catch (_) {
-        return '';
-      }
-    },
-    async setKey(val) {
-      const clean = String(val || '').trim();
-      const pref = capPlugin('Preferences');
-      if (pref && pref.set) {
-        try {
-          await pref.set({ key: PREF_API_KEY, value: clean });
-          return;
-        } catch (_) { /* 降级 */ }
-      }
-      try {
-        if (clean) localStorage.setItem(PREF_API_KEY, clean);
-        else localStorage.removeItem(PREF_API_KEY);
-      } catch (_) { /* 忽略 */ }
-    },
-    async getMvuKey() {
-      const pref = capPlugin('Preferences');
-      if (pref && pref.get) {
-        try {
-          const r = await pref.get({ key: PREF_MVU_API_KEY });
-          return String((r && r.value) || '').trim();
-        } catch (_) { /* 降级 */ }
-      }
-      try {
-        return String(localStorage.getItem(PREF_MVU_API_KEY) || '').trim();
-      } catch (_) {
-        return '';
-      }
-    },
-    async setMvuKey(val) {
-      const clean = String(val || '').trim();
-      const pref = capPlugin('Preferences');
-      if (pref && pref.set) {
-        try {
-          await pref.set({ key: PREF_MVU_API_KEY, value: clean });
-          return;
-        } catch (_) { /* 降级 */ }
-      }
-      try {
-        if (clean) localStorage.setItem(PREF_MVU_API_KEY, clean);
-        else localStorage.removeItem(PREF_MVU_API_KEY);
-      } catch (_) { /* 忽略 */ }
-    },
+    getKey: () => readCredential('main'),
+    getMvuKey: () => readCredential('mvu'),
   };
 
   // ── IndexedDB 封装 ────────────────────────────────────────────────────────
@@ -645,13 +703,19 @@
         const saved = await idbGet('meta', 'config');
         const merged = Object.assign({}, DEFAULT_OFFLINE_CONFIG, (saved && saved.value) || {});
         merged.use_companion_api = false;
-        const apiKey = await secretStore.getKey();
-        const mvuKey = await secretStore.getMvuKey();
+        delete merged.api_key;
+        delete merged.mvu_api_key;
+        // 一项凭据不可读时，仍允许打开剧场、替换密钥或使用另一项配置。
+        const [apiKey, mvuKey] = await Promise.all([
+          secretStore.getKey().catch(() => null), secretStore.getMvuKey().catch(() => null),
+        ]);
         return Object.assign({}, merged, {
           has_api_key: Boolean(apiKey),
           api_key_masked: maskSecret(apiKey),
+          api_key_error: credentialWarning('main', apiKey),
           has_mvu_api_key: Boolean(mvuKey),
           mvu_api_key_masked: maskSecret(mvuKey),
+          mvu_api_key_error: credentialWarning('mvu', mvuKey),
         });
       },
 
@@ -756,18 +820,18 @@
             return out;
           })(),
         });
-        await idbPut('meta', { key: 'config', value: next });
-
-        if ('api_key' in payload) {
-          const rawKey = String(payload.api_key || '').trim();
-          if (rawKey === '__CLEAR__') await secretStore.setKey('');
-          else if (rawKey) await secretStore.setKey(rawKey);
+        delete next.api_key;
+        delete next.mvu_api_key;
+        const records = [{ key:'config', value:next }];
+        for (const [field,slot] of [['api_key','main'],['mvu_api_key','mvu']]) {
+          const raw = String(payload[field] || '').trim();
+          if (!raw) continue;
+          const value = raw === '__CLEAR__' ? '' : raw;
+          const encrypted = await sealCredential(slot, value);
+          if (await openCredential(slot, encrypted) !== value) throw new Error('密钥加密校验失败');
+          records.push(encrypted);
         }
-        if ('mvu_api_key' in payload) {
-          const rawKey = String(payload.mvu_api_key || '').trim();
-          if (rawKey === '__CLEAR__') await secretStore.setMvuKey('');
-          else if (rawKey) await secretStore.setMvuKey(rawKey);
-        }
+        await writeMeta(records);
         return this.getConfig();
       },
 

@@ -1,9 +1,8 @@
 // 聊天与任务中心共用同一张委托卡。每次确认只推进当前步骤。
 (() => {
   window.VeyraPanels = window.VeyraPanels || {};
-  window.VeyraPanels.planCards = function ({ panelEl, escapeHtml, confirmDialog, setPanel }, request) {
+  window.VeyraPanels.planCards = function ({ panelEl, confirmDialog, setPanel }, request) {
     const dock = document.getElementById('planDock');
-    const esc = v => escapeHtml(String(v ?? ''));
     const labels = { draft: '待确认', waiting: '等我处理', pending: '待开始', paused: '已暂停',
       completed: '已完成', cancelled: '已取消', running: '进行中', failed: '未完成',
       succeeded: '已完成', needs_review: '待核对', interrupted: '已中断', stopped: '已停止' };
@@ -23,51 +22,88 @@
       const shift = (Number(offset.slice(1, 3)) * 60 + Number(offset.slice(4))) * (offset[0] === '-' ? -1 : 1);
       return new Date((at + shift * 60) * 1000).toISOString().slice(0, 16);
     };
-    const btn = (action, label, cls = '') =>
-      `<button type="button" class="${cls}" data-plan-do="${action}">${esc(label || actions[action])}</button>`;
-    const input = (label, key, value, type = 'text', fixed = false) =>
-      `<label>${esc(label)}<input data-field="${key}" type="${type}" value="${esc(value)}" ${fixed ? 'disabled' : ''}></label>`;
-    const select = (label, key, values, selected, fixed = false) =>
-      `<label>${esc(label)}<select data-field="${key}" ${fixed ? 'disabled' : ''}>${Object.entries(values).map(([id, name]) =>
-        `<option value="${esc(id)}" ${id === selected ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
+    // 重绘时表单值仍然是文本。标签和属性名只由模板指定，控件值单独赋值。
+    function node(tag, cls, ...children) {
+      const el = document.createElement(tag);
+      if (cls) el.className = cls;
+      for (const child of children) {
+        if (child != null && child !== false) el.append(typeof child === 'number' ? String(child) : child);
+      }
+      return el;
+    }
+    const div = (cls, ...children) => node('div', cls, ...children);
+    const text = (tag, value, cls) => {
+      const el = node(tag, cls);
+      el.textContent = String(value ?? '');
+      return el;
+    };
+    function button(attr, value, cls, ...content) {
+      const el = node('button', cls, ...content);
+      el.type = 'button';
+      el.setAttribute('data-' + attr, String(value));
+      return el;
+    }
+    const btn = (action, label, cls) => button('plan-do', action, cls, label || actions[action]);
+    function input(label, key, value, type = 'text', fixed = false) {
+      const el = node('input');
+      el.dataset.field = key;
+      el.type = type;
+      el.disabled = fixed;
+      el.value = value ?? '';
+      return node('label', '', label, el);
+    }
+    function select(label, key, values, selected, fixed = false) {
+      const el = node('select');
+      el.dataset.field = key;
+      el.disabled = fixed;
+      for (const [id, name] of Object.entries(values)) {
+        const option = text('option', name);
+        option.setAttribute('value', id);
+        option.selected = id === selected;
+        el.append(option);
+      }
+      return node('label', '', label, el);
+    }
 
     function form(t, choices) {
-      const outline = t.steps.map((s, i) => {
-        const match = (choices[s.tool] || []).find(o => o.target === s.target);
-        const missing = s.tool && !match && s.status !== 'succeeded';
-        const name = missing ? (s.tool === 'kb_read' ? '待选资料' : '待选游戏') :
-          (match?.label || s.target || '本人参与');
-        return `<button data-jump="${i}" class="${missing ? 'is-missing' : ''}">
-          <b>${i + 1} · ${esc(s.title || '未命名步骤')}</b><span>${esc(name)}</span></button>`;
-      }).join('');
+      const outline = div('plan-outline');
       const steps = t.steps.map((s, i) => {
         const fixed = s.status === 'succeeded';
-        const targets = { '': s.tool === 'kb_read' ? '请选择已索引文件' : '请选择游戏' };
-        for (const o of choices[s.tool] || []) targets[o.target] = o.label;
+        const options = choices[s.tool] || [];
+        const match = options.find(o => o.target === s.target);
+        const missing = s.tool && !match && !fixed;
+        const name = missing ? (s.tool === 'kb_read' ? '待选资料' : '待选游戏') :
+          (match?.label || s.target || '本人参与');
+        outline.append(button('jump', i, missing ? 'is-missing' : '',
+          text('b', (i + 1) + ' · ' + (s.title || '未命名步骤')), text('span', name)));
+        const targets = Object.create(null);
+        targets[''] = s.tool === 'kb_read' ? '请选择已索引文件' : '请选择游戏';
+        for (const o of options) targets[o.target] = o.label;
         if (fixed && s.target) targets[s.target] = s.target;
-        const missing = s.tool && !fixed && (!s.target || !targets[s.target]);
-        return `<div class="plan-step" data-step="${i}">
-          <div class="task-row"><b>第 ${i+1} 步</b>
-          ${fixed ? '<small>已完成 · 保留原始记录</small>' : (t.steps.length > 1 ?
-            `<button type="button" data-remove="${i}">移除</button>` : '')}</div>
-          <div class="plan-fields">${input('步骤名称', 'title', s.title, 'text', fixed)}
-          ${select('执行方式', 'tool', kinds, s.tool || '', fixed)}</div>
-          ${input('完成条件', 'criteria', s.criteria, 'text', fixed)}
-          ${s.tool ? select(s.tool === 'kb_read' ? '只读资料' : '目标游戏', 'target', targets, s.target, fixed) : ''}
-          ${missing ? `<small class="plan-missing">还缺第 ${i+1} 步的${s.tool === 'kb_read' ?
-            '资料。请先在知识库中同步文件。' : '游戏。请先在游戏管家中添加。'}</small>` : ''}</div>`;
-      }).join('');
-      return `<div class="plan-editor"><div class="plan-outline">${outline}</div>
-        ${input('委托目标', 'goal', t.goal)}${input('整体完成条件', 'criteria', t.criteria)}
-        <div class="plan-fields">${input('事项时间', 'due_at', clock(t.due_at, t.utc_offset), 'datetime-local')}
-        ${input('时区 · UTC 偏移', 'utc_offset', t.utc_offset)}
-        ${select('跟进频率', 'cadence', frequencies, t.cadence)}
-        ${input('下次跟进', 'follow_up_at', clock(t.follow_up_at, t.utc_offset), 'datetime-local')}
-        ${input('停止跟进', 'reminder_until', clock(t.reminder_until, t.utc_offset), 'datetime-local')}</div>
-        <small>选定频率并保存后，当前伙伴会按约定时间询问进度，独立于主动问候开关。勿扰或忙碌时最多延后两小时，不跨日补发。每一步仍需单独确认。</small>
-        ${steps}<div class="task-row plan-save"><button type="button" data-add>＋ 添加步骤</button>
-        ${btn('save', t.kind === 'draft' ? '确认委托' : '保存修改', 'task-primary')}
-        ${btn(t.kind === 'draft' ? 'discard' : 'back')}</div></div>`;
+        const line = div('plan-step',
+          div('task-row', text('b', '第 ' + (i + 1) + ' 步'),
+            fixed ? text('small', '已完成 · 保留原始记录') :
+              t.steps.length > 1 && button('remove', i, '', '移除')),
+          div('plan-fields', input('步骤名称', 'title', s.title, 'text', fixed),
+            select('执行方式', 'tool', kinds, s.tool || '', fixed)),
+          input('完成条件', 'criteria', s.criteria, 'text', fixed),
+          s.tool ? select(s.tool === 'kb_read' ? '只读资料' : '目标游戏', 'target', targets, s.target, fixed) : null,
+          missing ? text('small', '还缺第 ' + (i + 1) + ' 步的' + (s.tool === 'kb_read' ?
+            '资料。请先在知识库中同步文件。' : '游戏。请先在游戏管家中添加。'), 'plan-missing') : null);
+        line.dataset.step = String(i);
+        return line;
+      });
+      return div('plan-editor', outline,
+        input('委托目标', 'goal', t.goal), input('整体完成条件', 'criteria', t.criteria),
+        div('plan-fields', input('事项时间', 'due_at', clock(t.due_at, t.utc_offset), 'datetime-local'),
+          input('时区 · UTC 偏移', 'utc_offset', t.utc_offset),
+          select('跟进频率', 'cadence', frequencies, t.cadence),
+          input('下次跟进', 'follow_up_at', clock(t.follow_up_at, t.utc_offset), 'datetime-local'),
+          input('停止跟进', 'reminder_until', clock(t.reminder_until, t.utc_offset), 'datetime-local')),
+        text('small', '选定频率并保存后，当前伙伴会按约定时间询问进度，独立于主动问候开关。勿扰或忙碌时最多延后两小时，不跨日补发。每一步仍需单独确认。'),
+        ...steps, div('task-row plan-save', button('add', '', '', '＋ 添加步骤'),
+          btn('save', t.kind === 'draft' ? '确认委托' : '保存修改', 'task-primary'),
+          btn(t.kind === 'draft' ? 'discard' : 'back')));
     }
 
     function readForm(root, t) {
@@ -89,7 +125,7 @@
       if (t.status === 'paused') return btn('resume');
       if (t.status === 'running') {
         if (s.tool !== 'game_queue_run') return '';
-        return t.runs[0]?.stop_requested_at ? '<small>正在停止</small>' : btn('stop');
+        return t.runs[0]?.stop_requested_at ? text('small', '正在停止') : btn('stop');
       }
       if (s.status === 'needs_review') return s.tool === 'kb_read' ? btn('review') : '';
       return btn('advance', !s.tool ? '一起继续' : s.tool === 'kb_read' ? '确认分析' : '确认启动游戏', 'task-primary');
@@ -100,45 +136,50 @@
       const now = Date.now() / 1000;
       const later = t.events[0]?.action === 'followup' && (!t.reminder_until || now + 1800 < t.reminder_until);
       const mute = t.followup_enabled && !(t.muted_until > now);
-      return later || mute ? `<div class="task-row">${later ? btn('snooze') : ''}${mute ? btn('mute_today') : ''}</div>` : '';
+      return later || mute ? div('task-row', later && btn('snooze'), mute && btn('mute_today')) : null;
     }
 
     function detail(t, proposal) {
-      const at = v => esc(clock(v, t.utc_offset).replace('T', ' '));
+      const at = v => clock(v, t.utc_offset).replace('T', ' ');
       const s = current(t);
       const locked = t.status === 'running' || s?.status === 'needs_review';
       const times = [t.due_at ? '事项 ' + at(t.due_at) : '',
-        t.cadence === 'daily' ? '每天 ' + esc(t.reminder_time) : frequencies[t.cadence],
+        t.cadence === 'daily' ? '每天 ' + t.reminder_time : frequencies[t.cadence],
         t.follow_up_at ? '下次 ' + at(t.follow_up_at) : '', t.reminder_until ? '截止 ' + at(t.reminder_until) : ''
       ].filter(Boolean).join(' · ');
       const steps = t.steps.map(step => {
         const run = t.runs.find(r => r.step === step.position);
-        const games = (run?.games || []).map(g => `<p>${esc(g.name)} · ${esc(g.summary || labels[g.status])}</p>
-          ${g.status === 'needs_review' && !terminal(t) && !t.readOnly ? btn('verified', '核对已完成') + btn('missing', '核对未完成') : ''}`).join('');
-        return `<div class="plan-step"><div class="task-row"><b>${step.position}. ${esc(step.title)}</b>
-          <small>${kinds[step.tool]} · ${labels[step.status]}</small></div>
-          <p>${esc(step.criteria)}</p>${step.target ? `<small>${esc(step.target)}</small>` : ''}
-          ${step.output ? `<details class="plan-result"><summary>查看成果</summary><pre>${esc(step.output)}</pre></details>` : ''}
-          ${games}${run?.error ? `<p class="plan-missing">${esc(run.error)}</p>` : ''}</div>`;
-      }).join('');
-      const recent = t.events.slice(0,5).map(e =>
-        `<p>${at(e.at)} · ${esc(events[e.action] || labels[e.action] || actions[e.action] || e.action)}
-          ${esc(e.reason || '')}</p>`).join('');
-      const manage = terminal(t) || t.readOnly ? '' : `<div class="task-row">
-        ${!locked && !s?.tool && t.status !== 'paused' ? btn('complete') : ''}
-        ${!locked ? btn('edit') : ''}${t.status !== 'paused' ? btn('pause') : ''}
-        ${btn('reschedule')}${btn('cancel', '', 'task-stop')}</div>`;
+        const line = div('plan-step', div('task-row',
+          text('b', step.position + '. ' + step.title), text('small', kinds[step.tool] + ' · ' + labels[step.status])),
+          text('p', step.criteria), step.target ? text('small', step.target) : null);
+        if (step.output) line.append(node('details', 'plan-result', text('summary', '查看成果'), text('pre', step.output)));
+        for (const game of run?.games || []) {
+          const row = text('p', game.name + ' · ' + (game.summary || labels[game.status]));
+          if (game.status === 'needs_review' && !terminal(t) && !t.readOnly) {
+            row.append(btn('verified', '核对已完成'), btn('missing', '核对未完成'));
+          }
+          line.append(row);
+        }
+        if (run?.error) line.append(text('p', run.error, 'plan-missing'));
+        return line;
+      });
+      const recent = t.events.slice(0,5).map(e => text('p',
+        at(e.at) + ' · ' + (events[e.action] || labels[e.action] || actions[e.action] || e.action) + ' ' + (e.reason || '')));
+      const manage = terminal(t) || t.readOnly ? null : div('task-row',
+        !locked && !s?.tool && t.status !== 'paused' && btn('complete'),
+        !locked && btn('edit'), t.status !== 'paused' && btn('pause'),
+        btn('reschedule'), btn('cancel', '', 'task-stop'));
       const timeForm = !terminal(t) && proposal?.action === 'reschedule' ?
-        `<div class="plan-editor">${input('只调整下一次跟进 · UTC' + t.utc_offset, 'when',
-          proposal.when || clock(t.follow_up_at, t.utc_offset), 'datetime-local')}
-          <div class="task-row">${btn('defer', '', 'task-primary')}${t.follow_up_at ? btn('silence') : ''}${btn('back')}</div></div>` : '';
-      return `<div class="plan-detail"><p>完成条件 · ${esc(t.criteria)}</p>
-        <small>UTC${esc(t.utc_offset)} · ${times}</small>
-        ${t.follow_up_at && !t.followup_enabled && !t.readOnly ? '<p>此计划未启用跟进。请在「调整跟进」中确认时间。</p>' : ''}
-        ${t.muted_until > Date.now() / 1000 ? '<p>今天不再提醒，到 ' + at(t.muted_until) + ' 结束静默。</p>' : ''}
-        ${t.followup_enabled && proposal?.action === 'silence' ? btn('silence') : ''}
-        ${followupActions(t)}
-        ${timeForm}${steps}${manage}<details class="plan-result"><summary>最近操作</summary>${recent}</details></div>`;
+        div('plan-editor', input('只调整下一次跟进 · UTC' + t.utc_offset, 'when',
+          proposal.when || clock(t.follow_up_at, t.utc_offset), 'datetime-local'),
+          div('task-row', btn('defer', '', 'task-primary'), t.follow_up_at ? btn('silence') : null, btn('back'))) : null;
+      return div('plan-detail', text('p', '完成条件 · ' + (t.criteria || '')),
+        text('small', 'UTC' + t.utc_offset + ' · ' + times),
+        t.follow_up_at && !t.followup_enabled && !t.readOnly ? text('p', '此计划未启用跟进。请在「调整跟进」中确认时间。') : null,
+        t.muted_until > Date.now() / 1000 ? text('p', '今天不再提醒，到 ' + at(t.muted_until) + ' 结束静默。') : null,
+        t.followup_enabled && proposal?.action === 'silence' ? btn('silence') : null,
+        followupActions(t), timeForm, ...steps, manage,
+        node('details', 'plan-result', text('summary', '最近操作'), ...recent));
     }
 
     let dockId = '', generation = 0, editingRoot = null;
@@ -146,7 +187,7 @@
       generation++;
       dockId = '';
       editingRoot = null;
-      if (dock) { dock.hidden = true; dock.innerHTML = ''; }
+      if (dock) { dock.hidden = true; dock.replaceChildren(); }
     }
 
     async function mount(root, task, change, proposal = null) {
@@ -172,17 +213,30 @@
         if (!live()) return;
         const s = current(t);
         const count = t.steps.filter(item => item.status === 'succeeded').length;
-        const heading = `<div class="task-row"><strong class="task-title">${esc(t.goal || '新委托')}</strong>
-          <span class="task-state" data-state="${t.status}">${labels[t.status]} · ${count}/${t.steps.length}</span>
-          ${root === dock ? btn('dismiss', '×') : ''}</div>`;
-        const controls = editing ? '' : `<div class="task-row plan-next"><span>${terminal(t) ? labels[t.status] :
-          '下一步 · ' + esc(s?.title || '核对成果')}</span>${primary(t)}
-          ${root === dock ? btn(expanded ? 'close' : 'show') : ''}</div>`;
-        const prompt = !editing && ['pause','cancel','complete','resume','mute_today','silence'].includes(proposal?.action) ?
-          `<p>请在下方确认「${esc(actions[proposal.action])}」。</p>` : '';
-        root.innerHTML = `<div class="plan-content">${heading}${editing ? form(t, choices) :
-          controls + prompt + (expanded ? detail(t, proposal) : t.events[0]?.action === 'followup' ? followupActions(t) : '')}
-          <div data-notice role="status"></div></div>`;
+        const badge = text('span', labels[t.status] + ' · ' + count + '/' + t.steps.length, 'task-state');
+        badge.dataset.state = t.status;
+        const heading = div('task-row', text('strong', t.goal || '新委托', 'task-title'), badge,
+          root === dock && btn('dismiss', '×'));
+        const content = div('plan-content', heading);
+        if (editing) {
+          content.append(form(t, choices));
+        } else {
+          content.append(div('task-row plan-next', text('span', terminal(t) ? labels[t.status] :
+            '下一步 · ' + (s?.title || '核对成果')), primary(t), root === dock && btn(expanded ? 'close' : 'show')));
+          if (['pause','cancel','complete','resume','mute_today','silence'].includes(proposal?.action)) {
+            content.append(text('p', '请在下方确认「' + actions[proposal.action] + '」。'));
+          }
+          if (expanded) content.append(detail(t, proposal));
+          else if (t.events[0]?.action === 'followup') {
+            const followup = followupActions(t);
+            if (followup) content.append(followup);
+          }
+        }
+        const notice = div('');
+        notice.dataset.notice = '';
+        notice.setAttribute('role','status');
+        content.append(notice);
+        root.replaceChildren(content);
         for (const el of root.querySelectorAll('[data-plan-do]')) el.onclick = () => act(el.dataset.planDo);
         if (!editing) return;
         for (const el of root.querySelectorAll('[data-jump]')) el.onclick = () => {

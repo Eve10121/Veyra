@@ -7,6 +7,7 @@
     "allowNavigation": ["*"]
   },
   "android": {
+    "loggingBehavior": "none",
     "allowMixedContent": true
   },
   "plugins": {

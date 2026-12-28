@@ -35,6 +35,7 @@ public class MainActivity extends BridgeActivity {
         // 局域网自动发现、离线剧场流式直连、离线扩展直装走 Capacitor 插件：必须在 super.onCreate 之前注册
         registerPlugin(LanFinderPlugin.class);
         registerPlugin(NativeLlmPlugin.class);
+        registerPlugin(TheaterSecretsPlugin.class);
         registerPlugin(NativeExtInstallerPlugin.class);
         super.onCreate(savedInstanceState);
         attachNativeMicBridge();

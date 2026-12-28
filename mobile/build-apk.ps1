@@ -50,6 +50,8 @@ if (Test-Path $sharedTheater) {
 }
 # 同步连接页与离线剧场目录到 Android assets，避免打进旧页面
 $publicDir = Join-Path $here 'android\app\src\main\assets\public'
+# 本地打包不运行 cap sync。同步 Android 日志配置，避免调试包记录含凭据的桥接参数。
+Copy-Item -LiteralPath (Join-Path $here 'capacitor.config.json') -Destination (Join-Path $here 'android\app\src\main\assets\capacitor.config.json') -Force
 $wwwIndex = Join-Path $here 'www\index.html'
 $publicIndex = Join-Path $publicDir 'index.html'
 if (Test-Path $wwwIndex) {

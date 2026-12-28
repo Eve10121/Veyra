@@ -6742,6 +6742,12 @@
 
     // ── 视图 4：剧场设置 ────────────────────────────────────────────────────
 
+    function credentialHint(config, mvu = false) {
+      const field = mvu ? 'mvu_api_key' : 'api_key';
+      if (config?.[field + '_error']) return config[field + '_error'];
+      return config?.['has_' + field] ? '已保存 ' + (config[field + '_masked'] || '') : '未设置';
+    }
+
     async function renderTheaterSettings() {
       disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
@@ -6785,7 +6791,7 @@
           `<div id="thMvuCustomBox"${mvuSource === '自定义' ? '' : ' hidden'}>` +
             '<div class="form-grid">' +
               `<label>API 地址<input type="text" id="thMvuBase" value="${esc(mvuExtraCfg.api地址 || '')}" placeholder="https://api.example.com/v1" /></label>` +
-              `<label><span>API Key（<span id="thMvuKeyHint">${cfg.has_mvu_api_key ? `已保存 ${esc(cfg.mvu_api_key_masked || '')}` : '未设置'}</span>）</span><input type="password" id="thMvuKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
+              `<label><span>API Key（<span id="thMvuKeyHint">${esc(credentialHint(cfg, true))}</span>）</span><input type="password" id="thMvuKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
               '<label>接口协议<select id="thMvuProtocol">' +
                 `<option value="auto"${mvuProtocol === 'auto' ? ' selected' : ''}>自动识别</option>` +
                 `<option value="openai"${mvuProtocol === 'openai' ? ' selected' : ''}>OpenAI 兼容</option>` +
@@ -6969,7 +6975,7 @@
             `<div id="thCfgApiBox"${useComp ? ' hidden' : ''}>` +
               '<div class="form-grid">' +
                 `<label>剧场 API 地址<input type="text" id="thCfgBase" value="${esc(cfg.base_url || '')}" placeholder="https://api.openai.com/v1" /></label>` +
-                `<label><span>剧场 API Key（<span id="thCfgKeyHint">${cfg.has_api_key ? `已保存 ${esc(cfg.api_key_masked)}` : '未设置'}</span>）</span><input type="password" id="thCfgKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
+                `<label><span>剧场 API Key（<span id="thCfgKeyHint">${esc(credentialHint(cfg))}</span>）</span><input type="password" id="thCfgKey" placeholder="留空保持不变" autocomplete="off" /></label>` +
               '</div>' +
             '</div>' +
             '<div class="form-grid">' +
@@ -9208,9 +9214,7 @@
           if (keyInput && rawKey) keyInput.value = '';
           const keyHint = document.getElementById('thCfgKeyHint');
           if (keyHint) {
-            keyHint.textContent = state.config.has_api_key
-              ? `已保存 ${state.config.api_key_masked || ''}`
-              : '未设置';
+            keyHint.textContent = credentialHint(state.config);
           }
           if (st) {
             st.textContent = '已保存';
@@ -9377,9 +9381,7 @@
             if (keyInput) keyInput.value = '';
             const hint = document.getElementById('thMvuKeyHint');
             if (hint) {
-              hint.textContent = state.config && state.config.has_mvu_api_key
-                ? `已保存 ${state.config.mvu_api_key_masked || ''}`
-                : '未设置';
+              hint.textContent = credentialHint(state.config, true);
             }
             if (mvuStatusEl) { mvuStatusEl.className = 'status ok'; mvuStatusEl.textContent = 'MVU 设置已保存'; }
           } catch (err) {

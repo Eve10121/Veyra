@@ -1371,6 +1371,14 @@ async function runAllPanelTests() {
     ok(dock.querySelector('[data-field="due_at"]').value === '2027-01-01T14:00' &&
        dock.querySelector('[data-field="utc_offset"]').value === '+08:00', 'draft shows concrete local time and zone');
     dock.querySelector('[data-field="target"]').value = 'work:cv.md';
+    const literal = '计划 "A" <em>原文</em> &amp; 单引号\'';
+    dock.querySelector('[data-field="goal"]').value = literal;
+    dock.querySelector('[data-field="title"]').value = literal;
+    dock.querySelector('[data-add]').click();
+    dock.querySelector('[data-remove="1"]').click();
+    ok(dock.querySelector('[data-field="goal"]').value === literal &&
+      dock.querySelector('[data-jump="0"] b').textContent === '1 · ' + literal &&
+      !dock.querySelector('em'), 'plan redraw preserves literal markup and entities through add/remove');
     dock.querySelector('[data-add]').click();
     const added = dock.querySelectorAll('[data-step]')[1];
     added.querySelector('[data-field="title"]').value = '模拟面试';
@@ -1378,6 +1386,7 @@ async function runAllPanelTests() {
     dock.querySelector('[data-plan-do="save"]').click();
     await flush();
     const save = backend.calls.find(c => c.url === '/api/tasks/draft-id/save');
+    ok(save.body.goal === literal && save.body.steps[0].title === literal, 'plan fields round-trip without HTML decoding');
     ok(save.body.steps.length === 2 && save.body.steps[0].target === 'work:cv.md' && !save.body.owner,
        'approval submits edited steps and selected file without owner');
     ok(dock.textContent.includes('模拟面试') && dock.textContent.includes('1/2'), 'chat card shows the next human step');
