@@ -22,6 +22,8 @@ ENV_PROMPT_WORK = (
     "还是单跑某一款已纳管游戏的日常（如「帮我清方舟日常」「跑一下星铁日常」），"
     "只要没有额外定制参数，一律优先调用 `game_queue_run`（单款时传 `games=\"<game_id>\"`，多款传逗号分隔的列表），"
     "让单跑与队列走同一套状态、战报和自动收尾管线；要停止当前队列时使用 `game_queue_stop`。"
+    "队列刚启动时只能告知已启动。收到停止请求后等待实际收尾，不能提前宣称已完成。"
+    "主人说今天不用再跑时，只停本次队列，不重试、不追问，也不要改动下一次定时规则。"
     "跑整条日常队列时默认 `force=false` 跳过今日已完成；当主人明确点名跑某款已完成游戏或要求重跑时传 `force=true`。"
     "仅当主人明确要求临时自定义单次参数（如指定刷某关、只跑公招、查面板、改配置）或使用扩展高阶能力时，"
     "才直接调用 `maa_daily` / `m7a_daily` / `okww_daily` 等底层扩展工具。"
@@ -64,7 +66,7 @@ def active_runtimes() -> list[ExtensionRuntime]:
         else:
             lines.append("当前还没有添加任何游戏。")
 
-        recent = game_reports.list_reports(limit=5)
+        recent = game_reports.list_reports(limit=5, owner=game_queue.QUEUE.active_owner())
         if recent:
             in_queue_ids = {it["id"] for it in items if it.get("in_queue")}
             today_reports = [
@@ -91,7 +93,7 @@ def active_runtimes() -> list[ExtensionRuntime]:
         else:
             force_flag = str(force or "").strip().lower() in ("true", "1", "yes")
         ok, message = game_queue.QUEUE.start(wanted, force=force_flag)
-        if ok:
+        if ok or "无需重复" in message:
             return message
         if "已阻止重复启动" in message:
             # 同回合防重入拦截：原样把明确文案交给模型，别再说成普通启动失败

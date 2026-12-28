@@ -46,6 +46,7 @@
     const bgTasks = new Map();
     let bgTaskTimer = 0;
     let bgTaskLeaveTimer = 0;
+    let bgRevision = 0;
 
     function distanceFromBottom() {
       return Math.max(0, log.scrollHeight - log.scrollTop - log.clientHeight);
@@ -163,10 +164,15 @@
       if (timeEl) timeEl.textContent = formatBgElapsed(task.started_at, task.elapsed_s);
       const stop = bgTaskBar.querySelector('.bg-task-stop');
       if (stop && stop.dataset.taskId !== id) stop.dataset.taskId = id;
+      if (stop && task.stopping) {
+        stop.disabled = true;
+        stop.textContent = '停止中';
+      }
       bgTaskBar.hidden = false;
     }
 
     function syncBgTasks(tasks) {
+      bgRevision++;
       bgTasks.clear();
       for (const task of Array.isArray(tasks) ? tasks : []) {
         if (task && task.task_id && task.status === 'running') {
@@ -178,21 +184,24 @@
     }
 
     async function loadBgTasks() {
+      const revision = ++bgRevision;
       try {
         const resp = await fetch('/api/bg-tasks');
         if (!resp.ok) return;
         const data = await resp.json();
-        if (data && Array.isArray(data.tasks)) syncBgTasks(data.tasks);
+        if (revision === bgRevision && data && Array.isArray(data.tasks)) syncBgTasks(data.tasks);
       } catch (_) { /* 拿不到就等 SSE 事件，不打扰聊天 */ }
     }
 
     function handleBgTaskEvent(ev) {
       if (!ev || !ev.task) return;
+      bgRevision++;
       const action = String(ev.action || '');
       const task = ev.task;
       const id = String(task.task_id || '');
       if (!id) return;
-      if (action === 'started' || action === 'progress') {
+      if (action === 'start' || action === 'update' || action === 'started' || action === 'progress') {
+        if (task.status && task.status !== 'running') return;
         bgTasks.set(id, { ...task, status: 'running' });
       } else if (action === 'finished' || action === 'stopped') {
         bgTasks.delete(id);
@@ -210,9 +219,12 @@
         const id = String(btn.dataset.taskId || '');
         if (!id) return;
         btn.disabled = true;
+        const revision = bgRevision;
         try {
           const resp = await fetch(`/api/bg-tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' });
           const data = await resp.json().catch(() => ({}));
+          if (revision !== bgRevision) return;
+          if (!resp.ok) btn.disabled = false;
           if (data && Array.isArray(data.tasks)) syncBgTasks(data.tasks);
           else {
             bgTasks.delete(id);

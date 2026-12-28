@@ -5,8 +5,8 @@
     const { UIT, escapeHtml } = ctx;
 
     const I18N = {
-      zh: { chat: '对话', start: '开始', habits: '习惯', appearance: '外观', voice: '语音', usage: '用量', models: '形象', persona: '人格', memory: '记忆', extensions: '扩展', games: '游戏', settings: '设置' },
-      en: { chat: 'Chat', start: 'Start', habits: 'Habits', appearance: 'Appearance', voice: 'Voice', usage: 'Usage', models: 'Models', persona: 'Persona', memory: 'Memory', extensions: 'Extensions', games: 'Games', settings: 'Settings' },
+      zh: { chat: '对话', start: '开始', habits: '习惯', appearance: '外观', voice: '语音', usage: '用量', models: '形象', persona: '人格', memory: '记忆', extensions: '扩展', tasks: '任务', games: '游戏', settings: '设置' },
+      en: { chat: 'Chat', start: 'Start', habits: 'Habits', appearance: 'Appearance', voice: 'Voice', usage: 'Usage', models: 'Models', persona: 'Persona', memory: 'Memory', extensions: 'Extensions', tasks: 'Tasks', games: 'Games', settings: 'Settings' },
     };
 
     // —— 多语言：语言包翻译（zh 之外的所有语言均走语言包，包括 en / ja / ko / zh-Hant）——

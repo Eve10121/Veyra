@@ -215,7 +215,7 @@
               '<div class="sc-chip-row">' +
                 '<label class="sc-chip"><input type="checkbox" class="sc-src" value="weather" checked /><span>今日天气</span></label>' +
                 '<label class="sc-chip"><input type="checkbox" class="sc-src" value="todo" checked /><span>未完成待办</span></label>' +
-                '<label class="sc-chip"><input type="checkbox" class="sc-src" value="profile_promises" checked /><span>长期档案约定</span></label>' +
+                '<label class="sc-chip" title="同一轮到期的委托跟进会合并进简报，手动试跑不会触发跟进"><input type="checkbox" class="sc-src" value="profile_promises" checked /><span>长期档案约定与到点跟进</span></label>' +
                 '<label class="sc-chip"><input type="checkbox" class="sc-src" value="kb_recent" /><span>本地知识库</span></label>' +
               '</div>' +
               '<label style="display:block;margin-top:8px">附带网页搜索关键词<textarea id="scWebQ" rows="2" placeholder="可选，每行一条，最多 2 条，留空不联网搜索"></textarea></label>' +
@@ -411,6 +411,26 @@
         return `${Math.max(1, m)} 分钟后`;
       };
 
+      function scheduleStatus(status, result, runId) {
+        if (runId) {
+          const queue = { running: '队列执行中', partial: '部分完成', succeeded: '全部完成', failed: '执行失败',
+            stopped: '已停止', rejected: '未启动', skipped: '无需重复', needs_review: '待核对' };
+          return queue[result] || '结果未核实';
+        }
+        // 旧记录只有 ok，不能根据当前任务类型或回复文字补判历史结果。
+        if (result === 'generated') return '简报已生成';
+        if (status === 'replied' || status === 'ok') return '已回复，结果未核实';
+        if (status === 'empty' || status === 'error') {
+          const reason = status === 'empty' ? '未收到正文' : '调度出错';
+          if (result === 'failed') return '简报生成失败 · ' + reason;
+          return result === 'unverified' ? reason + '，结果未核实' : reason;
+        }
+        if (status === 'skipped_quiet') return '勿扰时段未执行';
+        if (status === 'skipped_misfire') return '错过执行时间';
+        if (status === 'busy') return '对话忙，未执行';
+        return status || '';
+      }
+
       function renderSchedules(data) {
         scPresetsCache = data.presets || scPresetsCache;
         const listEl = document.getElementById('scList');
@@ -432,7 +452,8 @@
               : '已暂停';
             const modeTag = (t.action || {}).type === 'briefing' ? '简报' : '智能体';
             const permTag = t.allow_work_tools ? '工作模式' : '只读';
-            const stTag = t.running ? '运行中…' : (t.last_status || (t.enabled ? '待触发' : '已暂停'));
+            const stTag = t.running ? '运行中…' :
+              scheduleStatus(t.last_status, t.last_result_status, t.last_run_id) || (t.enabled ? '待触发' : '已暂停');
             const row = document.createElement('div');
             row.className = 'version-row';
             row.innerHTML =
@@ -481,7 +502,7 @@
               return (
                 '<div class="version-row">' +
                   `<div class="vhead"><b>${escapeHtml(r.task_name || r.task_id)}</b>` +
-                  `<span class="mem-tag">${escapeHtml(r.status || '')}${r.manual ? ' · 试跑' : ''} · ${r.elapsed || 0}s</span>` +
+                  `<span class="mem-tag">${escapeHtml(scheduleStatus(r.status, r.result_status, r.run_id))}${r.manual ? ' · 试跑' : ''} · ${r.elapsed || 0}s</span>` +
                   `<span>${escapeHtml(when)}</span></div>` +
                   `<div class="vnote">${escapeHtml(r.summary || '')}</div>` +
                 '</div>'

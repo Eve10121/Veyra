@@ -17,12 +17,15 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from paths import CONFIG_DIR, DATA_DIR
-from services import kb_index, memory_profile
+from services import extensions, kb_index, memory_profile, task_followups, todo_store
 
 logger = logging.getLogger("scheduler")
 
@@ -47,6 +50,31 @@ _lock = threading.RLock()
 _loop_started = False
 _loop_thread: threading.Thread | None = None
 _running_ids: set[str] = set()
+
+
+@contextmanager
+def idle_for_restore():
+    with _lock:
+        if _running_ids:
+            raise RuntimeError("有定时任务正在执行，请等待结束再恢复")
+        yield
+
+
+@dataclass
+class ScheduledCall:
+    """随 asyncio 上下文进入工具调用，队列线程显式持有同一个关联对象。"""
+    rule_id: str
+    owner: str
+    scheduled_at: float | None
+    allow_work_tools: bool
+    run_id: str = ""
+    result: str = ""
+    summary: str = ""
+    followups: task_followups.Batch | None = None
+    covered: Callable[[dict], bool] | None = None
+
+
+current_call: ContextVar[ScheduledCall | None] = ContextVar("scheduled_call", default=None)
 
 PRESETS: list[dict[str, Any]] = [
     {
@@ -334,6 +362,8 @@ def _normalize_task(raw: dict[str, Any], *, now: datetime | None = None) -> tupl
         "next_run_at": next_run_at,
         "last_run_at": float(raw.get("last_run_at") or 0.0),
         "last_status": str(raw.get("last_status") or ""),
+        "last_run_id": str(raw.get("last_run_id") or ""),
+        "last_result_status": str(raw.get("last_result_status") or ""),
         "last_summary": str(raw.get("last_summary") or "")[:200],
     }
     return task, ""
@@ -393,6 +423,25 @@ def _record_run(entry: dict[str, Any]) -> None:
         _atomic_write(RUNS_FILE, json.dumps({"runs": runs}, ensure_ascii=False, indent=2) + "\n")
 
 
+def queue_result(run_id: str, result: str, summary: str, call: ScheduledCall | None = None) -> None:
+    """按持久执行编号回填。队列也可能先于智能体回复结束，此时结果随 call 一起写入。"""
+    with _lock:
+        if call is not None:
+            call.result, call.summary = result, summary[:200]
+        runs = load_runs()
+        linked = [r for r in runs if r.get("run_id") == run_id]
+        if linked:
+            for entry in linked:
+                entry.update(result_status=result, summary=summary[:200])
+            _atomic_write(RUNS_FILE, json.dumps({"runs": runs}, ensure_ascii=False, indent=2) + "\n")
+        tasks = load_tasks()
+        for task in tasks:
+            if task["last_run_id"] == run_id:
+                task.update(last_result_status=result, last_summary=summary[:200])
+                save_tasks(tasks)
+                break
+
+
 def get_task(id_or_name: str) -> dict[str, Any] | None:
     needle = str(id_or_name or "").strip().lower()
     if not needle:
@@ -414,17 +463,17 @@ def upsert_task(payload: dict[str, Any], *, now: datetime | None = None) -> tupl
         raw_id = str(raw.get("id") or "").strip()
         old = old_by_id.get(raw_id) if raw_id else None
 
-        # 保留历史字段
-        if old:
-            raw.setdefault("last_run_at", old.get("last_run_at", 0.0))
-            raw.setdefault("last_status", old.get("last_status", ""))
-            raw.setdefault("last_summary", old.get("last_summary", ""))
+        # 历史由调度器维护，编辑表单里的旧快照不能覆盖刚写入的执行结果。
+        for key in ("last_run_at", "last_status", "last_run_id", "last_result_status", "last_summary"):
+            raw[key] = old.get(key) if old else None
 
         # 编辑或新建都强制按最新 schedule 重算 next_run_at
         raw["next_run_at"] = 0.0
         task, err = _normalize_task(raw, now=now)
         if task is None:
             return False, err, None
+        if old and old["last_run_id"] and old["session_key"] != task["session_key"]:
+            task.update(last_run_at=0.0, last_status="", last_run_id="", last_result_status="", last_summary="")
         if not task["id"]:
             task["id"] = _make_task_id(task["name"], existing_ids)
         if task["enabled"]:
@@ -501,24 +550,24 @@ def _source_weather() -> str:
     return str(mod.get_weather(_MiniCtx(), city=city) or "").strip()
 
 
-def _source_todo() -> str:
-    """只读读取待办扩展里的 todos.json。"""
-    todo_file = DATA_DIR / "extensions" / "todo" / "todos.json"
+def _source_todo(covered=None) -> str:
+    """遵守扩展开关，读取真实清单，不创建目录或改写待办。"""
+    if not extensions.is_enabled("todo"):
+        return ""
     try:
-        items = json.loads(todo_file.read_text(encoding="utf-8"))
+        items = todo_store.read_items(extensions.extension_data_dir("todo"))
     except (OSError, ValueError):
-        return ""
-    if not isinstance(items, list):
-        return ""
-    lines = [
-        f"{idx}. {item['text']}"
-        for idx, item in enumerate(items, start=1)
-        if isinstance(item, dict) and str(item.get("text") or "").strip()
-    ]
-    return "\n".join(lines[:30]) if lines else "当前没有未完成待办。"
+        return "待办来源暂时不可用，无法确认是否有未完成事项。"
+    if items is None:
+        return "尚未创建待办清单。"
+    if not items:
+        return "当前没有未完成待办。"
+    if covered:
+        items = [item for item in items if not covered(item)]
+    return "\n".join(f"{idx}. {item['text']}" for idx, item in enumerate(items[:30], start=1))
 
 
-def _source_profile_promises(session_key: str) -> str:
+def _source_profile_promises(session_key: str, covered=None) -> str:
     """读取指定人格长期档案中未过期的「约定」与「进行中」。"""
     items = memory_profile.items(session_key)
     picked = [
@@ -528,6 +577,7 @@ def _source_profile_promises(session_key: str) -> str:
         and not item.get("retired")
         and item.get("slot") in ("约定", "进行中")
         and str(item.get("text") or "").strip()
+        and not (covered and covered(item))
     ]
     return "\n".join(picked[:12]) if picked else ""
 
@@ -577,6 +627,7 @@ def collect_briefing_sources(
     task: dict[str, Any],
     *,
     settings=None,
+    covered=None,
     source_overrides: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """并发收集简报所需多源素材；单个源失败绝不影响其余源。"""
@@ -593,9 +644,9 @@ def collect_briefing_sources(
         elif src == "weather":
             fetchers[src] = _source_weather
         elif src == "todo":
-            fetchers[src] = _source_todo
+            fetchers[src] = lambda: _source_todo(covered)
         elif src == "profile_promises":
-            fetchers[src] = lambda sk=session_key: _source_profile_promises(sk)
+            fetchers[src] = lambda sk=session_key: _source_profile_promises(sk, covered)
         elif src == "kb_recent":
             fetchers[src] = lambda sk=session_key: _source_kb_recent(sk)
 
@@ -653,6 +704,7 @@ def _execute_task(
     *,
     is_manual: bool = False,
     now_ts: float | None = None,
+    followups: task_followups.Batch | None = None,
     source_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行单个任务，返回执行记录；手动试跑不修改 next_run_at。"""
@@ -664,13 +716,23 @@ def _execute_task(
     action = task.get("action") or {}
     act_type = str(action.get("type") or "briefing")
 
-    status = "ok"
+    # status 记录调度轮次，result_status 记录能核实的结果。智能体回复可能早于实际执行结束。
+    result_status = "failed" if act_type == "briefing" else "unverified"
     summary = ""
+    call = ScheduledCall(tid, session_key, None if is_manual else float(task.get("next_run_at") or ts), allow_work_tools)
+    token = current_call.set(call)
     try:
         settings = runner._get_settings() if hasattr(runner, "_get_settings") else None
         if act_type == "briefing":
-            collected = collect_briefing_sources(task, settings=settings, source_overrides=source_overrides)
+            if not is_manual and "profile_promises" in action.get("sources", []):
+                call.followups = followups
+            store = getattr(runner, "_get_task_store", lambda: None)()
+            call.covered = task_followups.fact_filter(store, session_key)
+            collected = collect_briefing_sources(task, settings=settings, covered=call.covered,
+                                                source_overrides=source_overrides)
             prompt = compose_briefing_prompt(task, collected)
+            if call.covered:
+                prompt += "委托进度由系统按约定单独处理，请勿从聊天记录追加跟进。"
         else:
             raw_prompt = str(action.get("prompt") or "").strip()
             prompt = f"（事件·定时任务「{task.get('name', '')}」）\n{raw_prompt}"
@@ -685,10 +747,17 @@ def _execute_task(
         if not summary:
             status = "empty"
             summary = "模型未返回正文"
+        elif act_type == "briefing":
+            status = "ok"
+            result_status = "generated"
+        else:
+            status = "replied"
     except Exception as exc:  # noqa: BLE001
         status = "error"
-        summary = f"执行失败：{exc}"[:120]
+        summary = f"调度出错：{exc}"[:120]
         logger.warning("定时任务 %s 执行失败：%s", tid, exc, exc_info=True)
+    finally:
+        current_call.reset(token)
 
     elapsed = round(time.time() - t0, 2)
     run_entry = {
@@ -697,18 +766,26 @@ def _execute_task(
         "at": ts,
         "elapsed": elapsed,
         "status": status,
+        "result_status": result_status,
         "summary": summary,
         "manual": bool(is_manual),
     }
-    _record_run(run_entry)
-
     # 回写任务状态
     with _lock:
+        if call.run_id:
+            result_status = call.result or "running"
+            summary = call.summary or "日常队列执行中"
+            run_entry.update(run_id=call.run_id, owner=session_key, result_status=result_status, summary=summary)
+        _record_run(run_entry)
         tasks = load_tasks()
         for item in tasks:
             if item["id"] == tid:
+                if call.run_id and item["session_key"] != session_key:
+                    break
                 item["last_run_at"] = ts
                 item["last_status"] = status
+                item["last_run_id"] = call.run_id
+                item["last_result_status"] = result_status
                 item["last_summary"] = summary
                 if not is_manual:
                     if item["schedule"]["kind"] == "once":
@@ -735,6 +812,15 @@ def tick(
         return []
     now_dt = now if now is not None else datetime.now()
     now_ts = now_dt.timestamp()
+
+    batch = None
+    store = getattr(runner, "_get_task_store", lambda: None)()
+    if store is not None:
+        try:
+            # 忙碌、勿扰和非当前人格也要清理过期时刻，投递另行检查。
+            batch = task_followups.scan(store, MISFIRE_WINDOW_SECONDS, (lambda: now_ts) if now else time.time)
+        except Exception:
+            logger.warning("检查委托跟进失败", exc_info=True)
 
     busy_lock = getattr(runner, "_busy", None)
     if busy_lock is not None and busy_lock.locked():
@@ -770,6 +856,9 @@ def tick(
                 else:
                     task["next_run_at"] = compute_next_run(task["schedule"], after=now_dt)
                 task["last_status"] = "skipped_quiet"
+                task["last_run_id"] = ""
+                task["last_summary"] = ""
+                task["last_result_status"] = "not_run"
                 updated_any = True
                 continue
 
@@ -784,6 +873,9 @@ def tick(
                     else:
                         task["next_run_at"] = compute_next_run(task["schedule"], after=now_dt)
                     task["last_status"] = "skipped_misfire"
+                    task["last_run_id"] = ""
+                    task["last_summary"] = ""
+                    task["last_result_status"] = "not_run"
                     updated_any = True
                     continue
 
@@ -792,38 +884,54 @@ def tick(
         if updated_any:
             save_tasks(tasks)
 
+    # 和当轮同人格的约定简报合并。没有简报时优先跟进，简报失败时再单独投递。
+    active = runner._get_active_key() if batch and batch.slots and quiet_left <= 0 else None
+    pending = active and any(slot.owner == active for slot in batch.slots)
+    merge = pending and any(t["session_key"] == active and t["action"]["type"] == "briefing"
+                            and "profile_promises" in t["action"]["sources"] for t in due_tasks)
+    if pending and not merge:
+        runner.run_followups(batch)
     for task in due_tasks:
         tid = task["id"]
         if busy_lock is not None and not busy_lock.acquire(blocking=False):
             break
-        with _lock:
-            _running_ids.add(tid)
+        claimed = False
         try:
+            with _lock:
+                # 扫描后可能已有另一轮处理、用户撤权或恢复了备份。旧候选不能继续派发。
+                if tid in _running_ids or get_task(tid) != task:
+                    continue
+                _running_ids.add(tid)
+                claimed = True
             res = _execute_task(
                 task,
                 runner,
                 is_manual=False,
                 now_ts=now_ts,
+                followups=batch if merge else None,
                 source_overrides=source_overrides,
             )
             executed.append(res)
         finally:
-            with _lock:
-                _running_ids.discard(tid)
+            if claimed:
+                with _lock:
+                    _running_ids.discard(tid)
             if busy_lock is not None:
                 busy_lock.release()
+    if merge:
+        runner.run_followups(batch)
     return executed
 
 
 def run_now_async(task_id: str, runner) -> tuple[bool, str]:
     """手动立即试跑一次（后台线程执行，不改变原定 next_run_at）。"""
-    task = get_task(task_id)
-    if task is None:
-        return False, f"找不到定时任务：{task_id}"
     if runner is None:
         return False, "当前没有可用的运行器"
-    tid = task["id"]
     with _lock:
+        task = get_task(task_id)
+        if task is None:
+            return False, f"找不到定时任务：{task_id}"
+        tid = task["id"]
         if tid in _running_ids:
             return False, "该任务正在运行中，请稍候"
         _running_ids.add(tid)
@@ -842,6 +950,7 @@ def run_now_async(task_id: str, runner) -> tuple[bool, str]:
                             "at": time.time(),
                             "elapsed": 0.0,
                             "status": "busy",
+                            "result_status": "not_run",
                             "summary": "当前正在对话，试跑已跳过，请稍后再试",
                             "manual": True,
                         }
@@ -878,11 +987,14 @@ def start_loop(runner) -> None:
     _loop_thread.start()
 
 
-def public_view(*, now_ts: float | None = None) -> dict[str, Any]:
+def public_view(*, now_ts: float | None = None, owner: str | None = None) -> dict[str, Any]:
     now = time.time() if now_ts is None else float(now_ts)
+    active = memory_profile.active_key() if owner is None else owner
     tasks = load_tasks()
     enriched: list[dict[str, Any]] = []
     for task in tasks:
+        if task.get("last_run_id") and task["session_key"] != active:
+            task = dict(task, last_run_at=0.0, last_run_id="", last_summary="", last_status="", last_result_status="")
         nxt = float(task.get("next_run_at") or 0.0)
         countdown = max(0, int(nxt - now)) if (task.get("enabled") and nxt > now) else 0
         enriched.append(
@@ -895,9 +1007,9 @@ def public_view(*, now_ts: float | None = None) -> dict[str, Any]:
         )
     return {
         "tasks": enriched,
-        "runs": load_runs(),
+        "runs": [run for run in load_runs() if not run.get("owner") or run["owner"] == active],
         "presets": PRESETS,
-        "active_session": memory_profile.active_key(),
+        "active_session": active,
     }
 
 

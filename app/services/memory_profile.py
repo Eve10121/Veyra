@@ -20,6 +20,8 @@ import logging
 import os
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from paths import MEMORY_DIR
@@ -27,6 +29,10 @@ from paths import MEMORY_DIR
 logger = logging.getLogger("memory_profile")
 
 PROFILE_DIR = MEMORY_DIR / "profiles"
+
+# 仅自动消息这一轮的提示词去重。普通对话、档案面板以及其他人格仍能读到原文。
+_covered_promises = ContextVar("covered_promises", default=None)
+
 
 # 槽位固定，渲染顺序也按这个来
 SLOTS = ("关系", "偏好", "约定", "进行中")
@@ -567,6 +573,15 @@ def render(key: str, limit: int = RENDER_MAX_CHARS) -> str:
     return _render_items(_read(key)["items"], limit)
 
 
+@contextmanager
+def exclude_promises(key, covered):
+    token = _covered_promises.set((key, covered) if covered else None)
+    try:
+        yield
+    finally:
+        _covered_promises.reset(token)
+
+
 def render_for_with_items(
     key: str,
     ctx: str = "",
@@ -578,6 +593,9 @@ def render_for_with_items(
     """小而精注入，同时返回本轮实际选中的档案条目（供过程栏透明展示）。"""
     context = ctx
     rows = [it for it in _read(key)["items"] if not it.get("retired")]
+    excluded = _covered_promises.get()
+    if excluded and excluded[0] == key:
+        rows = [it for it in rows if it["slot"] not in ("约定", "进行中") or not excluded[1](it)]
     if not rows:
         return "", []
     current = time.time() if now is None else float(now)

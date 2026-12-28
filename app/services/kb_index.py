@@ -1352,6 +1352,49 @@ async def search_kb_async(
     )
 
 
+def task_files(scope: str) -> list[dict[str, str]]:
+    """只提供当前人格可以选择的已索引文件，不暴露本机目录或文件内容。"""
+    if not scope or not DB_PATH.exists():
+        return []
+    bases = {b["id"]: b["name"] for b in _eligible_bases(scope=scope)}
+    con = _open_db()
+    try:
+        return [{"target": f"{kid}:{path}", "label": f"{bases[kid]} / {path}"}
+                for kid, path in con.execute(
+                    "SELECT kb_id,rel_path FROM kb_files WHERE chunk_count>0 AND error='' ORDER BY kb_id,rel_path"
+                ) if kid in bases]
+    finally:
+        con.close()
+
+
+def task_document(target: str, scope: str, *, max_chars: int = 32000) -> str:
+    """只按确认过的库 ID 和相对路径精确匹配索引。过长、缺片或不可用时不生成片面结果。"""
+    kid, _, path = target.partition(":")
+    base = get_base(kid)
+    if not scope or not base or not base["enabled"] or not _matches_scope(base, scope):
+        raise PermissionError("资料未授权或知识库已停用")
+    if not DB_PATH.exists():
+        raise ValueError("请先同步知识库")
+    con = _open_db()
+    try:
+        rows = con.execute(
+            """SELECT f.chunk_count,c.content FROM kb_files f JOIN kb_chunks c ON c.file_id=f.id
+               WHERE f.kb_id=? AND f.rel_path=? AND f.error='' ORDER BY c.chunk_index""", (kid, path)
+        )
+        parts = []
+        used = expected = 0
+        for expected, content in rows:
+            used += len(content)
+            if used > max_chars:
+                raise ValueError(f"资料超过 {max_chars} 字，请选择更短的文件后重试")
+            parts.append(content)
+    finally:
+        con.close()
+    if not parts or len(parts) != expected or not "".join(parts).strip():
+        raise ValueError("所选资料不在索引中或内容不完整，请重新同步或更换文件")
+    return "\n\n".join(parts)
+
+
 def read_kb_chunks(
     kb: str,
     rel_path: str,

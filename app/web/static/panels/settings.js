@@ -53,7 +53,7 @@
               '<button type="button" id="backupDownload">下载</button>' +
               '<button type="button" class="danger" id="backupRestore">恢复</button>' +
             '</div>' +
-            '<p class="cache-note">备份包含记忆、人设、配置与扩展状态，不含 API Key、聊天图片和缓存。' +
+            '<p class="cache-note">备份包含记忆、人设、配置、扩展状态和伙伴委托快照（含分析成果与引文），请妥善保管。' +
             '恢复前会自动另存当前状态副本方便回退，恢复后需重启 Veyra 生效。</p>' +
             '<div class="cache-status-row"><span class="status" id="backupStatus"></span></div>' +
           '</div>' +
@@ -280,7 +280,9 @@
         if (!id || backupPick.disabled) return;
         const item = backupItems.find((row) => row.id === id);
         const ok = await confirmDialog(
-          '用这份备份覆盖现在的记忆、人设、配置和扩展状态？' +
+          '用这份备份覆盖现在的记忆、人设、配置和扩展状态？若含任务库快照，也将覆盖委托历史。' +
+          String.fromCharCode(10) +
+          '恢复的伙伴委托、单次定时和有工作权限的定时规则会关闭。请重新核对跟进时间和授权。' +
           String.fromCharCode(10) +
           `（${item ? item.when : id}）` +
           String.fromCharCode(10) +
@@ -300,7 +302,8 @@
           renderBackup(data);
           offerRestart('已恢复 ' + (data.restored || 0) + ' 个文件' +
             ((data.dirs || []).length ? `（${data.dirs.join(' / ')}）` : '') +
-            '，重启后生效');
+            (data.tasks_restored ? '。伙伴委托已关闭，重启后请到任务中心核对' : '') +
+            (data.schedules_review ? '。请到定时任务核对规则与授权' : '') + '。请重启 Veyra');
         } catch (err) {
           backupStatus.className = 'status bad';
           backupStatus.textContent = String(err.message || err);

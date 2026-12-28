@@ -22,6 +22,8 @@ def _running() -> tuple[dict, int]:
 def view() -> dict:
     """给面板用：每个游戏脚本一条 + 全局锁状态。"""
     lock, pid = _running()
+    if game_queue.QUEUE.is_running() and not game_queue.QUEUE.visible():
+        lock, pid = {}, 0
     holder = str(lock.get("game") or "")
     items = []
     for ext in ext_assets.discover():
@@ -96,8 +98,11 @@ def stop(name: str = "") -> tuple[bool, str]:
 
     `name` 给了就只停这个扩展（且游戏名要对得上）；空 = 停整个队列与当前持锁的脚本。
     """
-    if not name and game_queue.QUEUE.status().get("running"):
-        return game_queue.QUEUE.stop()
+    if game_queue.QUEUE.is_running():
+        if not game_queue.QUEUE.visible():
+            return False, "当前人格没有运行中的队列。"
+        if not name:
+            return game_queue.QUEUE.stop()
     lock, pid = _running()
     if not pid:
         game_lock.release(str(lock.get("game") or ""))

@@ -142,11 +142,16 @@
         addSystemNote(ev.source || '扩展', ev.text || '');
         return;
       }
+      if (ev.type === 'task_card') {
+        if (ctx.handleTaskCard) ctx.handleTaskCard(ev);
+        return;
+      }
       if (ev.type === 'bg_task') {
         if (typeof handleBgTask === 'function') handleBgTask(ev);
         return;
       }
       if (ev.type === 'session') {
+        if (ctx.resetTasks) ctx.resetTasks();
         if (typeof exitPickMode === 'function') exitPickMode();
         clearStreamRow();
         setActiveTurnLog([]);
@@ -229,6 +234,11 @@
           recalled: ev.recalled,
         });
         refreshTurnActions();
+        // 保留伙伴历史，剧场中不朗读委托、不抢输入焦点。
+        if (ev.task_followup && document.body.classList.contains('mode-theater')) {
+          refreshMeta();
+          return;
+        }
         if (getTtsMode() === 'auto') speak(ev.text || '', null, ev.emotion || '');
         refreshMeta();
         if (touchLike()) {

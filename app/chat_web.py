@@ -56,6 +56,7 @@ from services import game_queue  # noqa: E402  - 多游戏日常队列（接入�
 from services import kb_index  # noqa: E402  - 本地知识库启动静默增量同步
 from services import proactive_web  # noqa: E402  - 网页版主动开口：自己挑时机说一句
 from services import scheduler as scheduler_service  # noqa: E402  - 核心定时任务与每日简报
+from services import game_tasks, task_manager, task_store  # noqa: E402
 from services import session_repair  # noqa: E402  - 洗掉"工具调用写进正文"的坏历史（§27.10）
 from services import tts as tts_service  # noqa: E402
 from services import ui_prefs  # noqa: E402
@@ -270,7 +271,17 @@ def main(argv: list[str] | None = None) -> int:
         )
     sessions = bootstrap.build_session_store(settings)
     bridge = Bridge(settings, agent, sessions, base_settings=base_settings)
-    game_queue.QUEUE.set_default_proactive(bridge._proactive)
+    # 先核对未结执行，再开放 HTTP 与定时调度。恢复失败时禁止新委托，普通聊天仍可用。
+    try:
+        store = task_store.TaskStore()
+        recovered = game_tasks.recover_queues(store)
+        recovered += task_manager.recover_unfinished(store)
+        bridge.task_store = store
+        if recovered:
+            logger.info("已核对 %d 条未结束的伙伴任务执行记录", recovered)
+    except Exception:  # noqa: BLE001
+        logger.exception("伙伴任务数据库初始化失败，已停用委托服务")
+    game_queue.QUEUE.set_default_proactive(bridge._proactive, bridge=bridge)
     Handler.bridge = bridge
     # 归档完推一条 session 事件：页面会重画历史，把「以上 N 条已归档」那条分隔线补上。
     # 否则压完摘要要等下次重开窗口才看得到分界（2026-11-19）。

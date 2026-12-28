@@ -11,11 +11,11 @@ from typing import Callable
 
 from agent_core.engine.context import Stimulus
 from services import game_lock
-from services import memory_recall
-from services import proactive_web
+from services import memory_profile, memory_recall
+from services import proactive_web, scheduler
 from services import push_relay
 from services import session_mode
-from services import session_repair
+from services import session_repair, task_followups
 from services import usage as usage_service
 
 logger = logging.getLogger("chat_web")
@@ -41,6 +41,7 @@ class ProactiveRunner:
         quiet_left: Callable[[], float],
         run_extension_turn: Callable[[str, str], object],
         desktop_key: str = "desk:scratch",
+        get_task_store: Callable = lambda: None,
     ) -> None:
         self._sessions = sessions
         self._loop = loop
@@ -56,6 +57,7 @@ class ProactiveRunner:
         self._quiet_left = quiet_left
         self._run_extension_turn = run_extension_turn
         self._desktop_key = desktop_key
+        self._get_task_store = get_task_store
 
         # 主动开口：主人最后一次真的说话是几点（闲置判断用；启动时当"刚说过"）
         self._last_owner_ts = time.time()
@@ -100,7 +102,7 @@ class ProactiveRunner:
             kind = proactive_web.tick(key, last_ts, quiet_left=quiet_left)
             fact = None
             if not kind:
-                fact = proactive_web.fact_tick(key, quiet_left=quiet_left)
+                fact = proactive_web.fact_tick(key, quiet_left=quiet_left, task_store=self._get_task_store())
                 if fact:
                     kind = "fact"
             if not kind:
@@ -174,7 +176,9 @@ class ProactiveRunner:
                         images=[],
                         channel="web",
                     )
-                    reply = await agent.turn(stim, self._make_channel(), conversation)
+                    covered = task_followups.fact_filter(self._get_task_store(), key)
+                    with memory_profile.exclude_promises(key, covered):
+                        reply = await agent.turn(stim, self._make_channel(), conversation)
                 finally:
                     conversation.echo_pending = False
                 try:
@@ -237,6 +241,65 @@ class ProactiveRunner:
             return
         self.set_tray_notice(text, source=f"主动·{kind}")
 
+    def run_followups(self, batch) -> None:
+        """调度线程入口。明确约定的跟进不依赖随机问候的开关和配额。"""
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            future = asyncio.run_coroutine_threadsafe(self._run_followups_async(batch), self._loop)
+            try:
+                future.result(30)
+            except TimeoutError:
+                future.cancel()
+                raise
+        except Exception:
+            logger.warning("委托跟进失败", exc_info=True)
+        finally:
+            self._busy.release()
+
+    async def _run_followups_async(self, batch):
+        key = self._get_active_key()
+        if not any(s.owner == key for s in batch.slots):
+            return
+        conversation = self._sessions.get(key)
+        if conversation is None:
+            return
+        async with conversation.lock:
+            text, cards = self._append_followups(batch, key, conversation)
+            if cards:
+                self._publish_scheduled(key, text, "委托跟进", cards)
+
+    def _append_followups(self, batch, key, conversation, briefing=""):
+        """在会话锁内直接生成进度询问。无需读取文件、调用工具或再跑模型。"""
+        def available():
+            return (self._busy.locked() and self._get_active_key() == key
+                    and self._get_task_store() is batch.store and self._quiet_left() <= 0)
+
+        if not available():
+            return briefing, []
+        rows = batch.claim(key, "briefing" if briefing else "chat", available)
+        if not rows:
+            return briefing, []
+        message = "\n\n".join(line for _, line in rows)
+        text = f"{briefing}\n\n{message}" if briefing else message
+        last = conversation.turns[-1] if conversation.turns else None
+        if briefing and last and last.get("role") == "assistant" and last.get("content") == briefing:
+            last["content"] = text
+            conversation.save()
+        else:
+            conversation.add_assistant(message)
+        return text, [tid for tid, _ in rows]
+
+    def _publish_scheduled(self, key, text, source, cards, *, elapsed=0.0, emotion=""):
+        if self._get_active_key() != key:
+            return
+        self._emit({"type": "reply", "owner": key, "text": text, "actions": [], "elapsed": elapsed,
+                    "steps": [], "proactive": source, "emotion": emotion, "task_followup": bool(cards)})
+        if cards:
+            self._emit({"type": "task_card", "owner": key, "id": cards[0], "action": "refresh"})
+        self._publish_pet_bubble(text)
+        self.set_tray_notice(text, source=source, owner=key if cards else "")
+
     def run_scheduled(
         self,
         key: str,
@@ -293,7 +356,9 @@ class ProactiveRunner:
                         images=[],
                         channel="web",
                     )
-                    reply = await agent.turn(stim, self._make_channel(), conversation)
+                    call = scheduler.current_call.get()
+                    with memory_profile.exclude_promises(key, call.covered if call else None):
+                        reply = await agent.turn(stim, self._make_channel(), conversation)
                 finally:
                     conversation.echo_pending = False
                 try:
@@ -333,19 +398,17 @@ class ProactiveRunner:
         )
         logger.info("定时任务完成（%s @ %s）：%s", source, key, text[:60])
         if key == self._get_active_key():
-            self._emit(
-                {
-                    "type": "reply",
-                    "text": text,
-                    "actions": [],
-                    "elapsed": round(getattr(reply, "elapsed", 0.0), 1),
-                    "steps": [],
-                    "proactive": source,
-                    "emotion": emotion,
-                }
-            )
-            self._publish_pet_bubble(text)
-            self.set_tray_notice(text, source=source)
+            # 简报生成完才领取，不把委托正文交给模型或写进共享的调度历史。
+            call = scheduler.current_call.get()
+            outgoing, cards = text, []
+            if call and call.followups:
+                try:
+                    async with conversation.lock:
+                        outgoing, cards = self._append_followups(call.followups, key, conversation, text)
+                except Exception:
+                    logger.warning("合并委托跟进失败", exc_info=True)
+            self._publish_scheduled(key, outgoing, source, cards,
+                                    elapsed=round(getattr(reply, "elapsed", 0.0), 1), emotion=emotion)
         else:
             with self._tray_lock:
                 self._unread[key] = self._unread.get(key, 0) + 1
@@ -417,13 +480,15 @@ class ProactiveRunner:
         with self._tray_lock:
             self._unread.pop(str(key), None)
 
-    def set_tray_notice(self, text: str, source: str = "") -> None:
+    def set_tray_notice(self, text: str, source: str = "", *, owner: str = "") -> None:
         line = " ".join(str(text or "").split())
         if not line:
             return
         with self._tray_lock:
             self._tray_seq += 1
             self._tray_notice = {"id": self._tray_seq, "text": line[:120], "source": source}
+            if owner:
+                self._tray_notice["owner"] = owner
         push_relay.notify_async(line, source=source)
 
     def tray_notice(self, since: int = 0) -> dict:
@@ -431,6 +496,8 @@ class ProactiveRunner:
         with self._tray_lock:
             notice = dict(self._tray_notice)
         since = int(since or 0)
+        if notice.get("owner") and notice.pop("owner") != self._get_active_key():
+            return {"id": notice["id"], "text": ""}
         if not notice or int(notice.get("id") or 0) <= since:
             return {"id": max(0, since), "text": ""}
         return notice

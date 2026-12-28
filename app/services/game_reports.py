@@ -1,6 +1,6 @@
 r"""游戏日常运行战报与日志存储。
 
-落盘位置：data/games/reports/YYYY-MM-DD/<game_id>-<HHMMSS>-<ms>.json
+落盘位置：data/games/reports/YYYY-MM-DD/<game_id>-<HHMMSS>-<ms>[-<run_id>].json
 自动清理超过 7 天的旧日期目录，避免长期堆积。
 """
 
@@ -87,11 +87,15 @@ def save_report(
     game_id = str(record.get("game_id") or "unknown").strip() or "unknown"
     safe_id = _SAFE_ID_RE.sub("_", game_id)[:40] or "game"
     stamp = ts.strftime("%H%M%S") + f"-{ts.microsecond // 1000:03d}"
-    filename = f"{safe_id}-{stamp}.json"
+    run_id = str(record.get("run_id") or "")
+    suffix = "-" + _SAFE_ID_RE.sub("_", run_id)[:40] if run_id else ""
+    filename = f"{safe_id}-{stamp}{suffix}.json"
     path = day_dir / filename
 
     payload = {
         "id": path.stem,
+        "run_id": run_id,
+        "owner": str(record.get("owner") or ""),
         "date": day_str,
         "game_id": game_id,
         "name": str(record.get("name") or game_id),
@@ -114,6 +118,21 @@ def save_report(
     return path
 
 
+def read_linked(ref: str, owner: str, run_id: str, game_id: str, *, base_dir: Path | None = None) -> dict | None:
+    """只按持久化引用取战报，同时核对归属、执行和游戏，避免误取同名文件。"""
+    day, _, filename = ref.partition("/")
+    if not _DATE_DIR_RE.fullmatch(day) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.json", filename):
+        return None
+    try:
+        data = json.loads((_root(base_dir) / day / filename).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(data, dict) and data.get("run_id") == run_id and data.get("owner") == owner
+            and data.get("game_id") == game_id and type(data.get("ok")) is bool):
+        return data
+    return None
+
+
 def list_reports(
     *,
     game_id: str = "",
@@ -121,6 +140,7 @@ def list_reports(
     limit: int = 50,
     now: datetime | None = None,
     base_dir: Path | None = None,
+    owner: str | None = None,
 ) -> list[dict[str, Any]]:
     """按时间倒序返回最近 days 天内的战报。"""
     root = _root(base_dir)
@@ -153,6 +173,8 @@ def list_reports(
                 continue
             if not isinstance(data, dict):
                 continue
+            if owner is not None and data.get("owner") and data["owner"] != owner:
+                continue
             if wanted and str(data.get("game_id") or "").lower() != wanted:
                 continue
             items.append(data)
@@ -166,10 +188,11 @@ def latest_by_game(
     days: int = RETENTION_DAYS,
     now: datetime | None = None,
     base_dir: Path | None = None,
+    owner: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """返回每款游戏最近一条战报。"""
     latest: dict[str, dict[str, Any]] = {}
-    for item in list_reports(days=days, limit=200, now=now, base_dir=base_dir):
+    for item in list_reports(days=days, limit=200, now=now, base_dir=base_dir, owner=owner):
         gid = str(item.get("game_id") or "").strip()
         if gid and gid not in latest:
             latest[gid] = item

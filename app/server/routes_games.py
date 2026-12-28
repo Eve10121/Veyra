@@ -218,7 +218,7 @@ def start_queue(handler) -> None:
     elif isinstance(raw_games, str) and raw_games.strip():
         wanted = [seg.strip() for seg in raw_games.replace("，", ",").split(",") if seg.strip()]
     force = bool(payload.get("force", False))
-    ok, message = game_queue.QUEUE.start(wanted, force=force, proactive=_runner_of(handler))
+    ok, message = game_queue.QUEUE.start(wanted, force=force, proactive=_runner_of(handler), source="manager")
     status = 200 if ok else 409
     json_reply(handler, {"ok": ok, "message": message, "games": games.view()}, status)
 
@@ -244,7 +244,8 @@ def list_reports(handler) -> None:
         limit = int(q.get("limit") or 50)
     except ValueError:
         limit = 50
-    items = game_reports.list_reports(game_id=game_id, days=days, limit=limit)
+    items = game_reports.list_reports(game_id=game_id, days=days, limit=limit,
+                                      owner=getattr(handler.bridge, "active_key", ""))
     json_reply(handler, {"ok": True, "items": items})
 
 

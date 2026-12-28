@@ -5,6 +5,7 @@ r"""数据备份：把「丢了就没了」的那几块打成 zip，放在 `data
 - `data\memory\`     —— 会话、归档、档案、长期笔记（她的记忆，最重要）
 - `data\persona\`    —— 人设
 - `data\config\`     —— 界面 / 扩展 / 模型 / 语音配置
+- `data\tasks\tasks.sqlite3` —— 伙伴委托、成果与执行历史的 SQLite 一致性快照
 - `data\extensions\` —— 扩展自己的状态（MAA 的 debug 日志和截图除外）
 
 **不**备份什么，以及为什么：
@@ -23,17 +24,23 @@ r"""数据备份：把「丢了就没了」的那几块打成 zip，放在 `data
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import tempfile
+import threading
 import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
 
 from paths import DATA_DIR
+from services import task_backup
+from services.task_store import DB_RELATIVE
 
 ROOT = DATA_DIR / "backups"
+_archive_lock = threading.RLock()
 
 # 进备份的顶层目录（相对 data\）
 BACKUP_DIRS = ("memory", "persona", "config", "extensions", "theater")
@@ -115,6 +122,11 @@ def create(reason: str = "manual", *, min_interval: float = 0.0, force: bool = F
     `min_interval`（秒）内已经有一份就别重复打（返回 None）—— 聊天里频繁触发的场景用得上；
     `force=True` 无视这个间隔（恢复前那份安全备份用它）。
     """
+    with _archive_lock:
+        return _create(reason, min_interval=min_interval, force=force)
+
+
+def _create(reason, *, min_interval, force):
     root = _root()
     root.mkdir(parents=True, exist_ok=True)
     items = list_items(limit=1)
@@ -133,21 +145,27 @@ def create(reason: str = "manual", *, min_interval: float = 0.0, force: bool = F
         suffix += 1
 
     files = _iter_files()
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in files:
-            try:
-                data = path.read_bytes()
-                if path.name == "mcp_servers.json" and path.parent.name == "config":
-                    # 备份里不能带明文 token：env / headers 只保留 ${VAR} 引用
-                    try:
+    # 不遍历 tasks 目录。在线库、日志及其他临时文件都不能直接入包。
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        staged = Path(work) / target.name
+        with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as zf:
+            source = Path(DATA_DIR) / DB_RELATIVE
+            if source.is_file():
+                snapshot = Path(work) / "snapshot.sqlite3"
+                task_backup.copy_database(source, snapshot)
+                zf.write(snapshot, DB_RELATIVE.as_posix())
+            for path in files:
+                try:
+                    data = path.read_bytes()
+                    if path.name == "mcp_servers.json" and path.parent.name == "config":
                         from services import mcp_hub
 
                         data = mcp_hub.redact_config_for_backup(data.decode("utf-8")).encode("utf-8")
-                    except Exception:  # noqa: BLE001
-                        pass
-                zf.writestr(_entry(path), data)
-            except OSError:
-                continue  # 单个文件读不动不该让整份备份失败
+                    zf.writestr(_entry(path), data)
+                except (OSError, ValueError):
+                    continue
+            file_count = len(zf.filelist)
+        staged.replace(target)
 
     size = target.stat().st_size
     prune()
@@ -158,7 +176,7 @@ def create(reason: str = "manual", *, min_interval: float = 0.0, force: bool = F
         "ts": target.stat().st_mtime,
         "when": datetime.fromtimestamp(target.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
         "mb": round(size / (1024 * 1024), 2),
-        "files": len(files),
+        "files": file_count,
         "reason": safe_reason,
     }
 
@@ -225,8 +243,10 @@ def _safe_target(root: Path, name: str) -> Path:
     parts = rel.parts
     if rel.is_absolute() or any(part in ("..", "") for part in parts):
         raise ValueError(f"备份里有可疑路径：{name}")
-    if not parts or parts[0] not in BACKUP_DIRS:
+    if not parts or (parts[0] not in BACKUP_DIRS and rel != DB_RELATIVE):
         raise ValueError(f"备份里出现了不在白名单的路径：{name}")
+    if parts[0] in {"config", "theater"} and rel.name.lower() in SKIP_NAMES:
+        raise ValueError("备份不能覆盖本机凭据")
     # 备用校验：解析后的路径必须仍在 data 之下
     resolved = (root / rel).resolve()
     if root.resolve() not in resolved.parents and resolved != root.resolve():
@@ -234,38 +254,97 @@ def _safe_target(root: Path, name: str) -> Path:
     return resolved
 
 
+def _review_schedules(data: bytes) -> bytes:
+    """旧工作权限不能带到恢复后的机器。普通周期简报从下一次开始。"""
+    from services import scheduler
+
+    config = json.loads(data)
+    if not isinstance(config, dict) or not isinstance(config.get("tasks"), list):
+        raise ValueError("备份中的定时任务格式有误")
+    for rule in config["tasks"]:
+        if not isinstance(rule, dict):
+            raise ValueError("备份中的定时任务格式有误")
+        schedule = rule.get("schedule") or rule
+        if not isinstance(schedule, dict):
+            raise ValueError("备份中的定时周期格式有误")
+        if rule.get("allow_work_tools") or str(schedule.get("kind")).strip().lower() == "once":
+            rule["enabled"] = False
+        # 必须保存实际下一次时刻。写零会让每次读取都把周期推到未来。
+        next_run = scheduler.compute_next_run(schedule) if rule.get("enabled", True) else 0
+        rule.update(allow_work_tools=False, next_run_at=next_run)
+    return json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _clear_top(folder: Path) -> None:
+    # 凭据不进包，恢复时也不能随旧配置一起被删除。
+    if folder.name in {"config", "theater"} and folder.is_dir():
+        for child in folder.iterdir():
+            if child.name.lower() in SKIP_NAMES:
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def restore(backup_id: str) -> dict:
-    """按 id 恢复；恢复前先打一份 `before-restore`（可逆）。"""
-    root = _root()
-    target = root / f"{backup_id}.zip"
-    if not target.is_file():
-        raise FileNotFoundError(backup_id)
+    """校验通过后先留安全副本。旧包没有委托快照时保留本机任务库。"""
+    with _archive_lock:
+        target = path_for(backup_id)
+        if not target:
+            raise FileNotFoundError(backup_id)
+        try:
+            with zipfile.ZipFile(target) as zf, tempfile.TemporaryDirectory(dir=_root()) as work:
+                return _restore(backup_id, zf, Path(work))
+        except zipfile.BadZipFile as exc:
+            raise ValueError("备份压缩包已损坏") from exc
+
+
+def _restore(backup_id, zf, work):
+    data_root = Path(DATA_DIR).resolve()
+    targets = {}
+    snapshot = None
+    schedules = None
+    if zf.testzip() is not None:
+        raise ValueError("备份压缩包校验失败")
+    for info in zf.infolist():
+        dest = _safe_target(data_root, info.filename)
+        rel = dest.relative_to(data_root)
+        if rel in targets:
+            raise ValueError("备份包含重复文件")
+        targets[rel] = info
+        if rel == DB_RELATIVE:
+            snapshot = work / "snapshot.sqlite3"
+            with zf.open(info) as src, snapshot.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            task_backup.prepare(snapshot, data_root / "games" / "reports")
+        elif rel == Path("config/schedules.json"):
+            schedules = _review_schedules(zf.read(info))
 
     safety = create("before-restore", force=True)
-
-    data_root = Path(DATA_DIR)
-    restored: list[str] = []
     cleared: set[str] = set()
-    with zipfile.ZipFile(target) as zf:
-        # 先全部校验一遍再动手：坏包不该把现有数据删一半
-        targets: list[tuple[zipfile.ZipInfo, Path]] = []
-        for info in zf.infolist():
-            dest = _safe_target(data_root, info.filename)
-            targets.append((info, dest))
-        for info, dest in targets:
-            top = dest.relative_to(data_root).parts[0]
-            if top not in cleared:
-                # 真恢复：先清掉这个顶层目录，避免留下备份之后新增的文件
-                shutil.rmtree(data_root / top, ignore_errors=True)
-                cleared.add(top)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(zf.read(info))
-            restored.append(str(dest.relative_to(data_root)).replace("\\", "/"))
+    for rel, info in targets.items():
+        if rel == DB_RELATIVE:
+            continue
+        top = rel.parts[0]
+        if top not in cleared:
+            _clear_top(data_root / top)
+            cleared.add(top)
+        dest = data_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(schedules if rel == Path("config/schedules.json") else zf.read(info))
+    if snapshot:
+        task_backup.copy_database(snapshot, data_root / DB_RELATIVE)
+        cleared.add("tasks")
 
     return {
         "ok": True,
         "id": backup_id,
-        "restored": len(restored),
+        "restored": len(targets),
+        "tasks_restored": bool(snapshot),
+        "schedules_review": schedules is not None,
         "dirs": sorted(cleared),
         "safety": safety,
         "need_restart": True,
@@ -294,4 +373,5 @@ def describe() -> dict:
         "auto_age_days": AUTO_MAX_AGE_DAYS,
         "newest": items[0] if items else None,
         "backup_dirs": list(BACKUP_DIRS),
+        "task_snapshot": DB_RELATIVE.as_posix(),
     }

@@ -5,6 +5,8 @@ r"""统一后台长任务注册表：游戏日常等重型工具不再锁死对�
 - 执行中的阶段变化用 `update(task_id, stage)` 推送；
 - `stop()` 调取消回调并推送 stopped；
 - 线程收尾无论成功、失败还是异常，都会推送 finished 并主动把结果（含截图）发回聊天流。
+
+已有执行线程和播报逻辑的任务用 register_external / finish_external，只同步状态和事件。
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import itertools
 import logging
 import threading
 import time
+from uuid import uuid4
 from typing import Any, Callable
 
 from services import chat_media
@@ -44,6 +47,8 @@ def _public(task: dict[str, Any], *, now: float | None = None) -> dict[str, Any]
         elapsed = max(elapsed, tick - started)
     return {
         "task_id": str(task.get("task_id") or ""),
+        "run_id": task.get("run_id", ""),
+        "stopping": bool(task.get("stopping")),
         "kind": str(task.get("kind") or ""),
         "game": str(task.get("game") or ""),
         "title": str(task.get("title") or "后台任务"),
@@ -60,6 +65,8 @@ def _public(task: dict[str, Any], *, now: float | None = None) -> dict[str, Any]
 def _emit(bridge: Any, action: str, task: dict[str, Any], **extra: Any) -> None:
     if bridge is None:
         return
+    if task.get("owner") and task["owner"] != getattr(bridge, "active_key", ""):
+        return
     emit = getattr(bridge, "emit", None)
     if not callable(emit):
         return
@@ -69,6 +76,8 @@ def _emit(bridge: Any, action: str, task: dict[str, Any], **extra: Any) -> None:
         "task": _public(task),
     }
     payload.update(extra)
+    if task.get("owner"):
+        payload["owner"] = task["owner"]
     try:
         emit(payload)
     except Exception:  # noqa: BLE001 - 推送失败绝不能影响任务
@@ -249,17 +258,18 @@ def _deliver(
     _persist_fallback(bridge, title, text, images)
 
 
-def start(
+def _register(
     kind: str,
     title: str,
-    worker_fn: Callable[[Callable[[str], None]], Any],
     *,
-    game: str = "",
-    cancel_fn: Callable[[], Any] | None = None,
-    bridge: Any = None,
-) -> dict[str, Any]:
-    """创建任务并立即返回快照；实际工作在 daemon 线程里执行。"""
-    task_id = str(next(_seq))
+    game: str,
+    cancel_fn: Callable[[], Any] | None,
+    bridge: Any,
+    external: bool,
+    owner: str = "",
+    run_id: str = "",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    task_id = uuid4().hex if run_id else str(next(_seq))
     now = time.time()
     task: dict[str, Any] = {
         "task_id": task_id,
@@ -271,6 +281,9 @@ def start(
         "stage": "准备中",
         "cancel_fn": cancel_fn,
         "bridge": bridge,
+        "external": external,
+        "owner": owner,
+        "run_id": run_id,
         "ok": None,
         "summary": "",
         "finished_at": None,
@@ -289,36 +302,76 @@ def start(
         task["kind"],
         task["game"],
     )
-    _emit(bridge, "started", task)
-    turn_id = game_lock.current_turn_id()
+    _emit(bridge, "start" if external else "started", task)
+    return task, snapshot
 
-    def _finish(status: str, text: str, images: list[bytes], ok: bool) -> None:
+
+def register_external(
+    kind: str,
+    title: str,
+    *,
+    game: str = "",
+    cancel_fn: Callable[[], Any] | None = None,
+    bridge: Any = None,
+    owner: str = "",
+    run_id: str = "",
+) -> str:
+    """登记由调用方执行和播报的任务，供页面展示进度和请求停止。"""
+    task, _ = _register(kind, title, game=game, cancel_fn=cancel_fn, bridge=bridge, external=True,
+                        owner=owner, run_id=run_id)
+    return task["task_id"]
+
+
+def _finish(task: dict[str, Any], status: str, text: str, image_count: int = 0) -> bool:
+    with _lock:
+        if task["status"] != "running":
+            return False
         end = time.time()
-        with _lock:
-            if task.get("status") == "stopped":
-                return
-            task["status"] = status
-            task["ok"] = bool(ok)
-            task["summary"] = str(text or "")[:1200]
-            task["finished_at"] = end
-            task["elapsed_s"] = round(max(0.0, end - float(task.get("started_at") or end)), 1)
-            task["stage"] = "已完成" if status == "done" else "失败"
-        logger.info(
-            "后台任务 #%s 结束：%s → %s（%.1fs）",
-            task.get("task_id"),
-            task.get("title"),
-            status,
-            float(task.get("elapsed_s") or 0.0),
-        )
-        _emit(
-            bridge,
-            "finished",
-            task,
-            ok=bool(ok),
-            summary=str(text or "")[:1200],
-            images=len(images),
-        )
-        _deliver(bridge, task, text, images)
+        task["status"] = status
+        task["ok"] = status == "done"
+        task["summary"] = str(text or "")[:1200]
+        task["finished_at"] = end
+        task["elapsed_s"] = round(max(0.0, end - task["started_at"]), 1)
+        task["stage"] = {"done": "已完成", "failed": "失败", "stopped": "已停止"}[status]
+    logger.info(
+        "后台任务 #%s 结束：%s → %s（%.1fs）",
+        task["task_id"], task["title"], status, task["elapsed_s"],
+    )
+    _emit(
+        task["bridge"], "stopped" if status == "stopped" else "finished", task,
+        ok=task["ok"], summary=task["summary"], images=image_count,
+    )
+    return True
+
+
+def finish_external(
+    task_id: str, *, ok: bool = True, summary: str = "", status: str = "finished"
+) -> bool:
+    """同步外部任务终态。页面已停止的任务不再推送，也不再次调用取消回调。"""
+    with _lock:
+        task = _tasks.get(str(task_id))
+        if task is None or not task["external"]:
+            return False
+    if status == "finished":
+        status = "done" if ok else "failed"
+    if status not in ("done", "failed", "stopped"):
+        raise ValueError(f"无效的后台任务终态：{status}")
+    return _finish(task, status, summary)
+
+
+def start(
+    kind: str,
+    title: str,
+    worker_fn: Callable[[Callable[[str], None]], Any],
+    *,
+    game: str = "",
+    cancel_fn: Callable[[], Any] | None = None,
+    bridge: Any = None,
+) -> dict[str, Any]:
+    """创建任务并立即返回快照；实际工作在 daemon 线程里执行。"""
+    task, snapshot = _register(kind, title, game=game, cancel_fn=cancel_fn, bridge=bridge, external=False)
+    task_id = task["task_id"]
+    turn_id = game_lock.current_turn_id()
 
     def _run() -> None:
         token = game_lock.set_turn_id(turn_id) if turn_id else None
@@ -332,11 +385,13 @@ def start(
             text, images, ok = _normalize_result(result)
             if not text:
                 text = f"{task['title']}已完成" if ok else f"{task['title']}执行失败"
-            _finish("done" if ok else "failed", text, images, ok)
+            if _finish(task, "done" if ok else "failed", text, len(images)):
+                _deliver(bridge, task, text, images)
         except Exception as exc:  # noqa: BLE001 - 异常也要主动播报，不能吞
             logger.warning("后台任务 %s(%s) 异常：%s", task_id, task["title"], exc, exc_info=True)
             err_text = f"{task['title']}后台执行出错：{exc}"
-            _finish("failed", err_text, [], False)
+            if _finish(task, "failed", err_text):
+                _deliver(bridge, task, err_text, [])
         finally:
             _worker_state.task = None
             _worker_state.task_id = ""
@@ -350,8 +405,8 @@ def start(
     return snapshot
 
 
-def update(task_id: str, stage: str) -> bool:
-    """更新任务阶段文案并推送 progress；任务不存在/已结束返回 False。"""
+def update(task_id: str, stage: str, *, stopping: bool = False) -> bool:
+    """更新阶段并推送进度事件，任务不存在或已结束时返回 False。"""
     tid = str(task_id or "").strip()
     text = " ".join(str(stage or "").split())[:120]
     if not tid:
@@ -361,28 +416,32 @@ def update(task_id: str, stage: str) -> bool:
         if task is None or task.get("status") != "running":
             return False
         task["stage"] = text or task.get("stage") or ""
+        if stopping:
+            task["stopping"] = True
         bridge = task.get("bridge")
-    _emit(bridge, "progress", task)
+    _emit(bridge, "update" if task["external"] else "progress", task)
     return True
 
 
-def stop(task_id: str) -> tuple[bool, str]:
-    """手动停止后台任务：调用 cancel_fn 并推送 stopped。"""
+def stop(task_id: str, *, owner: str | None = None) -> tuple[bool, str]:
+    """请求取消。持久队列由执行线程在实际退出后推送 stopped。"""
     tid = str(task_id or "").strip()
     if not tid:
         return False, "缺少后台任务编号"
     with _lock:
         task = _tasks.get(tid)
-        if task is None:
+        if task is None or (owner is not None and task.get("owner") and task["owner"] != owner):
             return False, "没有这个后台任务"
         if task.get("status") != "running":
             return False, "后台任务已经结束了"
-        task["status"] = "stopped"
-        task["stage"] = "已停止"
-        task["finished_at"] = time.time()
-        task["elapsed_s"] = round(
-            max(0.0, float(task["finished_at"]) - float(task.get("started_at") or 0.0)), 1
-        )
+        deferred = bool(task.get("run_id"))
+        if task.get("stopping"):
+            return True, "已请求停止，等待队列收尾"
+        if not deferred:
+            task["status"] = "stopped"
+            task["stage"] = "已停止"
+            task["finished_at"] = time.time()
+            task["elapsed_s"] = round(max(0.0, task["finished_at"] - task["started_at"]), 1)
         cancel_fn = task.get("cancel_fn")
         bridge = task.get("bridge")
         title = str(task.get("title") or "后台任务")
@@ -392,18 +451,22 @@ def stop(task_id: str) -> tuple[bool, str]:
             result = cancel_fn()
             if isinstance(result, tuple) and result:
                 detail = str(result[1] if len(result) > 1 else result[0] or "")
+                if deferred:
+                    return bool(result[0]), detail
             elif result:
                 detail = str(result)
         except Exception as exc:  # noqa: BLE001 - 取消失败也要告诉调用方
             logger.warning("后台任务 %s 取消失败：%s", tid, exc, exc_info=True)
             detail = f"停止时出错：{exc}"
+            if deferred:
+                return False, detail
     logger.info("后台任务 #%s 手动停止：%s", tid, title)
     _emit(bridge, "stopped", task, message=detail)
     message = detail or f"已停止 {title}。"
     return True, message
 
 
-def list_active() -> list[dict[str, Any]]:
+def list_active(*, owner: str | None = None) -> list[dict[str, Any]]:
     """所有运行中的任务（供页面刷新/手机重连恢复顶部运行条）。"""
     now = time.time()
     with _lock:
@@ -411,6 +474,7 @@ def list_active() -> list[dict[str, Any]]:
             _public(task, now=now)
             for task in _tasks.values()
             if task.get("status") == "running"
+            and (owner is None or not task.get("owner") or task["owner"] == owner)
         ]
     rows.sort(key=lambda item: float(item.get("started_at") or 0.0))
     return rows

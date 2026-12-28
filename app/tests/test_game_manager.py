@@ -6,6 +6,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -17,7 +19,7 @@ if str(APP_DIR) not in sys.path:
 
 from server import routes_games
 from server.http import Router
-from services import game_lock, game_queue, game_reports, game_tools, turn_guards
+from services import bg_tasks, game_lock, game_queue, game_reports, game_tools, turn_guards
 
 
 def _write_manifest(folder: Path, gid: str, name: str, cli_exe: str = "run.cmd") -> None:
@@ -162,6 +164,117 @@ def test_queue_skips_done_today_and_isolates_failure():
             ok2, _ = mgr.start(sync=True)
             assert ok2
             assert executed == ["g_fail"]
+
+
+@contextmanager
+def _background_queue():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        cat = tmp / "catalog"
+        state = tmp / "games_state.json"
+        for gid, name in (("g1", "游戏甲"), ("g2", "游戏乙")):
+            _write_manifest(cat, gid, name)
+            folder = tmp / gid
+            folder.mkdir()
+            ok, _, _ = game_queue.add_game(
+                gid, mode="link", path=str(folder), in_queue=True, state_file=state, catalog_dir=cat
+            )
+            assert ok
+
+        entered = threading.Event()
+        release = threading.Event()
+        events = []
+        bridge = mock.Mock()
+        bridge.emit.side_effect = events.append
+
+        def run(manifest, install_dir, *, cancel_event, on_log):
+            entered.set()
+            release.wait(5)
+            stopped = cancel_event.is_set()
+            return game_queue.RunResult(not stopped, 1 if stopped else 0, "停止" if stopped else "完成", [])
+
+        mgr = game_queue.GameQueueManager(
+            catalog_dir=cat, state_file=state, reports_dir=tmp / "reports",
+            runner=mock.Mock(run=run), cleanup_fn=lambda *a, **kw: [],
+        )
+        mgr.set_default_proactive(bridge.runner, bridge=bridge)
+        with (
+            mock.patch.object(game_queue, "QUEUE", mgr),
+            mock.patch.object(game_lock, "LOCK_FILE", tmp / "game-auto.lock"),
+            mock.patch.object(game_queue, "_collect_game_screenshot", return_value=b"shot"),
+        ):
+            try:
+                yield mgr, bridge, events, entered
+            finally:
+                release.set()
+                if mgr._worker is not None:
+                    mgr._worker.join(5)
+                    assert not mgr._worker.is_alive()
+
+
+def test_game_queue_run_publishes_progress_without_duplicate_reports():
+    with _background_queue() as (mgr, bridge, events, entered):
+        work = next(rt for rt in game_tools.active_runtimes() if rt.name == "game_queue_work")
+        tool = next(t for t in work.tools if t.name == "game_queue_run")
+        assert "已开始" in tool.handler(games="g1,g2")
+        assert entered.wait(3)
+        task = events[0]["task"]
+        assert task["kind"] == "game_queue" and task["title"] == "日常队列（游戏甲 / 游戏乙）"
+        active = next(t for t in bg_tasks.list_active() if t["task_id"] == task["task_id"])
+        assert active["stage"] == "正在执行 1/2：游戏甲"
+
+    assert all(ev["type"] == "bg_task" and ev["task"]["task_id"] == task["task_id"] for ev in events)
+    assert [ev["action"] for ev in events] == ["start", "update", "update", "finished"]
+    assert events[2]["task"]["stage"] == "正在执行 2/2：游戏乙"
+    assert events[-1]["ok"] and "成功 2" in events[-1]["summary"]
+    assert not mgr.is_running() and bg_tasks.get(task["task_id"])["status"] == "done"
+    assert bridge.runner.trigger.call_count == 2
+    assert all(call.kwargs["post_images"] == [b"shot"] for call in bridge.runner.trigger.call_args_list)
+    bridge.proactive.assert_not_called()
+
+
+def test_single_game_bg_task_stop_cancels_queue_once():
+    with _background_queue() as (mgr, bridge, events, entered):
+        runner = mock.Mock()
+        with mock.patch.object(mgr, "stop", wraps=mgr.stop) as stop:
+            assert game_queue.QUEUE.run_single("g1", proactive=runner)[0]
+            assert entered.wait(3)
+            task = events[0]["task"]
+            assert task["game"] == "g1" and events[1]["task"]["stage"] == "正在执行 1/1：游戏甲"
+            ok, message = bg_tasks.stop(task["task_id"])
+            assert ok and "停止队列" in message
+            stop.assert_called_once_with()
+            assert all(t["task_id"] != task["task_id"] for t in bg_tasks.list_active())
+
+    assert not mgr.is_running() and "手动停止" in mgr._last_summary
+    assert [ev["action"] for ev in events] == ["start", "update", "stopped"]
+    assert bg_tasks.is_stopped(task["task_id"])
+    runner.trigger.assert_called_once()
+    bridge.proactive.assert_not_called()
+
+
+def test_game_manager_stop_ends_bg_task_without_starting_next_game():
+    with _background_queue() as (mgr, bridge, events, entered):
+        assert mgr.start(proactive=bridge.runner)[0]
+        assert entered.wait(3)
+        assert mgr.stop()[0]
+
+    assert [ev["action"] for ev in events] == ["start", "update", "stopped"]
+    assert events[-1]["task"]["status"] == "stopped"
+    assert "手动停止" in events[-1]["summary"]
+    bridge.runner.trigger.assert_called_once()
+    bridge.proactive.assert_not_called()
+
+
+def test_game_queue_worker_start_failure_closes_bg_task():
+    with _background_queue() as (mgr, bridge, events, _):
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("无法启动线程")):
+            ok, message = mgr.start()
+        assert not ok and not mgr.is_running()
+        assert [ev["action"] for ev in events] == ["start", "finished"]
+        assert events[-1]["task"]["status"] == "failed"
+        assert events[-1]["summary"] == message and not events[-1]["ok"]
+        bridge.proactive.assert_not_called()
 
 
 def test_queue_respects_game_lock_exclusion():

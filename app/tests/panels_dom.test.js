@@ -2,7 +2,7 @@
 
 // Frontend 12-panel DOM interaction regression harness (zero npm dependencies).
 // Runs in Node vm with a lightweight MiniDOM + mock fetch covering:
-// start, models, habits, appearance, voice, usage, games, extensions,
+// start, models, habits, appearance, voice, usage, games, tasks, extensions,
 // settings, persona, memory, sessions.
 
 const assert = require('assert');
@@ -892,6 +892,7 @@ function createMiniEnv(fetchHandler) {
 function makeMockBackend() {
   const calls = [];
   const state = {
+    plans: { enabled: true, revision: 1 },
     ui: {
       theme_mode: 'light',
       theme_light: 'studio',
@@ -1002,6 +1003,21 @@ function makeMockBackend() {
     if (u === '/api/onboarding') return reply({ configured: true, provider: state.config.provider });
     if (u === '/api/onboarding/test') return reply({ ok: true, latency_ms: 15 });
     if (u === '/api/models') return reply({ ok: true, models: ['deepseek-flash', 'deepseek-reasoner'] });
+    if (u === '/api/schedules') return reply({
+      ok: true,
+      tasks: [
+        { id: 'g', name: '游戏日常', enabled: true, action: { type: 'agent_prompt' },
+          last_status: 'replied', last_result_status: 'unverified', last_summary: '已开始日常队列' },
+        { id: 'b', name: '早报', enabled: true, action: { type: 'briefing' },
+          last_status: 'ok', last_result_status: 'generated' },
+      ],
+      runs: [
+        { task_id: 'g', status: 'replied', result_status: 'unverified', summary: '队列忙，启动失败' },
+        { task_id: 'b', status: 'ok', result_status: 'generated', manual: true },
+        { task_id: 'old', status: 'ok', summary: '旧记录' },
+        { task_id: 'b', status: 'empty', result_status: 'failed' },
+      ],
+    });
 
     if (u === '/api/ui' && method === 'GET') {
       return reply({ ok: true, values: state.ui, models: state.ui.pet_models, ranges: {}, options: {}, path: 'config/ui.json' });
@@ -1039,6 +1055,47 @@ function makeMockBackend() {
       });
     }
 
+    if (u === '/api/tasks/options') return reply({ ok: true, options: {
+      kb_read: [{ target: 'work:cv.md', label: '求职 / 简历.md' }], game_queue_run: [],
+    } });
+    if (u === '/api/tasks/draft-id') return reply({ ok: true, task: {
+      id: 'draft-id', kind: 'draft', status: 'draft', goal: '面试准备', version: 0, criteria: '完成一轮练习',
+      utc_offset: '+08:00', cadence: 'daily', due_at: '2027-01-01T14:00', reminder_until: '2027-01-01T12:00',
+      follow_up_at: '2026-12-27T20:00',
+      steps: [{ title: '修改建议', tool: 'kb_read', target: '', criteria: '对照简历提出建议' }],
+    } });
+    if (u === '/api/tasks/draft-id/save') return reply({ ok: true, id: 'plan-id' });
+    if (u === '/api/tasks/plan-id') return reply({ ok: true, ...state.plans, task: {
+      id: 'plan-id', kind: 'personal', status: 'waiting', goal: '面试准备', version: 6, criteria: '完成练习',
+      utc_offset: '+08:00', cadence: 'daily', reminder_time: '20:00', followup_enabled: 1,
+      follow_up_at: 1798545600, runs: [], events: [{ at: 1798459200, action: 'followup', reason: '随简报跟进' }],
+      steps: [
+        { position: 1, title: '修改建议', tool: 'kb_read', status: 'succeeded', output: '岗位要求 <script>引用' },
+        { position: 2, title: '模拟面试', tool: '', status: 'pending' },
+      ],
+    } });
+    if (['reschedule', 'snooze', 'mute_today'].some(a => u === '/api/tasks/plan-id/' + a))
+      return reply({ ok: true, id: 'plan-id' });
+    if (u === '/api/tasks/settings') {
+      state.plans = { enabled: body.enabled, revision: state.plans.revision + 1 };
+      return reply({ ok: true, ...state.plans });
+    }
+    if (u === '/api/tasks') return reply({ ok: true, ...state.plans, tasks: [
+      { id: 'a', goal: '日常队列', run_id: 'r', version: 4, status: 'partial', started_at: 110, origin: 'chat' },
+      { id: 'b', goal: '单跑日常', run_id: 's', version: 3, status: 'running', current_game: '游戏丙', started_at: 120 },
+      { id: 'c', goal: '中断的日常', run_id: 't', version: 5, status: 'needs_review', started_at: 100 },
+    ] });
+    if (u === '/api/tasks/a') return reply({ ok: true, task: { version: 4, runs: [
+      { id: 'r', origin: 'chat', status: 'partial', started_at: 110, attempt: 1, games: [
+        { name: '游戏甲', status: 'succeeded', report_ref: 'gone', summary: '领取完成' },
+        { name: '游戏乙', status: 'failed', error: '登录失败', report: { duration_s: 30, tail_logs: ['<script>'] } },
+      ] },
+    ] } });
+    if (u === '/api/tasks/c') return reply({ ok: true, task: { version: 5, runs: [
+      { id: 't', origin: 'manager', status: 'needs_review', started_at: 100, attempt: 1,
+        games: [{ game_id: 'g4', name: '游戏丁', status: 'needs_review' }] },
+    ] } });
+    if (['/api/tasks/a/runs/r/retry', '/api/tasks/b/runs/s/stop', '/api/tasks/c/runs/t/review'].includes(u)) return reply({ ok: true });
     if (u === '/api/games') return reply(state.games);
     if (u === '/api/games/stop') {
       state.games.running = false;
@@ -1213,6 +1270,16 @@ async function runAllPanelTests() {
     doc.getElementById('hbSave').click();
     await flush();
     ok(events.some((e) => e.type === 'saveUi' && e.patch.bot_nickname === '小维'), 'habits save persists bot_nickname');
+    doc.querySelector('[data-hbtab="schedules"]').click();
+    await flush();
+    const schedules = doc.getElementById('scList').textContent;
+    ok(schedules.includes('已回复，结果未核实') && schedules.includes('已开始日常队列'), 'agent reply keeps its unverified label');
+    ok(schedules.includes('简报已生成'), 'generated briefing is labelled separately');
+    const runs = doc.getElementById('scRuns').querySelectorAll('.version-row');
+    ok(runs[0].textContent.includes('已回复，结果未核实') && runs[0].textContent.includes('队列忙，启动失败'), 'run summary does not decide status');
+    ok(runs[1].textContent.includes('简报已生成 · 试跑'), 'manual briefing retains trial label');
+    ok(runs[2].textContent.includes('结果未核实') && runs[2].textContent.includes('旧记录'), 'legacy ok is not proof of completion');
+    ok(runs[3].textContent.includes('简报生成失败'), 'empty briefing is not marked as generated');
 
     // 4. appearance panel: theme selection calls applyAppearance + saveUi
     const renderAppearance = P.appearance(ctx);
@@ -1253,6 +1320,124 @@ async function runAllPanelTests() {
     await flush();
     ok(backend.calls.some((c) => c.url === '/api/games/stop' && c.method === 'POST'), 'games stop-all posts /api/games/stop');
     gamesPanel.stopPoll();
+
+    const tasks = P.tasks(ctx);
+    await tasks.render();
+    ok(doc.querySelectorAll('.task-card').length === 3 && env.panelEl.textContent.includes('游戏丙'), 'task list shows progress');
+    doc.querySelector('[data-filter="waiting"]').click();
+    ok(doc.querySelectorAll('.task-card').length === 2, 'waiting filter includes partial results and interrupted games');
+    doc.querySelector('[data-expand="a"]').click();
+    await flush();
+    ok(env.panelEl.textContent.includes('原战报已过期') && env.panelEl.textContent.includes('领取完成'), 'expired report retains summary');
+    ok(env.panelEl.textContent.includes('登录失败') && !env.panelEl.querySelector('script'), 'report errors shown and logs escaped');
+    const retry = doc.querySelector('[data-action="retry"]');
+    ok(retry.textContent === '仅重试游戏乙', 'retry only offers failed games');
+    retry.click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/a/runs/r/retry' && c.body.version === 4 && !c.body.games), 'retry bound to run version');
+    doc.querySelector('[data-stop="b"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/b/runs/s/stop' && c.method === 'POST'), 'stop bound to run');
+    doc.querySelector('[data-expand="c"]').click();
+    await flush();
+    ok(!doc.querySelector('[data-action="retry"]'), 'unknown results cannot be retried');
+    doc.querySelector('[data-action="missing"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/c/runs/t/review' && c.body.game_id === 'g4' &&
+      c.body.succeeded === false && c.body.version === 5), 'review of a specific game is versioned');
+    doc.querySelector('[data-toggle-plans]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/settings' && c.body.revision === 1 && c.body.enabled === false),
+       'global switch requires the displayed version');
+    ok(!doc.querySelector('[data-new-plan]') && !doc.querySelector('[data-action="missing"]') &&
+      doc.querySelector('[data-stop="b"]'), 'disabled retains stop but removes new actions');
+    doc.querySelector('[data-expand="a"]').click();
+    await flush();
+    ok(env.panelEl.textContent.includes('登录失败') && !doc.querySelector('[data-action="retry"]'),
+      'disabled retains history without retrying');
+    doc.querySelector('[data-toggle-plans]').click();
+    await flush();
+    ok(backend.state.plans.enabled && doc.querySelector('[data-new-plan]'), 'switch reopens new plans');
+    tasks.close();
+
+    const dock = doc.createElement('aside');
+    dock.id = 'planDock';
+    doc.body.appendChild(dock);
+    env.panelEl.dataset.panel = 'chat';
+    const planner = P.tasks(ctx);
+    await planner.onTask({ id: 'draft-id', action: 'draft' });
+    ok(dock.textContent.includes('还缺第 1 步的资料'), 'draft makes missing files visible');
+    ok(dock.textContent.includes('勿扰') && !dock.textContent.includes('暂不主动推送'), 'draft explains reminders');
+    ok(dock.querySelector('[data-field="due_at"]').value === '2027-01-01T14:00' &&
+       dock.querySelector('[data-field="utc_offset"]').value === '+08:00', 'draft shows concrete local time and zone');
+    dock.querySelector('[data-field="target"]').value = 'work:cv.md';
+    dock.querySelector('[data-add]').click();
+    const added = dock.querySelectorAll('[data-step]')[1];
+    added.querySelector('[data-field="title"]').value = '模拟面试';
+    added.querySelector('[data-field="criteria"]').value = '本人完成练习';
+    dock.querySelector('[data-plan-do="save"]').click();
+    await flush();
+    const save = backend.calls.find(c => c.url === '/api/tasks/draft-id/save');
+    ok(save.body.steps.length === 2 && save.body.steps[0].target === 'work:cv.md' && !save.body.owner,
+       'approval submits edited steps and selected file without owner');
+    ok(dock.textContent.includes('模拟面试') && dock.textContent.includes('1/2'), 'chat card shows the next human step');
+    dock.querySelector('[data-plan-do="show"]').click();
+    ok(dock.textContent.includes('岗位要求') && !dock.querySelector('script'), 'task results escaped in expanded card');
+    await planner.onTask({ id: 'plan-id', action: 'reschedule', version: 6, when: '2026-12-28T20:00' });
+    dock.querySelector('[data-plan-do="defer"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/plan-id/reschedule' && c.body.version === 6 &&
+       c.body.when === '2026-12-28T20:00' && !c.body.due_at), 'rescheduling preserves the deadline');
+    await planner.onTask({ id: 'plan-id', action: 'refresh' });
+    dock.querySelector('[data-plan-do="snooze"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/plan-id/snooze' && c.body.version === 6),
+       'reminder offers a versioned 30 minute snooze');
+    await planner.onTask({ id: 'plan-id', action: 'mute_today', version: 6 });
+    ok(dock.textContent.includes('随简报跟进') && !backend.calls.some(c => c.url.endsWith('/mute_today')),
+       'chat shows recent delivery and waits for confirmation');
+    dock.querySelector('[data-plan-do="mute_today"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/plan-id/mute_today' && c.body.version === 6),
+       'mute today is a distinct action');
+    await planner.onTask({ id: 'plan-id', action: 'silence', version: 6 });
+    dock.querySelector('[data-plan-do="silence"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/plan-id/reschedule' && c.body.when === '' &&
+       c.body.version === 6), 'stop reminders keeps the plan');
+    await planner.onTask({ action: 'settings', enabled: false });
+    ok(dock.hidden && !dock.textContent, 'switch clears other open chat cards');
+    env.panelEl.dataset.panel = 'theater-chat';
+    const beforeTheater = backend.calls.length;
+    await planner.onTask({ id: 'plan-id', action: 'refresh' });
+    ok(dock.hidden && beforeTheater === backend.calls.length, 'theater does not load companion task cards');
+    planner.close();
+    ok(dock.hidden && !dock.textContent, 'closing clears prior persona card');
+
+    // The chat bar must handle both queue events and existing worker events.
+    vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features', 'message-render.js'), 'utf8'), env.sandbox);
+    const bar = doc.createElement('div');
+    bar.id = 'bgTaskBar';
+    bar.hidden = true;
+    doc.body.appendChild(bar);
+    const { handleBgTaskEvent } = env.win.VeyraFeatures.messageRender({ log: doc.createElement('div') });
+    const task = { task_id: '42', status: 'running', title: '日常队列（游戏甲）' };
+    handleBgTaskEvent({ action: 'start', task });
+    ok(!bar.hidden && bar.querySelector('.bg-task-title').textContent === task.title, 'queue start shows chat bar');
+    handleBgTaskEvent({ action: 'update', task: { ...task, stage: '正在执行 1/1：游戏甲' } });
+    ok(bar.querySelector('.bg-task-stage').textContent === '正在执行 1/1：游戏甲', 'queue updates chat bar stage');
+    bar.querySelector('.bg-task-stop').click();
+    await flush();
+    ok(backend.calls.some((c) => c.url === '/api/bg-tasks/42/stop' && c.method === 'POST'), 'chat bar stops queue by id');
+    ok(bar.classList.contains('is-leaving'), 'stopped queue leaves chat bar');
+    handleBgTaskEvent({ action: 'update', task: { ...task, task_id: '44', stopping: true } });
+    ok(bar.querySelector('.bg-task-stop').disabled && !bar.hidden, 'stop request leaves bar visible until final event');
+    handleBgTaskEvent({ action: 'stopped', task: { task_id: '44' } });
+    handleBgTaskEvent({ action: 'started', task: { ...task, task_id: '43' } });
+    handleBgTaskEvent({ action: 'progress', task: { ...task, task_id: '43', stage: '执行中' } });
+    ok(bar.dataset.taskId === '43' && bar.querySelector('.bg-task-stage').textContent === '执行中', 'worker progress still renders');
+    handleBgTaskEvent({ action: 'finished', task: { task_id: '43' } });
+    ok(bar.classList.contains('is-leaving'), 'finished task leaves chat bar');
 
     // 8. extensions panel: renders card & toggles enabled state
     const renderExtensions = P.extensions(ctx);
@@ -1316,7 +1501,7 @@ async function runAllPanelTests() {
       'sessions create button posts /api/sessions/new'
     );
 
-    console.log(`ok panels_dom: 12/12 panels, ${checks} assertions passed`);
+    console.log(`ok panels_dom: 13/13 panels, ${checks} assertions passed`);
   } finally {
     env.cleanupTimers();
   }

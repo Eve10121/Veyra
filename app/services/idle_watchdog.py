@@ -161,6 +161,7 @@ MAIN_WINDOW_TITLES: tuple[str, ...] = (
     "Veyra · 记忆",
     "Veyra · 扩展",
     "Veyra · 游戏",
+    "Veyra · 任务",
     "Veyra · 设置",
     "Veyra · 会话",
     "Veyra · 剧场对话",

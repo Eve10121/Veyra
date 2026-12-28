@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import shutil
 import tempfile
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from server import routes_schedules
-from services import memory_profile, schedule_tools, scheduler
+from services import extensions, memory_profile, schedule_tools, scheduler
 
 
 @contextmanager
@@ -175,6 +177,7 @@ def test_misfire_skip_and_run_once_within_2h():
         assert res3 == []
         late = scheduler.get_task("m-late")
         assert late is not None and late["last_status"] == "skipped_misfire"
+        assert late["last_result_status"] == "not_run"
 
 
 def test_busy_lock_and_respect_quiet():
@@ -202,6 +205,108 @@ def test_busy_lock_and_respect_quiet():
         assert len(quiet_runner.calls) == 0
         task = scheduler.get_task("q1")
         assert task is not None and task["last_status"] == "skipped_quiet"
+        assert task["last_result_status"] == "not_run"
+
+
+@contextmanager
+def _todo_env():
+    with (
+        _isolated_sched_env() as root,
+        mock.patch.object(extensions, "EXT_DIR", root / "extensions"),
+        mock.patch.object(extensions, "STATE_FILE", root / "config" / "extensions.json"),
+        mock.patch.object(scheduler, "DATA_DIR", root),
+    ):
+        folder = extensions.EXT_DIR / "todo"
+        folder.mkdir(parents=True)
+        source = Path(__file__).resolve().parents[2] / "data" / "extensions" / "todo"
+        for name in ("manifest.json", "todo.py"):
+            shutil.copyfile(source / name, folder / name)
+        extensions.set_enabled("todo", True)
+        (runtime,) = extensions.load_runtimes()
+        tools = {tool.name: tool for tool in runtime.tools}
+        yield folder, tools
+
+
+def test_briefing_reads_real_todo_extension_and_respects_switch():
+    with _todo_env() as (folder, tools):
+        task = {"action": {"sources": ["todo"]}}
+        assert "尚未创建" in scheduler._source_todo()
+        assert not (folder / "data").exists()
+        asyncio.run(tools["add_todo"].call({"text": "提交周报"}))
+        collected = scheduler.collect_briefing_sources(task)
+        assert collected["todo"] == "1. 提交周报"
+        assert "提交周报" in scheduler.compose_briefing_prompt(task, collected)
+        extensions.set_enabled("todo", False)
+        assert scheduler.collect_briefing_sources(task) == {}
+        extensions.set_enabled("todo", True)
+        asyncio.run(tools["done_todo"].call({"number": "1"}))
+        assert scheduler._source_todo() == "当前没有未完成待办。"
+
+
+def test_briefing_todo_legacy_fallback_only_when_current_file_missing():
+    with _todo_env() as (folder, tools):
+        legacy = folder / "todos.json"
+        legacy.write_text('[{"text":"旧事项"}]', encoding="utf-8")
+        assert scheduler._source_todo() == "1. 旧事项"
+        assert "旧事项" in asyncio.run(tools["list_todos"].call({}))
+        asyncio.run(tools["done_todo"].call({"number": "1"}))
+        assert scheduler._source_todo() == "当前没有未完成待办。"
+        assert "旧事项" in legacy.read_text(encoding="utf-8")
+
+
+def test_briefing_damaged_todos_never_overwritten_or_replaced_by_legacy():
+    with _todo_env() as (folder, tools):
+        (folder / "todos.json").write_text('[{"text":"旧事项"}]', encoding="utf-8")
+        current = folder / "data" / "todos.json"
+        current.parent.mkdir(exist_ok=True)
+        for invalid in ("[", "{}", '[{"text":"有效"},null]'):
+            current.write_text(invalid, encoding="utf-8")
+            note = scheduler._source_todo()
+            assert "不可用" in note and "旧事项" not in note
+            assert current.read_text(encoding="utf-8") == invalid
+            assert "不可用" in asyncio.run(tools["add_todo"].call({"text": "新事项"}))
+            assert "不可用" in asyncio.run(tools["done_todo"].call({"number": "1"}))
+            assert current.read_text(encoding="utf-8") == invalid
+
+
+def test_schedule_agent_reply_does_not_verify_execution():
+    with _isolated_sched_env():
+        config = {"id": "agent", "name": "日常", "action": {"type": "agent_prompt", "prompt": "清日常"}}
+        ok, _, task = scheduler.upsert_task(config)
+        assert ok
+        for reply in ("队列忙，启动失败", "已开始日常队列", "所有任务已成功完成"):
+            rec = scheduler._execute_task(task, _FakeRunner(reply=reply))
+            assert rec["status"] == "replied" and rec["result_status"] == "unverified"
+            assert rec["summary"] == reply
+            assert scheduler.load_runs()[0] == rec
+        scheduler.upsert_task({**task, "name": "改名后的日常"})
+        saved = scheduler.get_task("agent")
+        assert saved["last_status"] == "replied" and saved["last_result_status"] == "unverified"
+        assert saved["last_summary"] == reply
+        empty = scheduler._execute_task(task, _FakeRunner(reply=""))
+        assert empty["status"] == "empty" and empty["result_status"] == "unverified"
+        runner = _FakeRunner()
+        with mock.patch.object(runner, "run_scheduled", side_effect=TimeoutError("超时")):
+            error = scheduler._execute_task(task, runner)
+        assert error["status"] == "error" and error["result_status"] == "unverified"
+
+
+def test_schedule_result_status_for_briefing_empty_error_and_legacy():
+    with _isolated_sched_env():
+        legacy = {"task_id": "old", "status": "ok", "summary": "旧摘要"}
+        scheduler._record_run(legacy)
+        _, _, task = scheduler.upsert_task({"id": "brief", "name": "早报"})
+        rec = scheduler._execute_task(task, _FakeRunner())
+        assert rec["status"] == "ok" and rec["result_status"] == "generated"
+        assert scheduler.get_task("brief")["last_result_status"] == "generated"
+        empty = scheduler._execute_task(task, _FakeRunner(reply="  "))
+        assert empty["status"] == "empty" and empty["result_status"] == "failed"
+        runner = _FakeRunner()
+        with mock.patch.object(runner, "run_scheduled", side_effect=RuntimeError("连接中断")):
+            error = scheduler._execute_task(task, runner)
+        assert error["status"] == "error" and error["result_status"] == "failed"
+        assert scheduler.public_view()["runs"][-1] == legacy
+        assert scheduler.get_task("brief")["last_result_status"] == "failed"
 
 
 def test_briefing_multi_source_fault_tolerance():

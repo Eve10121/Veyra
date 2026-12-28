@@ -1,3 +1,116 @@
+/* 伙伴任务中心 */
+.task-center { width: min(100%, 780px); margin: 0 auto; padding-bottom: 32px; overflow-wrap: anywhere; }
+.task-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.task-center .task-row h2 { margin: 0 auto 0 0; font-size: 23px; }
+.task-setting { margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line); }
+.task-setting > div { flex: 1; min-width: 160px; font-size: 14px; }
+.task-setting small { display: block; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+.task-center .task-setting [aria-checked="true"] { color: var(--accent); border-color: currentColor; }
+.task-center button {
+  color: var(--text-soft);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+.task-center button:hover { background: var(--panel-hover); }
+.task-center button:disabled { opacity: .55; cursor: wait; }
+.task-tabs { margin: 18px 0; gap: 6px; }
+.task-tabs button { border-color: transparent; border-radius: 18px; }
+.task-center button[aria-pressed="true"], .task-center .task-primary {
+  background: var(--accent-fill, var(--accent));
+  color: var(--on-accent);
+}
+.task-center .task-stop, .task-state[data-state="failed"] { color: var(--bad); }
+.task-card {
+  margin-top: 14px;
+  padding: clamp(14px, 3vw, 22px);
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+}
+.task-title { flex: 1 1 180px; font-size: 16px; }
+.task-card small { color: var(--muted); margin-right: auto; font-size: 12px; }
+.task-card p, .task-center [role="status"] { color: var(--text-soft); font-size: 14px; line-height: 1.65; }
+.task-state { font-size: 13px; color: var(--muted); font-weight: 600; }
+.task-state::before { display: inline-block; content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin: 0 6px 1px 0; }
+.task-state[data-state="succeeded"] { color: var(--good); }
+.task-state[data-state="running"], .task-report summary { color: var(--accent); }
+.task-state:is([data-state="partial"], [data-state="needs_review"], [data-state="rejected"]) { color: var(--warn); }
+.task-run { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; font-size: 14px; }
+.task-reference { display: block; margin-top: 5px; }
+.task-reference code { font-size: 11px; user-select: all; }
+.task-game { margin: 18px 0; border-left: 2px solid var(--line); padding: 2px 0 2px 14px; }
+.task-game p { margin: 5px 0; }
+.task-game .task-row + .task-row { margin-top: 10px; }
+.task-center details.task-report { margin: 0; padding: 0; background: transparent; border: 0; box-shadow: none; }
+.task-center details.task-report summary { cursor: pointer; color: var(--accent); font-size: 13px; padding: 5px 0; }
+.task-report pre { white-space: pre-wrap; overflow: auto; max-height: 240px; background: var(--panel-hover); padding: 12px; border-radius: 10px; }
+.task-empty { color: var(--muted); text-align: center; padding: 44px 14px; }
+@media (max-width: 540px) {
+  .task-tabs button { padding: 7px; font-size: 12px; }
+  .task-card .task-row small { flex-basis: 100%; }
+}
+
+/* 在对话中固定显示当前委托，详情独立滚动，仍然能使用输入区。 */
+.task-center.plan-dock {
+  width: min(800px, calc(100% - 32px));
+  margin: 10px auto 0;
+  flex: 0 1 auto;
+  max-height: min(54vh, 540px);
+  overflow-y: auto;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+}
+.plan-dock[hidden] { display: none; }
+.plan-content { font-size: 14px; line-height: 1.55; min-width: 0; }
+.task-card .plan-content { margin-bottom: 14px; }
+.plan-content small { display: block; color: var(--muted); font-size: 12px; }
+.plan-content p { margin: 6px 0; }
+.plan-content [data-notice]:not(:empty), .plan-content .plan-missing { color: var(--bad); margin-top: 6px; }
+.plan-content [data-plan-do="dismiss"] { border: none; font-size: 18px; padding: 1px 6px; }
+.plan-next { margin-top: 8px; }
+.plan-next span { color: var(--text-soft); flex: 1 1 160px; }
+.plan-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(218px,100%),1fr)); gap: 0 14px; }
+.task-center .plan-editor label {
+  display: flex; flex-direction: column; align-items: stretch;
+  font-size: 13px; color: var(--muted); gap: 4px; margin: 10px 0; min-width: 0;
+}
+.task-center .plan-editor :is(input,select) {
+  box-sizing: border-box; padding: 8px 10px; min-width: 0; width: 100%; max-width: none;
+  border: 1px solid var(--line-strong); background: var(--panel-solid); color: var(--text);
+  border-radius: 9px; font: inherit; font-size: 14px;
+}
+.plan-editor :disabled { opacity: .65; }
+.plan-outline { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px,100%),1fr)); gap: 6px; margin: 10px 0 14px; }
+.plan-outline button { text-align: left; min-width: 0; background: var(--panel-hover); }
+.plan-outline button span { display: block; font-size: 12px; margin-top: 3px; color: var(--muted); }
+.plan-outline .is-missing { border-color: var(--warn); }
+.plan-outline .is-missing span { color: var(--warn); }
+.plan-dock .plan-save { position: sticky; bottom: -12px; padding: 10px 0; background: var(--panel-solid); border-top: 1px solid var(--line); }
+.plan-dock .plan-step { scroll-margin-bottom: 78px; }
+.plan-editor .task-row b { margin-right: auto; }
+.plan-step { border-top: 1px solid var(--line); margin: 14px 0; padding-top: 14px; }
+.plan-content details.plan-result {
+  margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel-hover); border: 1px solid var(--line);
+}
+.plan-content .plan-result summary { color: var(--accent); cursor: pointer; font-size: 13px; }
+.plan-result pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; }
+@media (max-width: 540px) {
+  .task-center.plan-dock { width: calc(100% - 20px); padding: 10px 12px; }
+  .task-center .plan-editor :is(input,select) { font-size: 16px; }
+  .plan-content .task-row { gap: 6px; }
+}
+
 /* 设置页：缓存卡片与危险操作 */
 .cache-card {
   max-width: 720px;

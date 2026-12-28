@@ -24,7 +24,7 @@ from ext_tools import ExtToolRegistry
 from services import extensions as ext_assets
 from services import kb_tools
 from services import mcp_hub
-from services import game_tools, schedule_tools
+from services import game_tools, schedule_tools, task_tools
 from services import memory_profile
 from services import narration
 from services import turn_guards as _turn_guards
@@ -102,6 +102,7 @@ def build_agent(settings, *, host=None) -> Agent:
     enable_game_daily_direct()
     gate_pre_actions()
     runtimes = ext_assets.load_runtimes()
+    runtimes = [*runtimes, *task_tools.active_runtimes()]
     try:
         runtimes = [*runtimes, *kb_tools.active_runtimes(settings)]
     except Exception:  # noqa: BLE001 - 知识库工具装配失败不能拖垮整个 Agent

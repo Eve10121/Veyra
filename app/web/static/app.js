@@ -653,8 +653,22 @@ if ('serviceWorker' in navigator) {
       setSkipSessionReload,
       getTtsMode: () => ttsMode,
       clearTypingRow,
-      handleBgTask: (ev) => handleBgTaskEvent(ev),
-      loadBgTasks: () => loadBgTasks(),
+      handleBgTask: (ev) => {
+        handleBgTaskEvent(ev);
+        if (ev.task?.kind === 'game_queue') void tasksPanel.onTask();
+      },
+      handleTaskCard: (ev) => void tasksPanel.onTask(ev),
+      resetTasks: () => {
+        tasksPanel.close();
+        syncBgTasks([]);
+        void loadBgTasks();
+        if (panelEl.dataset.panel === 'tasks') void tasksPanel.render();
+        else void tasksPanel.restore();
+      },
+      loadBgTasks: () => {
+        void tasksPanel.onTask();
+        return loadBgTasks();
+      },
       exitPickMode: () => exitPickMode(),
       getActiveKey: () => avatarKey || '',
     });
@@ -981,6 +995,7 @@ if ('serviceWorker' in navigator) {
   const renderVoice = P.voice ? P.voice(panelCtx) : noopPanel;
   const renderUsage = P.usage ? P.usage(panelCtx) : noopPanel;
   const gamesPanel = P.games ? P.games(panelCtx) : { render: noopPanel, stopPoll: noopPanel };
+  const tasksPanel = P.tasks(panelCtx);
   const renderGames = gamesPanel.render;
   const stopGamesPoll = gamesPanel.stopPoll;
   const renderExtensions = P.extensions ? P.extensions(panelCtx) : noopPanel;
@@ -1025,6 +1040,7 @@ if ('serviceWorker' in navigator) {
     memory: 'Veyra · 记忆',
     extensions: 'Veyra · 扩展',
     games: 'Veyra · 游戏',
+    tasks: 'Veyra · 任务',
     settings: 'Veyra · 设置',
     sessions: 'Veyra · 会话',
     'theater-chat': 'Veyra · 剧场对话',
@@ -1158,6 +1174,7 @@ if ('serviceWorker' in navigator) {
     }
     if (mobileBack) mobileBack.notePanel(name, Boolean(options && options.fromBack));
     stopGamesPoll();
+    tasksPanel.close();
     panelEl.dataset.panel = name;
     if (name !== 'theater-chat') panelEl.classList.remove('panel-theater-stage');
     document.title = PANEL_TITLES[name] || 'Veyra · 本地对话';
@@ -1166,6 +1183,7 @@ if ('serviceWorker' in navigator) {
       btn.classList.toggle('active', btn.dataset.panel === railTarget);
     });
     const chat = name === 'chat';
+    if (chat) void tasksPanel.restore();
     logEl.hidden = !chat;
     footerEl.hidden = !chat;
     panelEl.hidden = chat;
@@ -1200,6 +1218,7 @@ if ('serviceWorker' in navigator) {
     if (name === 'usage') return renderUsage();
     if (name === 'extensions') return renderExtensions();
     if (name === 'games') return renderGames();
+    if (name === 'tasks') return tasksPanel.render();
     if (name === 'settings') return renderSettings();
     if (name === 'persona') return renderPersona();
     if (name === 'memory') return renderMemory();

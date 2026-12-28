@@ -25,18 +25,22 @@ from services import cache_service
 from services import chat_media
 from services import extensions as ext_assets
 from services import game_lock
+from services import game_tasks
 from services import memory_profile
 from services import memory_recall
 from services import model_catalog
 from services import narration
 from services import onboarding
+from services import scheduler
 from services import session_mode
 from services import session_repair
+from services import task_plans, task_tools
 from services import tool_confirm as tool_confirm_service
 from services import usage as usage_service
 from services import versions as versions_service
 from services.agent_service import AgentService
 from services.event_bus import EventBus
+from services.task_store import TaskStore
 from services.hotkey import HotkeyMonitor
 from services.idle_watchdog import focus_window, window_titles
 from services.pet_controller import (
@@ -193,6 +197,7 @@ class Bridge:
         base_settings: Settings | None = None,
     ) -> None:
         self.sessions = sessions
+        self.task_store: TaskStore | None = None
         # settings / agent 的唯一持有者，热重载也在它里面（services/agent_service.py）
         self.agent_service = AgentService(base_settings or settings, settings, agent)
         self.loop = asyncio.new_event_loop()
@@ -239,6 +244,7 @@ class Bridge:
             emit=self.emit,
             publish_pet_bubble=self.publish_pet_bubble,
             quiet_left=self.pet_quiet_left,
+            get_task_store=lambda: self.task_store,
             run_extension_turn=lambda text, source, post_images=None: self._turn(
                 text, source=source, post_images=post_images
             ),
@@ -348,6 +354,10 @@ class Bridge:
         return self._events.listener_count()
 
     def emit(self, event: dict) -> None:
+        owner = game_tasks.notification_owner.get()
+        scheduled = scheduler.current_call.get()
+        if owner or scheduled:
+            event = {**event, "owner": owner or scheduled.owner}
         self._events.emit(event)
 
     def replay_since(self, last_seq: int) -> tuple[list[dict], bool]:
@@ -382,6 +392,7 @@ class Bridge:
         images: list[dict] | None = None,
         image_refs: list[dict] | None = None,
         display: str | None = None,
+        task_context: tuple[str, str, int] | None = None,
     ) -> tuple[bool, str]:
         if self._busy.locked():
             return False, "上一条还没说完，等我一会儿"
@@ -389,7 +400,7 @@ class Bridge:
         self._ready.wait(5)
         try:
             future = asyncio.run_coroutine_threadsafe(
-                self._turn(text, images=images, image_refs=image_refs, display=display),
+                self._turn(text, images=images, image_refs=image_refs, display=display, task_context=task_context),
                 self.loop,
             )
         except Exception:  # noqa: BLE001 - 排不进事件循环时别把锁留在手里
@@ -480,8 +491,12 @@ class Bridge:
         image_refs: list[dict] | None = None,
         display: str | None = None,
         post_images: list[bytes] | None = None,
+        task_context: tuple[str, str, int] | None = None,
     ) -> None:
-        conversation = self.sessions.get(self.active_key)
+        owner = game_tasks.notification_owner.get()
+        if owner and owner != self.active_key:
+            return
+        conversation = self.sessions.get(owner or self.active_key)
         stream_buf: list[str] = []
         mode_token = None
         narration_token = None
@@ -503,6 +518,14 @@ class Bridge:
                 "latest_seq": self._events.latest_seq(),
             }
         try:
+            note = ""
+            if task_context:
+                expected, tid, version = task_context
+                if expected != self.active_key:
+                    raise PermissionError("当前伙伴已切换")
+                manager = self.personal_tasks()
+                manager.next_step(tid, version, "")
+                note = manager.context(tid, version)
             # 「她该想起来时就替她翻旧账」：按人格隔离，挂在本会话上（只装一次）
             memory_recall.install(
                 conversation,
@@ -571,7 +594,7 @@ class Bridge:
                 text=text,
                 images=list(images or []),
                 channel="web",
-                extra_note=post_images_note(len(post_shots)),
+                extra_note=note or post_images_note(len(post_shots)),
             )
             self.emit({"type": "status", "state": "thinking"})
             self.note_pet_status("think")
@@ -686,7 +709,11 @@ class Bridge:
                 conversation.echo_pending = True
                 channel = WebChannel(self)
                 try:
-                    reply = await self.agent.turn(stim, channel, conversation)
+                    if source or conversation.key == DESKTOP_KEY:
+                        reply = await self.agent.turn(stim, channel, conversation)
+                    else:
+                        with task_tools.user_turn(self, conversation.key):
+                            reply = await self.agent.turn(stim, channel, conversation)
                 finally:
                     conversation.echo_pending = False
                 for raw_img in post_images or ():
@@ -1070,6 +1097,41 @@ class Bridge:
             entry["allow"] = bool(allow)
         entry["event"].set()
         return {"ok": True, "allow": bool(allow)}
+
+    def personal_tasks(self, *, manual_game: bool = False) -> task_plans.PersonalTasks:
+        """每次请求从宿主绑定人格，不接受页面或模型传入的 owner。"""
+        if self.task_store is None:
+            raise RuntimeError("伙伴任务存储尚未就绪")
+        call = scheduler.current_call.get()
+        owner = call.owner if call else self.active_key
+
+        def allowed(tool: str, target: str, rule_id: str | None) -> bool:
+            if self.active_key != owner and not call:
+                return False
+            if rule_id:
+                rule = scheduler.get_task(rule_id)
+                if not rule or rule["id"] != rule_id or rule["session_key"] != owner or not rule["enabled"]:
+                    return False
+                if tool == "game_queue_run" and not rule["allow_work_tools"]:
+                    return False
+            if tool == "game_queue_run":
+                # 游戏管家按钮与任务中心的明确点击沿用手动操作权限。对话与定时仍检查工作模式。
+                direct = manual_game and not call
+                if session_mode.is_chat() or (not direct and self.mode_of(owner) != session_mode.WORK):
+                    return False
+            if tool == "kb_read":
+                from services import kb_index
+
+                base = kb_index.get_base(target.partition(":")[0])
+                if not base or not base["enabled"] or base["scope"] not in ("global", owner):
+                    return False
+            tools = self.agent.tools
+            stim = Stimulus(session_key=owner, text="")
+            return tools.risk_of(tool) == "safe" and any(
+                schema["function"]["name"] == tool for schema in tools.schemas(stim)
+            )
+
+        return task_plans.PersonalTasks(self.task_store, owner, tool_allowed=allowed)
 
     # —— 高危工具人工确认闸门（HITL）——
     def _attach_tool_hooks(self, agent) -> None:

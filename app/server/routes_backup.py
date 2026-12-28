@@ -6,6 +6,7 @@ POST /api/backup/restore（恢复）。
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from urllib.parse import parse_qs, urlparse
 
 from .http import json_reply, read_json, send_bytes
@@ -59,18 +60,35 @@ def make_backup(handler) -> None:
 
 
 def restore_backup(handler) -> None:
+    from services import game_queue, scheduler
+
     backup = _service()
     backup_id = str(read_json(handler).get("id") or "").strip()
     if not backup_id:
         json_reply(handler, {"error": "要指定备份 id"}, 400)
         return
     try:
-        result = backup.restore(backup_id)
+        bridge = handler.bridge
+        with ExitStack() as stack:
+            if not bridge._busy.acquire(blocking=False):
+                raise RuntimeError("正在对话或执行任务，请等待结束再恢复")
+            stack.callback(bridge._busy.release)
+            stack.enter_context(game_queue.QUEUE.idle_for_restore())
+            store = bridge.task_store
+            if store is not None:
+                stack.enter_context(store.maintenance())
+            stack.enter_context(scheduler.idle_for_restore())
+            result = backup.restore(backup_id)
+            if result["tasks_restored"]:
+                bridge.emit({"type": "task_card", "action": "settings", "enabled": False})
     except FileNotFoundError:
         json_reply(handler, {"error": f"找不到备份 {backup_id}"}, 404)
         return
     except ValueError as exc:
         json_reply(handler, {"error": str(exc)}, 400)
+        return
+    except RuntimeError as exc:
+        json_reply(handler, {"error": str(exc)}, 409)
         return
     except OSError as exc:
         json_reply(handler, {"error": f"恢复失败：{exc}"}, 500)

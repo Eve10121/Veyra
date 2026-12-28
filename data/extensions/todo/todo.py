@@ -5,21 +5,26 @@ from __future__ import annotations
 import json
 import time
 
+from services import todo_store
+
 MAX_ITEMS = 200
+UNAVAILABLE = "待办清单暂时不可用，请检查 todos.json，原文件已保留。"
 
 
-def _load(ctx) -> list[dict]:
+def _load(ctx) -> list[dict] | None:
     try:
-        data = json.loads(ctx.path("todos.json").read_text(encoding="utf-8"))
+        return todo_store.read_items(ctx.data_dir) or []
     except (OSError, ValueError):
-        return []
-    return [item for item in data if isinstance(item, dict) and item.get("text")]
+        return None
 
 
 def _save(ctx, items: list[dict]) -> None:
-    ctx.path("todos.json").write_text(
+    path = ctx.path("todos.json")
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(
         json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    tmp.replace(path)
 
 
 def add(ctx, text: str = "") -> str:
@@ -27,6 +32,8 @@ def add(ctx, text: str = "") -> str:
     if not text:
         return "要记什么事？"
     items = _load(ctx)
+    if items is None:
+        return UNAVAILABLE
     if len(items) >= MAX_ITEMS:
         return f"待办已经 {len(items)} 条了，先清一清吧。"
     items.append({"text": text, "created": time.time()})
@@ -36,6 +43,8 @@ def add(ctx, text: str = "") -> str:
 
 def items(ctx) -> str:
     pending = _load(ctx)
+    if pending is None:
+        return UNAVAILABLE
     if not pending:
         return "待办是空的，挺轻松。"
     lines = [f"{index}. {item['text']}" for index, item in enumerate(pending, 1)]
@@ -44,6 +53,8 @@ def items(ctx) -> str:
 
 def done(ctx, number: str = "") -> str:
     pending = _load(ctx)
+    if pending is None:
+        return UNAVAILABLE
     try:
         index = int(str(number).strip().lstrip("#")) - 1
     except (TypeError, ValueError):

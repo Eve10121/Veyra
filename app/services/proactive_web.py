@@ -267,14 +267,16 @@ def _fact_ledger(raw: dict, now: datetime) -> dict:
     }
 
 
-def _due_facts(key: str, now: datetime) -> list[dict]:
+def _due_facts(key: str, now: datetime, task_store=None) -> list[dict]:
     """所有「快到期」的事实，越接近 TTL 越靠前。"""
-    from services import memory_profile
+    from services import memory_profile, task_followups
 
     ttl_map = getattr(memory_profile, "TTL_DAYS", {})
     now_ts = now.timestamp()
     out: list[dict] = []
-    for item in _facts_for(key):
+    facts = _facts_for(key)
+    covered = task_followups.fact_filter(task_store, key) if facts else None
+    for item in facts:
         if not isinstance(item, dict):
             continue
         slot = str(item.get("slot") or "")
@@ -295,12 +297,14 @@ def _due_facts(key: str, now: datetime) -> list[dict]:
         left = ttl - (now_ts - seen) / 86400.0
         if left < 0 or left > FACT_REMAINING_DAYS.get(slot, 0.0):
             continue
+        if covered and covered(item):
+            continue
         out.append({"slot": slot, "text": text, "left_days": round(left, 1)})
     out.sort(key=lambda fact: fact["left_days"])
     return out
 
 
-def fact_tick(key: str, now: datetime | None = None, quiet_left: float = 0.0) -> dict | None:
+def fact_tick(key: str, now: datetime | None = None, quiet_left: float = 0.0, *, task_store=None) -> dict | None:
     """该不该为「快到期的事实」开口：返回 {slot,text,left_days} 或 None（不改状态）。
 
     纯函数：同一个输入永远同一个答案，测试直接打这里。
@@ -327,7 +331,7 @@ def fact_tick(key: str, now: datetime | None = None, quiet_left: float = 0.0) ->
         str(last.get("text") or ""),
         time.time() - float(last.get("ts") or 0) < FACT_COOLDOWN_DAYS * 86400,
     )
-    for fact in _due_facts(key, now):
+    for fact in _due_facts(key, now, task_store):
         if cooling[1] and fact["text"] == cooling[0]:
             continue  # 同一条两周内不重复提，换下一条
         return fact

@@ -233,7 +233,8 @@ def events(handler) -> None:
                     seq = 0
                 if seq > 0 and seq <= last_sent:
                     continue
-                _write(_sse_frame(event))
+                if not event.get("owner") or event["owner"] == getattr(bridge, "active_key", ""):
+                    _write(_sse_frame(event))
                 if seq > last_sent:
                     last_sent = seq
         while True:
@@ -248,7 +249,8 @@ def events(handler) -> None:
                 seq = 0
             if seq > 0 and seq <= last_sent:
                 continue
-            _write(_sse_frame(event))
+            if not event.get("owner") or event["owner"] == getattr(bridge, "active_key", ""):
+                _write(_sse_frame(event))
             if seq > last_sent:
                 last_sent = seq
     except (BrokenPipeError, ConnectionResetError, OSError):
@@ -281,7 +283,8 @@ def turn_state(handler) -> None:
 
 
 def bg_task_list(handler) -> None:
-    json_reply(handler, {"ok": True, "tasks": bg_tasks.list_active()})
+    owner = getattr(handler.bridge, "active_key", "")
+    json_reply(handler, {"ok": True, "tasks": bg_tasks.list_active(owner=owner)})
 
 
 def bg_task_action(handler) -> None:
@@ -292,7 +295,8 @@ def bg_task_action(handler) -> None:
         handler.send_error(404)
         return
     task_id = unquote(path[len(prefix) : -len(suffix)].strip("/"))
-    ok, message = bg_tasks.stop(task_id)
+    owner = getattr(handler.bridge, "active_key", "")
+    ok, message = bg_tasks.stop(task_id, owner=owner)
     if ok:
         status = 200
     elif "没有这个" in message or "缺少" in message:
@@ -301,7 +305,7 @@ def bg_task_action(handler) -> None:
         status = 409
     json_reply(
         handler,
-        {"ok": ok, "message": message, "tasks": bg_tasks.list_active()},
+        {"ok": ok, "message": message, "tasks": bg_tasks.list_active(owner=owner)},
         status,
     )
 

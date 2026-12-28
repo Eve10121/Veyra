@@ -28,10 +28,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from paths import ASSETS_DIR, CONFIG_DIR, DATA_DIR, GAMES_DIR
+from services import bg_tasks
 from services import emulator_boot
 from services import extensions as ext_assets
 from services import game_lock
 from services import game_reports
+from services import game_tasks
+from services import scheduler
+from services.task_store import TaskStore
 
 logger = logging.getLogger("game_queue")
 
@@ -1912,6 +1916,10 @@ class GameQueueManager:
         self._current_name = ""
         self._pending_ids: list[str] = []
         self._default_proactive: Any = None
+        self._default_bridge: Any = None
+        self._execution: game_tasks.GameExecution | None = None
+        self._queue_owner = ""
+        self._bg_id = ""
         self._completed_ids: list[str] = []
         self._failed_ids: list[str] = []
         self._skipped_ids: list[str] = []
@@ -1936,6 +1944,9 @@ class GameQueueManager:
         force: bool = False,
         proactive: Any = None,
         sync: bool = False,
+        source: str = "chat",
+        retry: game_tasks.Retry | None = None,
+        plan_game: game_tasks.PlanGame | None = None,
     ) -> tuple[bool, str]:
         cat = catalog_map(self._catalog_dir)
         state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
@@ -1945,25 +1956,47 @@ class GameQueueManager:
         turn_id = game_lock.current_turn_id()
 
         with self._lock:
-            if self._running:
-                return False, f"日常队列正在运行（当前：{self._current_name or self._current_id}）。"
-
-            # 检查是否有外部进程已占用游戏锁
-            lock_info = game_lock.current()
-            lock_pid = int(lock_info.get("pid") or 0)
-            if lock_pid and game_lock.alive(lock_pid):
-                holder = str(lock_info.get("game") or "未知游戏")
-                return False, f"当前已有游戏脚本在运行（{holder}，pid={lock_pid}），请等它结束或先停止。"
+            bridge = self._default_bridge
+            manager = None
+            manual_owner = ""
+            store = getattr(bridge, "task_store", False)
+            if not sync and isinstance(store, TaskStore):
+                if store.settings()["enabled"]:
+                    manager = bridge.personal_tasks(manual_game=source in ("manager", "retry"))
+                elif retry or plan_game or scheduler.current_call.get():
+                    return False, "伙伴委托已关闭，不能执行委托、重试或定时队列。"
+                else:
+                    # 原聊天和游戏管家仍可手动启动，保留人格隔离，不创建委托或授权。
+                    manual_owner = bridge.active_key
+            elif retry or plan_game or (not sync and store is None):
+                return False, "任务存储尚未就绪，未启动队列。"
 
             targets: list[str] = []
             already_done: list[str] = []
             all_mf = _all_manifests(state, cat)
             mf_by_id = {m["id"]: m for m in all_mf}
+
+            def reject(reason: str, *, skipped: bool = False) -> tuple[bool, str]:
+                if manager and not plan_game:
+                    try:
+                        names = {gid: mf_by_id[gid]["name"] for gid in targets + already_done}
+                        manager.begin_queue(names, source=source, rejection=reason, skipped=skipped)
+                    except (PermissionError, ValueError) as exc:
+                        return False, str(exc)
+                return False, reason
+
+            if retry:
+                games = manager.retry_games(retry)
+                force = False
+            if plan_game:
+                games = [manager.next_step(plan_game.task_id, plan_game.version, "game_queue_run")["target"]]
+                force = False
+
             if games:
                 for raw in games:
                     gid = resolve_game_id(raw, all_mf)
                     if not gid or gid not in state["games"]:
-                        return False, f"未在管家中添加游戏：{raw}"
+                        return reject(f"未在管家中添加游戏：{raw}")
                     if gid in targets:
                         continue
                     entry = state["games"][gid]
@@ -1982,8 +2015,16 @@ class GameQueueManager:
 
             if not targets:
                 if already_done:
-                    return False, f"今日（{today}）队列里的游戏已全部完成，无需重复运行。"
-                return False, "队列里没有勾选待执行的游戏。"
+                    return reject(f"今日（{today}）队列里的游戏已全部完成，无需重复运行。", skipped=True)
+                return reject("队列里没有勾选待执行的游戏。")
+
+            if self._running:
+                return reject("日常队列正在运行，请等待收尾。")
+            lock_info = game_lock.current()
+            lock_pid = int(lock_info.get("pid") or 0)
+            if lock_pid and game_lock.alive(lock_pid):
+                holder = str(lock_info.get("game") or "未知游戏")
+                return reject(f"当前已有游戏脚本在运行（{holder}，pid={lock_pid}），请等它结束或先停止。")
 
             # 同回合防重入：本回合已经真实执行过的游戏，绝不绕道队列再启动一遍
             blocked_messages: list[str] = []
@@ -1994,8 +2035,24 @@ class GameQueueManager:
                 if blocked and blocked not in blocked_messages:
                     blocked_messages.append(blocked)
             if blocked_messages:
-                return False, "\n".join(blocked_messages)
+                return reject("\n".join(blocked_messages))
 
+            execution = None
+            if manager:
+                try:
+                    names = {gid: mf_by_id[gid]["name"] for gid in targets}
+                    if plan_game:
+                        execution = manager.begin_game_step(plan_game, names)
+                    else:
+                        execution = manager.begin_queue(names, source=source, retry=retry)
+                except PermissionError as exc:
+                    return reject(str(exc))
+                except ValueError as exc:
+                    return False, str(exc)
+            self._execution = execution
+            self._queue_owner = execution.owner if execution else manual_owner
+            self._queue_token = token = object()
+            self._bg_id = ""
             self._stop_event.clear()
             self._skip_event.clear()
             self._running = True
@@ -2009,51 +2066,113 @@ class GameQueueManager:
             self._live_logs.clear()
             self._last_summary = ""
 
-        effective_proactive = proactive if proactive is not None else self._default_proactive
+            effective_proactive = proactive if proactive is not None else self._default_proactive
+
         if sync:
             self._run_loop(targets, proactive=effective_proactive)
             return True, self._last_summary or "队列执行完成。"
 
+        names = [mf_by_id[g]["name"] for g in targets]
+
+        def cancel_current():
+            with self._lock:
+                if self._running and self._queue_token is token:
+                    return self.stop()
+                return False, "这次队列已经结束。"
+
+        task_id = bg_tasks.register_external(
+            "game_queue",
+            f"日常队列（{' / '.join(names)}）",
+            game=targets[0] if len(targets) == 1 else "",
+            cancel_fn=(lambda: self.stop(run_id=execution.run_id)) if execution else cancel_current,
+            bridge=bridge,
+            owner=self._queue_owner,
+            run_id=execution.run_id if execution else "",
+        )
         worker = threading.Thread(
             target=self._run_loop_with_turn,
-            args=(turn_id, targets),
-            kwargs={"proactive": effective_proactive},
+            args=(turn_id, targets, task_id),
+            kwargs={"proactive": effective_proactive, "execution": execution},
             name="game-queue-worker",
             daemon=True,
         )
         with self._lock:
             self._worker = worker
-        worker.start()
-        names = "、".join(mf_by_id[g]["name"] for g in targets if g in mf_by_id)
-        return True, f"已开始日常队列（共 {len(targets)} 款：{names}）。"
+            self._bg_id = task_id
+            if execution and self._stop_event.is_set():
+                bg_tasks.update(task_id, "已请求停止，等待队列收尾", stopping=True)
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            with self._lock:
+                self._running = False
+                self._pending_ids = []
+                self._worker = None
+                self._execution = None
+            message = f"日常队列启动失败：{exc}"
+            if execution:
+                execution.finish(error=message, not_started=True)
+            bg_tasks.finish_external(task_id, ok=False, summary=message)
+            return False, message
+        return True, f"已开始日常队列（共 {len(targets)} 款：{'、'.join(names)}）。"
 
-    def set_default_proactive(self, proactive: Any) -> None:
-        """注册默认的主动回报通道，使对话工具触发的队列跑完也能发战报和截图。"""
+    def set_default_proactive(self, proactive: Any, *, bridge: Any = None) -> None:
+        """为对话工具和游戏管家共用的队列绑定战报与后台任务事件通道。"""
         with self._lock:
             self._default_proactive = proactive
+            self._default_bridge = bridge
 
     def is_running(self) -> bool:
         with self._lock:
             return self._running
 
+    @contextmanager
+    def idle_for_restore(self):
+        with self._lock:
+            if self._running:
+                raise RuntimeError("日常队列正在运行，请等待结束或停止后再恢复")
+            yield
+
     def run_single(self, game_id: str, *, force: bool = True, proactive: Any = None, sync: bool = False) -> tuple[bool, str]:
-        return self.start([game_id], force=force, proactive=proactive, sync=sync)
+        return self.start([game_id], force=force, proactive=proactive, sync=sync, source="manager")
+
+    def visible(self) -> bool:
+        return not self._queue_owner or self._queue_owner == self.active_owner()
+
+    def active_owner(self) -> str:
+        call = scheduler.current_call.get()
+        if call:
+            return call.owner
+        return getattr(self._default_bridge, "active_key", "") or ""
+
+    @property
+    def reports_dir(self) -> Path | None:
+        return self._reports_dir
 
     def skip_current(self) -> tuple[bool, str]:
         with self._lock:
-            if not self._running:
+            if not self._running or not self.visible():
                 return False, "当前没有运行中的队列。"
             cur = self._current_name or self._current_id or "当前游戏"
             self._skip_event.set()
-        self._kill_active_lock_process()
+            self._kill_active_lock_process()
         return True, f"已请求跳过 {cur}，将自动继续下一款。"
 
-    def stop(self) -> tuple[bool, str]:
+    def stop(self, *, run_id: str = "") -> tuple[bool, str]:
         with self._lock:
+            if run_id and (not self._execution or self._execution.run_id != run_id):
+                return False, "这次队列已经结束。"
+            if self._running and not self.visible():
+                return False, "当前人格没有运行中的队列。"
+            if self._running and self._stop_event.is_set():
+                return True, "已请求停止，等待队列收尾"
             was_running = self._running
+            if self._execution:
+                self._execution.request_stop()
+                bg_tasks.update(self._bg_id, "已请求停止，等待队列收尾", stopping=True)
             self._stop_event.set()
             self._skip_event.set()
-        killed_msg = self._kill_active_lock_process()
+            killed_msg = self._kill_active_lock_process()
         if was_running:
             return True, f"已发出停止队列信号。{killed_msg}".strip()
         if killed_msg:
@@ -2075,21 +2194,31 @@ class GameQueueManager:
         return ""
 
     def _run_loop_with_turn(
-        self, turn_id: str, targets: list[str], *, proactive: Any = None
+        self, turn_id: str, targets: list[str], task_id: str, *, proactive: Any = None,
+        execution: game_tasks.GameExecution | None = None,
     ) -> None:
         """把发起回合的 ID 带进后台队列线程（ContextVar 不会自动跨线程）。"""
         token = game_lock.set_turn_id(turn_id) if turn_id else None
+        owner_token = game_tasks.notification_owner.set(self._queue_owner)
         try:
-            self._run_loop(targets, proactive=proactive)
+            self._run_loop(targets, proactive=proactive, task_id=task_id, execution=execution)
         finally:
+            game_tasks.notification_owner.reset(owner_token)
             if token is not None:
                 game_lock.reset_turn_id(token)
 
-    def _run_loop(self, targets: list[str], *, proactive: Any = None) -> None:
-        cat = catalog_map(self._catalog_dir)
+    def _run_loop(self, targets: list[str], *, proactive: Any = None, task_id: str = "",
+                  execution: game_tasks.GameExecution | None = None) -> None:
         run_summaries: list[str] = []
         notified_count = 0
+        failure = ""
+        owner = self._queue_owner
+
+        def can_notify() -> bool:
+            return proactive is not None and (not owner or self._default_bridge.active_key == owner)
+
         try:
+            cat = catalog_map(self._catalog_dir)
             for idx, gid in enumerate(targets):
                 if self._stop_event.is_set():
                     break
@@ -2101,16 +2230,21 @@ class GameQueueManager:
                 bdate = business_date(now=self._now(), reset_hour=state["reset_hour"])
 
                 with self._lock:
+                    if self._stop_event.is_set():
+                        break
                     self._skip_event.clear()
                     self._current_id = gid
                     self._current_name = manifest["name"]
                     self._pending_ids = list(targets[idx + 1 :])
                     self._live_logs.clear()
-
+                    if execution:
+                        execution.start_item(gid)
+                    if task_id:
+                        bg_tasks.update(task_id, f"正在执行 {idx + 1}/{len(targets)}：{manifest['name']}")
                 start_dt = self._now()
                 started_epoch = time.time()
                 t0 = time.monotonic()
-                if proactive is not None and not _should_use_extension_adapter(manifest, entry):
+                if can_notify() and not _should_use_extension_adapter(manifest, entry):
                     self._emit_event(
                         proactive,
                         f"开始跑 {manifest['name']}，跑完我把结果和截图发给你",
@@ -2142,7 +2276,7 @@ class GameQueueManager:
                     "missing_cli_exe",
                     "reentry_blocked",
                 )
-                if proactive is not None and not is_preflight_skip:
+                if can_notify() and not is_preflight_skip:
                     shot = _collect_game_screenshot(manifest, entry, started_epoch)
 
                 if state.get("auto_cleanup", True):
@@ -2169,9 +2303,11 @@ class GameQueueManager:
                     except Exception:  # noqa: BLE001 - 收尾异常绝不影响战报与下一款游戏
                         logger.debug("执行自动收尾回调异常（%s）", gid, exc_info=True)
 
-                game_reports.save_report(
+                report_path = game_reports.save_report(
                     {
                         "game_id": gid,
+                        "run_id": execution.run_id if execution else "",
+                        "owner": owner,
                         "name": manifest["name"],
                         "business_date": bdate,
                         "started_at": start_dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -2186,6 +2322,8 @@ class GameQueueManager:
                     now=end_dt,
                     base_dir=self._reports_dir,
                 )
+                if execution:
+                    execution.save_item(gid, report_path)
 
                 with self._lock:
                     dur = _format_duration(elapsed)
@@ -2206,7 +2344,7 @@ class GameQueueManager:
                     )
 
                 # 每跑完一款游戏立刻回报结果并附上该游戏截图，不必等整条队列结束
-                if proactive is not None:
+                if can_notify():
                     remaining = len(targets) - idx - 1
                     item_msg = (
                         f"{item_summary}（队列还剩 {remaining} 款）"
@@ -2219,21 +2357,42 @@ class GameQueueManager:
                         images=[shot] if shot else None,
                     )
                     notified_count += 1
+        except Exception as exc:
+            if not execution:
+                raise
+            failure = f"日常队列中断：{exc}"
+            logger.exception("日常队列中断 %s", execution.run_id)
         finally:
             with self._lock:
                 done_cnt = len(self._completed_ids)
                 fail_cnt = len(self._failed_ids)
                 stopped = self._stop_event.is_set()
+                if execution:
+                    try:
+                        execution.finish(stopped=stopped, error=failure)
+                    except Exception:
+                        logger.exception("队列结果未能写入，留待重启核对 %s", execution.run_id)
+                        failure = "队列记录写入失败，请核对战报"
+                    self._execution = None
                 self._running = False
                 self._current_id = ""
                 self._current_name = ""
                 self._pending_ids = []
                 prefix = "日常队列已手动停止" if stopped else "日常队列已跑完"
+                if failure:
+                    prefix = failure
                 detail = "；".join(run_summaries) if run_summaries else "无执行项"
                 self._last_summary = f"{prefix}（成功 {done_cnt}，失败 {fail_cnt}）：{detail}"
                 summary_text = self._last_summary
+            if task_id:
+                bg_tasks.finish_external(
+                    task_id,
+                    ok=not failure and done_cnt == len(targets),
+                    summary=summary_text,
+                    status="stopped" if stopped else "finished",
+                )
 
-        if proactive is not None:
+        if can_notify():
             if notified_count == 0:
                 self._notify_proactive(proactive, summary_text)
             elif notified_count > 1 or stopped:
@@ -2317,15 +2476,16 @@ class GameQueueManager:
                     done_today += 1
 
         with self._lock:
+            visible = self.visible()
             return {
-                "running": self._running,
-                "current_id": self._current_id,
-                "current_name": self._current_name,
-                "pending_ids": list(self._pending_ids),
-                "completed_ids": list(self._completed_ids),
-                "failed_ids": list(self._failed_ids),
-                "skipped_ids": list(self._skipped_ids),
-                "started_at": self._started_at,
+                "running": visible and self._running,
+                "current_id": self._current_id if visible else "",
+                "current_name": self._current_name if visible else "",
+                "pending_ids": list(self._pending_ids) if visible else [],
+                "completed_ids": list(self._completed_ids) if visible else [],
+                "failed_ids": list(self._failed_ids) if visible else [],
+                "skipped_ids": list(self._skipped_ids) if visible else [],
+                "started_at": self._started_at if visible else "",
                 "business_date": today,
                 "reset_hour": state["reset_hour"],
                 "auto_scanned": bool(state.get("auto_scanned", False)),
@@ -2333,8 +2493,8 @@ class GameQueueManager:
                 "auto_close": bool(state.get("auto_cleanup", True)),
                 "done_today": done_today,
                 "total_in_queue": total_in_queue,
-                "live_logs": list(self._live_logs),
-                "last_summary": self._last_summary,
+                "live_logs": list(self._live_logs) if visible else [],
+                "last_summary": self._last_summary if visible else "",
             }
 
     def catalog_view(self) -> list[dict[str, Any]]:
@@ -2376,7 +2536,7 @@ class GameQueueManager:
         cat = catalog_map(self._catalog_dir)
         state = load_state(state_file=self._state_file, catalog_dir=self._catalog_dir)
         today = business_date(now=self._now(), reset_hour=state["reset_hour"])
-        latest_reports = game_reports.latest_by_game(base_dir=self._reports_dir)
+        latest_reports = game_reports.latest_by_game(base_dir=self._reports_dir, owner=self.active_owner())
 
         try:
             ext_map = {ext.name: ext for ext in ext_assets.discover() if ext.game}
@@ -2389,7 +2549,9 @@ class GameQueueManager:
         lock_holder = str(lock_info.get("game") or "") if lock_alive else ""
 
         with self._lock:
-            q_running = self._running
+            q_running = self._running and self.visible()
+            if self._running and not q_running:
+                lock_alive = False
             q_current = self._current_id
 
         items: list[dict[str, Any]] = []

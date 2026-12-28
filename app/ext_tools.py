@@ -122,6 +122,10 @@ class ExtToolRegistry(ToolRegistry):
         if name in (getattr(runtime, "hide_tools", None) or ()):
             logger.debug("扩展工具 %s 被 manifest 的 hide_tools 隐藏", name)
             return False
+        if name in ("task_create", "task_query"):
+            from services import task_tools
+
+            return task_tools.available()
         if name in ("kb_search", "kb_read"):
             try:
                 from services import kb_index, memory_profile

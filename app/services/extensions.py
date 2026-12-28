@@ -425,6 +425,15 @@ def _write_state(state: dict[str, dict]) -> None:
     os.replace(tmp, STATE_FILE)
 
 
+def is_enabled(name: str) -> bool:
+    """只读扩展开关，不加载扩展代码。"""
+    return bool(_read_state().get(name, {}).get("enabled"))
+
+
+def extension_data_dir(name: str) -> Path:
+    return EXT_DIR / name / "data"
+
+
 def set_enabled(name: str, enabled: bool) -> None:
     state = _read_state()
     entry = state.setdefault(name, {"enabled": False, "config": {}})
@@ -646,7 +655,7 @@ def load_runtimes() -> list[ExtensionRuntime]:
             env_prompt=ext.env_prompt,
             config=ext.config,
             config_spec=ext.config_spec,
-            data_dir=folder / "data",
+            data_dir=extension_data_dir(ext.name),
         )
         for item in ext.tools:
             name = str(item.get("name") or "")

@@ -265,6 +265,7 @@ python tools/smoke-chat.py
 | 文件 | 是什么 |
 |---|---|
 | [docs/使用说明.md](docs/使用说明.md) | 给使用者的完整手册 |
+| [伙伴委托 · 七天试用](docs/PERSONAL-AGENT-TRIAL.md) | 跨天跟进、游戏日常、关闭与恢复、试用记录表 |
 | [docs/DOCGEN.md](docs/DOCGEN.md) | 让她写 Word：标记语法、套模板、保存目录、**来源闸**、搜索三层链 |
 | [docs/UI-CODE-MAP.md](docs/UI-CODE-MAP.md) | 前端改动定位表（含 🔒「不能换的行」） |
 | [docs/UI-BUTTON-BUBBLE.md](docs/UI-BUTTON-BUBBLE.md) | 只改按钮/气泡时的属性对照表 |

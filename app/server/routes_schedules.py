@@ -21,8 +21,15 @@ def _runner_of(handler):
     return getattr(bridge, "_proactive", None) if bridge is not None else None
 
 
+def _view(handler, changed=None):
+    view = scheduler.public_view(owner=getattr(handler.bridge, "active_key", None))
+    if changed is not None:
+        view["task"] = next((t for t in view["tasks"] if t["id"] == changed["id"]), None)
+    return view
+
+
 def list_schedules(handler) -> None:
-    json_reply(handler, {"ok": True, **scheduler.public_view()})
+    json_reply(handler, {"ok": True, **_view(handler)})
 
 
 def save_schedule(handler) -> None:
@@ -31,7 +38,7 @@ def save_schedule(handler) -> None:
     if not ok or task is None:
         json_reply(handler, {"ok": False, "error": error or "保存失败"}, 400)
         return
-    json_reply(handler, {"ok": True, "task": task, **scheduler.public_view()})
+    json_reply(handler, {"ok": True, **_view(handler, task)})
 
 
 def _segment(handler) -> tuple[str, str]:
@@ -55,7 +62,7 @@ def schedule_action(handler) -> None:
         if not ok:
             json_reply(handler, {"ok": False, "error": error}, 404)
             return
-        json_reply(handler, {"ok": True, "removed": task_id, **scheduler.public_view()})
+        json_reply(handler, {"ok": True, "removed": task_id, **_view(handler)})
 
     elif method == "POST" and action == "toggle":
         payload = read_json(handler)
@@ -63,7 +70,7 @@ def schedule_action(handler) -> None:
         if not ok or task is None:
             json_reply(handler, {"ok": False, "error": error}, 404)
             return
-        json_reply(handler, {"ok": True, "task": task, **scheduler.public_view()})
+        json_reply(handler, {"ok": True, **_view(handler, task)})
 
     elif method == "POST" and action == "run":
         ok, error = scheduler.run_now_async(task_id, _runner_of(handler))
@@ -71,7 +78,7 @@ def schedule_action(handler) -> None:
             status = 404 if "找不到" in error else 409
             json_reply(handler, {"ok": False, "error": error}, status)
             return
-        json_reply(handler, {"ok": True, "started": task_id, **scheduler.public_view()})
+        json_reply(handler, {"ok": True, "started": task_id, **_view(handler)})
 
     else:
         json_reply(handler, {"ok": False, "error": "不认识的操作"}, 404)
