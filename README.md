@@ -68,7 +68,7 @@ docker compose up -d --build
 docker run -d --name veyra -p 8765:8765 -v "$PWD/data:/app/data" ghcr.io/eve10121/veyra:latest
 ```
 
-> GHCR 镜像随每个 `v*` tag 发布。可指定版本（如 `ghcr.io/eve10121/veyra:v0.4.19`），也可使用 `:latest`。
+> GHCR 镜像随每个 `v*` tag 发布。可指定版本（如 `ghcr.io/eve10121/veyra:0.5`），也可使用 `:latest`。
 
 ### 构建 Windows 分发包
 
