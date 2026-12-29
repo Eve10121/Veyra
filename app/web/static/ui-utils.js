@@ -36,9 +36,9 @@
     return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
   }
 
-  // 备份列表里的时间：今天 / 昨天只给时分，今年给「11月20日 15:19」，跨年才带年份。
+  // 今天 / 昨天只给时分，今年给「11月20日 15:19」，跨年时聊天仍保留时分。
   // `now` 可以传（Date 或毫秒），测试用；不传就是现在。
-  function fmtWhen(ts, now) {
+  function fmtWhen(ts, now, keepClock = false) {
     const n = Number(ts);
     if (!n) return '—';
     const when = new Date(n * 1000);
@@ -47,12 +47,13 @@
     const clock = pad(when.getHours()) + ':' + pad(when.getMinutes());
     const sameDay = (a, b) => a.toDateString() === b.toDateString();
     if (sameDay(when, current)) return '今天 ' + clock;
-    const yesterday = new Date(current.getTime() - 86400000);
+    const yesterday = new Date(current.getFullYear(), current.getMonth(), current.getDate() - 1);
     if (sameDay(when, yesterday)) return '昨天 ' + clock;
     if (when.getFullYear() === current.getFullYear()) {
       return (when.getMonth() + 1) + '月' + when.getDate() + '日 ' + clock;
     }
-    return when.getFullYear() + '-' + pad(when.getMonth() + 1) + '-' + pad(when.getDate());
+    const date = when.getFullYear() + '-' + pad(when.getMonth() + 1) + '-' + pad(when.getDate());
+    return keepClock ? date + ' ' + clock : date;
   }
 
   // 语言包命中：先精确匹配（去掉首尾空白），再按 patterns 依次试正则。

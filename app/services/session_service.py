@@ -70,19 +70,16 @@ def format_history(conversation) -> list[dict]:
         if not isinstance(content, str):
             continue
         role = turn.get("role", "assistant")
+        entry = {"id": index, "role": role}
+        if turn.get("at"):
+            entry["at"] = turn["at"]
         if role == "user" and content.startswith("（事件·"):
             source = content[4:].split("）", 1)[0]
-            items.append(
-                {"id": index, "role": "event", "source": source, "text": content}
-            )
+            items.append({**entry, "role": "event", "source": source, "text": content})
             continue
-        entry = {
-            "id": index,
-            "role": role,
-            "text": session_repair.strip_emotion(
-                turn.get("display") or doc_turn.display_for(content)
-            ),
-        }
+        entry["text"] = session_repair.strip_emotion(
+            turn.get("display") or doc_turn.display_for(content)
+        )
         if turn.get("display_only"):
             entry["display_only"] = True
         if turn.get("emotion"):

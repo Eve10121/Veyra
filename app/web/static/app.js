@@ -630,7 +630,7 @@ if ('serviceWorker' in navigator) {
       showToolConfirm: (ev) => showToolConfirm(ev),
       resolveToolConfirm: (id, decision) => resolveToolConfirm(id, decision),
       addRow: (role, text, opts) => addRow(role, text, opts),
-      addSystemNote: (source, text) => addSystemNote(source, text),
+      addSystemNote,
       clearStreamRow: () => clearStreamRow(),
       setBusy: (on) => setBusy(on),
       showTyping: (on, doing) => showTyping(on, doing),

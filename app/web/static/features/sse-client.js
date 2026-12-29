@@ -132,14 +132,14 @@
         // 在别的窗口/手机里根本不存在，只能看到她的回复。
         // 本页刚发的那条已经画过了（pendingLocalUser），跳过，别画两遍。
         if (ev.text && ev.text !== getPendingLocalUser()) {
-          addRow('user', ev.text, { images: ev.images || [] });
+          addRow('user', ev.text, { images: ev.images || [], at: ev.at });
         }
         setPendingLocalUser('');
         return;
       }
       if (ev.type === 'event') {
         // 扩展事件（到点提醒等）：单独一行，再等她用自己的口吻回
-        addSystemNote(ev.source || '扩展', ev.text || '');
+        addSystemNote(ev.source || '扩展', ev.text || '', ev.at);
         return;
       }
       if (ev.type === 'task_card') {
@@ -218,7 +218,7 @@
         return;
       }
       if (ev.type === 'image') {
-        addRow('bot', '', { image: ev.url || ev.data });
+        addRow('bot', '', { image: ev.url || ev.data, at: ev.at });
         return;
       }
       if (ev.type === 'reply') {
@@ -228,6 +228,7 @@
         showTyping(false);
         setBusy(false);
         addRow('bot', ev.text || '', {
+          at: ev.at,
           actions: ev.actions,
           steps: stepsToShow,
           elapsed: ev.elapsed,
@@ -257,7 +258,7 @@
         showTyping(false);
         setBusy(false);
         if ((ev.text || '').trim()) {
-          addRow('bot', ev.text, { cancelled: true, steps: stepsToShow });
+          addRow('bot', ev.text, { cancelled: true, steps: stepsToShow, at: ev.at });
         } else {
           addSystemNote('系统', '已停止生成');
           refreshTurnActions();

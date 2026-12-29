@@ -46,6 +46,7 @@ check('今天', UIT.fmtWhen(at(2026, 10, 22, 9, 5), now), '今天 09:05');
 check('昨天', UIT.fmtWhen(at(2026, 10, 21, 23, 59), now), '昨天 23:59');
 check('今年其它日子', UIT.fmtWhen(at(2026, 2, 5, 10, 0), now), '3月5日 10:00');
 check('跨年只给日期', UIT.fmtWhen(at(2025, 11, 1, 8, 30), now), '2025-12-01');
+check('聊天跨年仍显示时分', UIT.fmtWhen(at(2025, 11, 1, 8, 30), now, true), '2025-12-01 08:30');
 check('补零：9:5 → 09:05', UIT.fmtWhen(at(2026, 10, 22, 9, 5), now), '今天 09:05');
 
 // —— i18nLookup：语言包命中 ——

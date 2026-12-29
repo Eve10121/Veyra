@@ -39,6 +39,16 @@ main::-webkit-scrollbar-thumb:hover,
   background-clip: content-box;
 }
 
+#log > .chat-time {
+  display: block;
+  margin: 0 auto 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 /* 消息行容器（限制最大阅读宽度并居中，解决宽屏拉扯感） */
 .row {
   display: flex;

@@ -135,7 +135,7 @@ class Conversation:
             else:  # pragma: no cover - 没有可删的了，理论上到不了
                 break
 
-    def add_user(self, content: str) -> None:
+    def add_user(self, content: str, *, at: int | None = None) -> None:
         # 内核那一份：宿主已经在收到消息时记过同样的内容了，跳过（见 echo_pending）。
         # 内容对不上就照常记 —— 宁可多一条，也别把主人说的话弄丢。
         if self.echo_pending:
@@ -147,18 +147,18 @@ class Conversation:
                 and str(last.get("content") or "") == str(content or "")
             ):
                 return
-        self.turns.append({"role": "user", "content": content})
+        self.turns.append({"role": "user", "content": content, "at": at or int(time.time())})
         self.last_active = time.monotonic()
         self._trim()
         self._notify()
 
     def add_assistant(self, content: str) -> None:
-        self.turns.append({"role": "assistant", "content": content})
+        self.turns.append({"role": "assistant", "content": content, "at": int(time.time())})
         self.last_active = time.monotonic()
         self._trim()
         self._notify()
 
-    def add_display(self, role: str, content: str, images=None) -> None:
+    def add_display(self, role: str, content: str, images=None, *, at: int | None = None) -> None:
         """只给人看的记录：进历史、进页面，但**不进模型上下文**。
 
         桌面任务走一次性上下文（模型看不见，免得上一单拖着下一单），
@@ -168,6 +168,7 @@ class Conversation:
         turn: dict = {
             "role": "assistant" if str(role) == "assistant" else "user",
             "content": str(content or ""),
+            "at": at or int(time.time()),
             "display_only": True,
         }
         if images:
@@ -292,6 +293,10 @@ class Conversation:
             content = item.get("content")
             if role in {"user", "assistant"} and isinstance(content, str):
                 turn = {"role": role, "content": content}
+                # 旧记录没有发送时间，不能用会话更新时间或归档时间代替。
+                at = item.get("at")
+                if isinstance(at, int) and at > 0:
+                    turn["at"] = at
                 if item.get("display_only"):
                     turn["display_only"] = True
                 # 归档标记必须跟着落盘/读回：丢了它，旧轮会重新进上下文，

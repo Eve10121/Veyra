@@ -247,14 +247,51 @@
       }
     }
 
+    const CHAT_GAP_MS = 5 * 60 * 1000;
+    let lastChatTime = null;
+    let dateTimer = 0;
+
+    function scheduleDateRefresh() {
+      const now = new Date();
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      dateTimer = window.setTimeout(() => {
+        log.querySelectorAll('.chat-time').forEach((label) => {
+          label.textContent = UIT.fmtWhen(Date.parse(label.dateTime) / 1000, null, true);
+        });
+        scheduleDateRefresh();
+      }, midnight - now);
+    }
+
+    // 按整条消息计时，拆成多段气泡、附图、流式占位都不额外插入分隔。
+    function appendChatTime(at) {
+      const when = new Date(at * 1000);
+      const previous = lastChatTime;
+      if (!(at > 0) || !Number.isFinite(when.getTime())) {
+        lastChatTime = null;
+        return;
+      }
+      lastChatTime = when;
+      if (previous && when.toDateString() === previous.toDateString() && when - previous < CHAT_GAP_MS) return;
+      const label = document.createElement('time');
+      label.className = 'chat-time';
+      label.dateTime = when.toISOString();
+      label.textContent = UIT.fmtWhen(at, null, true);
+      log.appendChild(label);
+      if (!dateTimer) scheduleDateRefresh();
+    }
+
     // 空会话什么都不显示（以前是一张大图 + 「在这里」，用户嫌多余，2026-11-16 去掉）
     function emptyState() {
       log.innerHTML = '';
+      lastChatTime = null;
+      window.clearTimeout(dateTimer);
+      dateTimer = 0;
       autoFollow = true;
       syncScrollBottomBtn();
     }
 
-    function addSystemNote(source, text) {
+    function addSystemNote(source, text, at) {
+      if (!bulkLoading && at) appendChatTime(at);
       // 事件行的正文带「（事件·来源）」前缀，页面上只显示内容本身
       const body = String(text || '').replace(/^（事件·[^）]+）/, '');
       const note = document.createElement('div');
@@ -578,6 +615,7 @@
     }
 
     function addRow(role, text, opts = {}) {
+      if (!bulkLoading && !opts.error) appendChatTime(opts.at ?? Math.floor(Date.now() / 1000));
       const notes = role === 'bot' ? savedNotes(opts.steps) : [];
       const raw = String(text ?? '');
       const isRich = role !== 'user' && typeof UIT.hasRichMarkdown === 'function' && UIT.hasRichMarkdown(raw);
@@ -1156,22 +1194,20 @@
       log.style.scrollBehavior = 'auto';
       bulkLoading = true;
       log.classList.add('bulk');
-      log.innerHTML = '';
+      emptyState();
       replyGroups.clear();   // 消息行重建了，旧分组号作废（2026-12-01）
       typingRow = null;
-      autoFollow = true;
       liveProgressOpen = true;
       stepStartedAt.clear();
       stopLiveTimer();
-      syncScrollBottomBtn();
       if (!items.length) {
         bulkLoading = false;
         log.classList.remove('bulk');
-        emptyState();
         log.style.scrollBehavior = prevBehavior;
         return;
       }
       for (const item of items) {
+        appendChatTime(item.at);
         if (item.role === 'event') {
           const note = addSystemNote(item.source || '扩展', item.text);
           // 事件行（reminder 之类）也是会话里的 turn，同样带 id、也能右键删

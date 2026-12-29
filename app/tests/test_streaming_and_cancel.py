@@ -315,11 +315,15 @@ def test_bridge_regenerate_drops_last_reply_and_resubmits(make_settings):
             summarizer = None
             prompt_tokens: dict[str, int] = {}
 
+            def schedule_summary(self, _conversation):
+                pass
+
         class _Tools:
             runtimes: list = []
 
         memory = _Mem()
         tools = _Tools()
+        llm = None
         persona = None
         prompts: list[str] = []
         done = threading.Event()
@@ -353,6 +357,9 @@ def test_bridge_regenerate_drops_last_reply_and_resubmits(make_settings):
             time.sleep(0.02)
         assert EchoAgent.prompts == ["第二问"]
         assert [t["content"] for t in conv.turns] == ["第一问", "第一答", "第二问", "重答:第二问"]
+        replay, _ = bridge.replay_since(0)
+        chat = [event for event in replay if event["type"] in {"user", "reply"}]
+        assert [event["at"] for event in chat] == [item["at"] for item in bridge.history()[-2:]]
     finally:
         bridge.shutdown(timeout=2.0)
 

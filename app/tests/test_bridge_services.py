@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from unittest.mock import patch
 
 from agent_core.session import Conversation
 from services.event_bus import EventBus
@@ -145,7 +146,8 @@ def test_proactive_runner_tray_notice_and_unread():
             run_extension_turn=lambda _t, _s: None,
         )
         assert runner.tray_notice(since=-1) == {"id": 0, "text": ""}
-        runner.set_tray_notice("  你好\n世界  ", source="test")
+        with patch("services.proactive_runner.push_relay.notify_async"):
+            runner.set_tray_notice("  你好\n世界  ", source="test")
         notice = runner.tray_notice(since=0)
         assert notice == {"id": 1, "text": "你好 世界", "source": "test"}
         assert runner.tray_notice(since=1) == {"id": 1, "text": ""}
@@ -184,6 +186,17 @@ def test_session_service_format_history_events_and_emotions():
         "archived": True,
         "images": ["/api/media/pic1.png"],
     }
+
+    conv.add_user("（事件·timer）第二次提醒", at=1700000000)
+    conv.add_assistant("收到")
+    conv.add_display("user", "打开浏览器", at=1700000300)
+    restored = Conversation.from_dict(conv.to_dict())
+    history = format_history(restored)
+    assert all("at" not in item for item in history[:2])
+    assert history[2]["role"] == "event" and history[2]["at"] == 1700000000
+    assert history[3]["at"] == conv.turns[3]["at"] > 0
+    assert history[4]["at"] == 1700000300
+    assert all("at" not in message for message in restored.build_messages(""))
 
 
 def test_chat_web_reexports_and_facade():

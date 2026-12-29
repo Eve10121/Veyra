@@ -498,6 +498,9 @@ class MiniElement {
   get children() {
     return this._children.filter((c) => c.nodeType === 1);
   }
+  get childElementCount() {
+    return this.children.length;
+  }
   get childNodes() {
     return this._children.slice();
   }
@@ -1575,6 +1578,24 @@ async function runAllPanelTests() {
       getBusy: () => false, getPicking: () => false,
       openNote: note => memoryPanel.render(note),
     });
+    const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
+    const timeLabels = () => log.querySelectorAll('.chat-time').map(el => el.textContent);
+    chat.renderHistoryItems([
+      { id: 0, role: 'user', text: '旧消息' },
+      { id: 1, role: 'event', text: '到点了', at: midnight - 60 },
+      { id: 2, role: 'assistant', text: '第一段\n\n第二段', images: ['shot.png'], at: midnight },
+      { id: 3, role: 'user', text: '继续', at: midnight + 240 },
+      { id: 4, role: 'assistant', text: '好的', at: midnight + 480 },
+    ]);
+    ok(timeLabels().join('|') === '昨天 23:59|今天 00:00', 'group by adjacent messages and break at local midnight');
+    ok(log.firstElementChild.dataset.id === '0' && log.querySelector('.sysnote').dataset.id === '1' &&
+      log.querySelectorAll('.chat-time').every(el => el.dataset.id === undefined) &&
+      log.querySelectorAll('.row').map(el => el.dataset.id).join() === '0,2,2,2,3,4',
+      'legacy messages stay undated and time labels do not take message IDs');
+    chat.addRow('user', '再聊聊', { at: midnight + 780 });
+    chat.addRow('bot', '好呀', { at: midnight + 781 });
+    ok(timeLabels().join('|') === '昨天 23:59|今天 00:00|今天 00:13', 'live messages resume history after five minutes');
+    chat.emptyState();
     const text = '模拟面试复盘 📝\n下次从知识库切块开始';
     const saved = { name: 'remember', kind: 'memory', status: 'done', detail_full: 'text: ' + text,
       summary: '【查询于 12-29 17:19:18】记到「随手记」里了：模拟面试复盘 📝 下次从知识库切块开始' };
@@ -1582,8 +1603,10 @@ async function runAllPanelTests() {
       '\n- 2026-12-29 17:19：' + text + '\n- 2026-12-29 18:00：另一条\n';
     chat.addRow('bot', '记好了。\n\n一起复盘吧。', { steps: [saved], actions: [['remember']] });
     const view = log.querySelector('.note-link');
+    ok(timeLabels().length === 1 && /^今天 \d{2}:\d{2}$/.test(timeLabels()[0]), 'fresh chat dates a split reply once');
+    const bubbles = log.querySelectorAll('.row');
     ok(log.querySelectorAll('.note-link').length === 1 && view.textContent === '查看笔记' &&
-      log.children.length === 2 && log.children[1].contains(view), 'one shortcut under the last bubble');
+      bubbles.length === 2 && bubbles[1].contains(view), 'one shortcut under the last bubble');
     view.click();
     await flush();
     const editor = doc.getElementById('mNoteText');

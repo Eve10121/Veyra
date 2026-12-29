@@ -354,6 +354,9 @@ class Bridge:
         return self._events.listener_count()
 
     def emit(self, event: dict) -> None:
+        # 断线重放也要显示原来的时间，不能让前端按重连时间打标。
+        if event.get("type") in {"reply", "event", "image", "cancelled"} and "at" not in event:
+            event = {**event, "at": int(time.time())}
         owner = game_tasks.notification_owner.get()
         scheduled = scheduler.current_call.get()
         if owner or scheduled:
@@ -497,6 +500,7 @@ class Bridge:
         if owner and owner != self.active_key:
             return
         conversation = self.sessions.get(owner or self.active_key)
+        sent_at = int(time.time())  # 查询记忆、执行桌面任务前就记下收到消息的时间
         stream_buf: list[str] = []
         mode_token = None
         narration_token = None
@@ -568,7 +572,7 @@ class Bridge:
                 # 扩展事件：不是主人说的话，页面单独渲染一行，再让她用自己的口吻回应
                 text = f"（事件·{source}）{text}"
                 logger.info("事件[%s]：%s", source, text[:60])
-                self.emit({"type": "event", "source": source, "text": text})
+                self.emit({"type": "event", "source": source, "text": text, "at": sent_at})
             else:
                 extra = f"（附图 {len(images)} 张）" if images else ""
                 logger.info("用户：%s%s", text[:60], extra)
@@ -579,6 +583,7 @@ class Bridge:
                 self.emit(
                     {
                         "type": "user",
+                        "at": sent_at,
                         # 气泡显示短版（用户的话 + 附件摘要）；模型收到的是带正文的 text
                         "text": display or text,
                         "images": [
@@ -705,7 +710,7 @@ class Bridge:
                 # 每个会话一份人设：每轮开头把当前会话那份挂上去（§46）
                 self._apply_persona(mode)
                 # 收到就先把主人这句落盘，避免长任务中途断掉丢用户消息。
-                conversation.add_user(text)
+                conversation.add_user(text, at=sent_at)
                 conversation.echo_pending = True
                 channel = WebChannel(self)
                 try:
@@ -716,6 +721,9 @@ class Bridge:
                             reply = await self.agent.turn(stim, channel, conversation)
                 finally:
                     conversation.echo_pending = False
+                last = conversation.turns[-1] if conversation.turns else {}
+                reply_at = last.get("at") if last.get("role") == "assistant" else None
+                reply_at = reply_at or int(time.time())
                 for raw_img in post_images or ():
                     if raw_img:
                         try:
@@ -872,9 +880,9 @@ class Bridge:
         if conversation.key == DESKTOP_KEY:
             try:
                 main = self.sessions.get(self.active_key)
-                main.add_display("user", display or text)
+                main.add_display("user", display or text, at=sent_at)
                 main.add_display(
-                    "assistant", reply.text or "", images=list(self._turn_media)
+                    "assistant", reply.text or "", images=list(self._turn_media), at=reply_at
                 )
             except Exception:  # noqa: BLE001 - 记录失败不能影响这一轮
                 logger.debug("补桌面任务记录失败", exc_info=True)
@@ -899,6 +907,7 @@ class Bridge:
         recall_meta = getattr(conversation, "_recall_meta", None) or {}
         reply_payload: dict = {
             "type": "reply",
+            "at": reply_at,
             "text": reply.text,
             "actions": [[name, summary] for name, summary in reply.actions],
             "elapsed": round(reply.elapsed, 1),
