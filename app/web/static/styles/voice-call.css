@@ -1,0 +1,167 @@
+/* 伙伴通话独占视口，顶部和挂断键留出手机安全区。 */
+.app > header #voiceCallBtn {
+  display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0;
+  border-radius: 50%; color: var(--text);
+}
+body.mode-theater #voiceCallBtn, .app > header #voiceCallBtn[hidden],
+#voiceCall [hidden], #voiceCall:not([open]) { display: none !important; }
+
+#voiceCall {
+  --sky: #f5edf3;
+  --mist: #f9d4e3;
+  --sea: #f4e0fa;
+  --light: #f1f4f5;
+  --ink: #302c33;
+  --control: rgb(71 53 79 / 8%);
+  --wave: 162 113 226;
+  --power: 0;
+  --top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --diameter: min(58vw, 32dvh, 320px);
+  --key: clamp(48px, min(17vw, 8.6dvh), 72px);
+  position: fixed; inset: 0; box-sizing: border-box;
+  width: 100vw; height: 100dvh; max-width: none; max-height: none;
+  padding: 0; margin: 0; border: none; overflow: hidden;
+  color: var(--ink); background:
+    radial-gradient(ellipse 105% 67% at 4% 6%, var(--mist), transparent 95%),
+    radial-gradient(ellipse 78% 55% at 100% 4%, var(--light), transparent),
+    radial-gradient(ellipse 112% 68% at 92% 109%, var(--sea), transparent),
+    linear-gradient(154deg, var(--sky) 40%, #e7e6f7);
+  font-family: inherit; user-select: none; -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+#voiceCall::backdrop { background: var(--sky); }
+#voiceCall.has-captions { --mist: #f9d6e1; --sea: #d6f2ff; --light: #efe5fc; }
+#voiceCall.has-captions::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(175deg, transparent 47%, var(--sea) 112%);
+}
+#voiceCall[data-scene="sea"] { --mist: #bcecf4; --light: #f4f6ff; --sea: #c6dffe; --sky: #e1f4fa; --wave: 54 147 218; }
+#voiceCall[data-scene="peach"] { --mist: #ffd3ba; --light: #fff3d9; --sea: #f7c3d3; --sky: #f9dfe0; --wave: 229 101 128; }
+#voiceCall[data-scene="night"] {
+  --mist: #564669; --light: #242d50; --sea: #183f6d; --sky: #25263f; --ink: #f3edff;
+  --control: rgb(255 255 255 / 18%); --wave: 189 167 255;
+  background-color: #212641;
+  background-image: radial-gradient(ellipse at 15% 0, var(--mist), transparent 70%),
+    radial-gradient(ellipse at 100% 100%, var(--sea), transparent 65%);
+}
+#voiceCall button {
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; min-width: 0; min-height: 0; border: 0; padding: 0;
+  color: inherit; font: inherit; cursor: pointer; background: none; box-shadow: none;
+  border-radius: 99px; touch-action: manipulation; opacity: 1;
+}
+#voiceCall button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+#voiceCall button:not(:disabled):active { transform: scale(.94); }
+#voiceCall .call-top {
+  position: absolute; z-index: 4; left: 50%; transform: translateX(-50%);
+  top: max(calc(var(--top) + 8px), min(4.2dvh, 32px));
+  display: flex; align-items: center; justify-content: space-between; width: min(96vw, 820px);
+}
+#voiceCall .call-top > button { height: 44px; width: 44px; position: relative; }
+#voiceCall #callMore svg { width: 23px; }
+#voiceCall #callScene {
+  width: auto; height: 38px; padding: 0 18px; gap: 7px; background: var(--control);
+  font-size: 14px; font-weight: 500;
+}
+#callScene svg { width: 14px; }
+#voiceCall #callCaptions { font-size: 23px; font-weight: 650; }
+#callCaptions[aria-pressed="true"]::after {
+  content: "✓"; position: absolute; bottom: 9px; right: 7px; width: 11px; height: 11px;
+  font: bold 9px/11px sans-serif; color: var(--sky); background: var(--ink);
+  border-radius: 50%; box-shadow: 0 0 0 1px var(--sky);
+}
+#voiceCall .call-popup {
+  position: absolute; top: 52px; padding: 12px; border-radius: 20px; color: #352f40;
+  background: rgb(255 255 255 / 94%); backdrop-filter: blur(20px);
+  box-shadow: 0 12px 48px #3720441c; font-size: 14px;
+}
+#voiceCall #callMenu { left: 8px; padding: 14px 18px; }
+#callMenu > div { font-size: 13px; opacity: .73; max-width: 66vw; overflow-wrap: anywhere; }
+#callMenu label { display: flex; align-items: center; gap: 16px; margin: 14px 0 4px; }
+#callMenu select { font: inherit; color: #352f40; border: 0; padding: 6px; background: #eeeaf3; border-radius: 8px; }
+#voiceCall .call-popup button { height: 38px; }
+#callScenes { left: 50%; transform: translateX(-50%); display: flex; }
+#voiceCall #callScenes button { padding: 0 12px; white-space: nowrap; }
+#callScenes button[aria-pressed="true"] { background: #eadff9; }
+#voiceCall .call-orbit {
+  width: var(--diameter); height: var(--diameter); position: absolute; left: 50%; top: 42.4%;
+  transform: translate(-50%, -50%); border-radius: 50%; transition: opacity .3s ease;
+}
+#voiceCall .call-portrait {
+  position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  display: grid; place-items: center; overflow: hidden; font-size: calc(.36 * var(--diameter));
+  background: radial-gradient(ellipse at 20% 85%, #fff3e8, transparent 53%),
+    radial-gradient(ellipse at 26% -14%, #fff2cc, transparent 47%),
+    linear-gradient(165deg,#f8bece,#d6b8f7 38%,#c3b8f6 60%,#f2c6f4);
+  box-shadow: 0 12px 48px rgb(var(--wave) / 12%);
+}
+#callAvatar { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: cover; }
+#callSpectrum {
+  position: absolute; left: -30%; top: -30%; width: 160%; height: 160%; pointer-events: none;
+  opacity: calc(.26 + var(--power) * 1.6); transition: opacity .14s ease-out;
+}
+#voiceCall[data-scene="night"] #callSpectrum { filter: brightness(1.3); }
+#voiceCall.has-captions .call-portrait { opacity: .095; filter: blur(2px); }
+#voiceCall.has-captions #callSpectrum { opacity: calc(.055 + var(--power) * .2); }
+#callTranscript {
+  position: absolute; z-index: 1; top: max(19dvh, calc(var(--top) + 82px)); bottom: 29%;
+  left: 50%; transform: translateX(-50%); width: min(82vw, 650px);
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; user-select: text;
+  font-size: clamp(16px, 4vw, 20px); line-height: 1.72; text-align: left;
+  overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink);
+}
+#callTranscript:empty::before { content: attr(data-hint); opacity: .65; }
+#callTranscript p { margin: 0 0 1.25em; }
+#callTranscript p[data-who="user"] { opacity: .72; }
+#callTranscript p::before { content: attr(data-name); display: block; font-size: .72em; opacity: .75; }
+#voiceCall .call-bottom {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: max(3.5dvh, calc(var(--bottom) + 12px)); text-align: center;
+}
+#voiceCall #callState {
+  flex-direction: column; min-height: 62px; gap: clamp(12px, 2.6dvh, 26px);
+  margin: 0 auto clamp(16px, 2.6dvh, 30px); font-size: 16px; line-height: 1.45;
+  color: var(--ink); opacity: .66; max-width: min(88vw, 520px);
+}
+#voiceCall #callState:disabled { cursor: default; }
+#voiceCall .call-level { display: flex; align-items: center; gap: 4px; height: 20px; }
+#voiceCall .call-level i {
+  width: 11px; height: calc(11px + var(--power) * 15px); border-radius: 9px;
+  background: currentColor; transition: height .09s;
+}
+#voiceCall .call-level i:nth-child(2) { height: calc(11px + var(--power) * 31px); }
+#voiceCall .call-actions { display: flex; justify-content: center; gap: min(3.8vw, 22px); }
+#voiceCall .call-actions button {
+  width: var(--key); height: var(--key); color: #100e15;
+  background: var(--control); transition: background .2s, transform .2s;
+}
+#voiceCall[data-scene="night"] .call-actions button { color: white; }
+#voiceCall .call-actions #callMic[aria-pressed="false"], #voiceCall .call-actions #callScreen[aria-pressed="true"] { background: white; color: #08070b; }
+#voiceCall .call-actions svg {
+  width: 44%; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round;
+}
+#voiceCall .call-slash { stroke-width: 2.4; filter: drop-shadow(1.3px -1.3px var(--sky)) drop-shadow(-1.3px 1.3px var(--sky)); }
+#callMic[aria-pressed="false"] .call-slash, #callScreen[aria-pressed="true"] .call-slash { display: none; }
+#voiceCall .call-actions #callEnd { color: #ff554c; }
+#voiceCall small { display: block; margin-top: min(2.2dvh, 22px); font-size: 12px; opacity: .36; }
+#callNotice {
+  position: absolute; left: 50%; bottom: 30%; transform: translateX(-50%); z-index: 3;
+  width: max-content; max-width: 80vw; padding: 10px 16px; border-radius: 18px;
+  background: #292538db; color: white; font-size: 14px; text-align: center;
+}
+@media (max-height: 560px) {
+  #voiceCall .call-top { top: max(4px, var(--top)); }
+  #voiceCall .call-bottom { bottom: max(8px, var(--bottom)); }
+  #voiceCall #callState { flex-direction: row; min-height: 30px; gap: 14px; margin-bottom: 8px; }
+  #voiceCall small { display: none; }
+  #voiceCall .call-orbit { top: 43%; }
+  #callTranscript { top: 18%; bottom: 34%; }
+}
+@media (max-width: 430px) {
+  .app > header #voiceCallBtn { width: 32px; height: 32px; }
+  .app > header:has(#voiceCallBtn:not([hidden])) { gap: 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #callSpectrum { transition: opacity .3s; }
+}

@@ -324,7 +324,7 @@
 
   // 走本地 SenseVoice 服务（tools\asr-service.py，9881，由主进程按需拉起）。
   // 传的是 16k 单声道 16bit PCM 裸字节，服务端不用再解码 webm。
-  async function transcribeRemote(pcm) {
+  async function transcribeRemote(pcm, signal) {
     const out = new Int16Array(pcm.length);
     for (let i = 0; i < pcm.length; i += 1) {
       const v = Math.max(-1, Math.min(1, pcm[i]));
@@ -332,6 +332,7 @@
     }
     const resp = await fetch('/api/asr', {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/octet-stream' },
       body: out.buffer,
     });
@@ -365,19 +366,28 @@
       const blob = new Blob(chunks, { type: 'audio/webm' });
       decoded = await decodeTo16k(await blob.arrayBuffer());
     }
+    return transcribe(decoded, SAMPLE_RATE, onProgress);
+  }
+
+  // 连续通话按说话停顿切出 PCM，和按住说话共用降噪、热词和识别后端。
+  async function transcribe(samples, rate, onProgress, signal) {
+    if (signal?.aborted) return '';
+    const decoded = rate === SAMPLE_RATE ? samples : resample(samples, rate, SAMPLE_RATE);
     const trimmed = trimSilence(decoded, SAMPLE_RATE);
     if (trimmed.length < SAMPLE_RATE * 0.15) return ''; // 不到 0.15 秒，认了也没意义
     const pcm = normalize(trimmed);
 
     const st = await fetchServerStatus(true);
+    if (signal?.aborted) return '';
     const backend = OVERRIDE_BACKEND || (st && st.backend) || 'auto';
     const whisperReady = !!(st && st.whisper && st.whisper.ready);
 
     // cloud / sensevoice / auto 先走服务端 /api/asr（服务端按配置路由 SenseVoice 或云端 API）
     if (backend !== 'local') {
       try {
-        return fixHotwords(cleanTranscript(await transcribeRemote(pcm)));
+        return fixHotwords(cleanTranscript(await transcribeRemote(pcm, signal)));
       } catch (err) {
+        if (signal?.aborted) return '';
         if (backend === 'sensevoice' || backend === 'cloud') throw err;
         if (!whisperReady) throw err;
         console.warn('[asr] 服务端识别不可用，退回浏览器离线 whisper：', err);
@@ -425,6 +435,8 @@
     start,
     stop,
     cancel,
+    transcribe,
+    decodeBase64Pcm16,
     getPipeline,
     refreshConfig: () => fetchServerStatus(true),
   };

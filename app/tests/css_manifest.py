@@ -18,6 +18,7 @@ STYLE_LAYERS = (
     "styles/themes.css",            # 主题预设、聊天纹理、深浅色
     "styles/panels-views.css",      # 各面板的视图细节
     "styles/chat-overlays.css",     # 多选、图片查看、弹层
+    "styles/voice-call.css",        # 伙伴通话、头像频谱与字幕
     "styles/polish-and-motion.css", # 动效与外观收口（含生物钟、夜间色温）
     "styles/bond.css",              # 羁绊球与浮窗
     "styles/models-and-combo.css",  # 模型下拉与组合控件

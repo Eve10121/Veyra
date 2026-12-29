@@ -396,6 +396,7 @@ class Bridge:
         image_refs: list[dict] | None = None,
         display: str | None = None,
         task_context: tuple[str, str, int] | None = None,
+        call_id: str = "",
     ) -> tuple[bool, str]:
         if self._busy.locked():
             return False, "上一条还没说完，等我一会儿"
@@ -403,7 +404,10 @@ class Bridge:
         self._ready.wait(5)
         try:
             future = asyncio.run_coroutine_threadsafe(
-                self._turn(text, images=images, image_refs=image_refs, display=display, task_context=task_context),
+                self._turn(
+                    text, images=images, image_refs=image_refs, display=display,
+                    task_context=task_context, call_id=call_id,
+                ),
                 self.loop,
             )
         except Exception:  # noqa: BLE001 - 排不进事件循环时别把锁留在手里
@@ -495,11 +499,14 @@ class Bridge:
         display: str | None = None,
         post_images: list[bytes] | None = None,
         task_context: tuple[str, str, int] | None = None,
+        call_id: str = "",
     ) -> None:
         owner = game_tasks.notification_owner.get()
         if owner and owner != self.active_key:
             return
         conversation = self.sessions.get(owner or self.active_key)
+        # 只给通话发起页关联本轮字幕与朗读。普通消息和主动提醒保持原样。
+        call = {"call_id": call_id} if call_id else {}
         sent_at = int(time.time())  # 查询记忆、执行桌面任务前就记下收到消息的时间
         stream_buf: list[str] = []
         mode_token = None
@@ -583,6 +590,7 @@ class Bridge:
                 self.emit(
                     {
                         "type": "user",
+                        **call,
                         "at": sent_at,
                         # 气泡显示短版（用户的话 + 附件摘要）；模型收到的是带正文的 text
                         "text": display or text,
@@ -594,6 +602,8 @@ class Bridge:
                     }
                 )
             post_shots = [img for img in (post_images or []) if img]
+            if call_id:
+                note = "正在语音通话，请用自然、简短的口语回答，避免表格和长列表。"
             stim = Stimulus(
                 session_key=self.active_key,
                 text=text,
@@ -701,7 +711,7 @@ class Bridge:
                 if not piece:
                     return
                 stream_buf.append(piece)
-                self.emit({"type": "delta", "text": piece})
+                self.emit({"type": "delta", "text": piece, **call})
                 _sync_turn_snapshot()
 
             narration_token = narration.set_sink(_step)
@@ -769,15 +779,15 @@ class Bridge:
                 except Exception:  # noqa: BLE001 - 落盘失败不能阻塞停止通知
                     logger.debug("取消后保存部分回复失败", exc_info=True)
             logger.info("本轮对话已停止（已保留 %d 字）", len(partial))
-            self.emit({"type": "cancelled", "text": partial})
+            self.emit({"type": "cancelled", "text": partial, **call})
             return
         except LLMError as exc:
             logger.warning("模型调用失败：%s", exc)
-            self.emit({"type": "error", "text": str(exc)})
+            self.emit({"type": "error", "text": str(exc), **call})
             return
         except Exception as exc:  # noqa: BLE001 - 页面永远要有个交代
             logger.exception("处理消息失败")
-            self.emit({"type": "error", "text": f"出了点问题：{exc}"})
+            self.emit({"type": "error", "text": f"出了点问题：{exc}", **call})
             return
         finally:
             if tools is not None and callable(original_run):
@@ -907,6 +917,7 @@ class Bridge:
         recall_meta = getattr(conversation, "_recall_meta", None) or {}
         reply_payload: dict = {
             "type": "reply",
+            **call,
             "at": reply_at,
             "text": reply.text,
             "actions": [[name, summary] for name, summary in reply.actions],

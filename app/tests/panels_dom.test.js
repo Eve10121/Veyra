@@ -1249,6 +1249,154 @@ function buildCtx(env, backend) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+async function testVoiceCall(ok) {
+  const sent = [], played = [];
+  let poll, block, recording = false, resolveAudio;
+  const response = data => ({ ok: true, json: async () => data });
+  const env = createMiniEnv(async (url, opts) => {
+    if (url === '/api/tts/status') return response({ backend: 'cloud', mode: 'auto' });
+    if (url === '/api/send') {
+      sent.push(JSON.parse(opts.body));
+      return response({ ok: true });
+    }
+    if (url === '/api/tts') return new Promise(resolve => { resolveAudio = resolve; });
+    throw Error(url);
+  });
+  const { win, doc, sandbox } = env;
+  const html = fs.readFileSync(path.join(STATIC_DIR, '..', 'chat.html'), 'utf8');
+  env.panelEl.innerHTML = html.match(/<button id="voiceCallBtn"[\s\S]*?<\/button>/)[0] +
+    html.match(/<dialog id="voiceCall"[\s\S]*?<\/dialog>/)[0];
+  const get = id => doc.getElementById(id);
+  const dialog = get('voiceCall');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  get('callPause').value = '950';
+  const frames = new Set();
+  let now = 0;
+  function nextFrame() {
+    now += 64;
+    for (const fn of [...frames]) {
+      frames.delete(fn);
+      fn(now);
+    }
+  }
+  Object.assign(sandbox, {
+    crypto: require('crypto').webcrypto, AbortController,
+    requestAnimationFrame(fn) { frames.add(fn); return fn; },
+    cancelAnimationFrame(fn) { frames.delete(fn); },
+    setInterval(fn, ms) { if (ms === 60) poll = fn; return fn; },
+    clearInterval(fn) { if (fn === poll) poll = null; },
+    Audio: class {
+      async play() { played.push(this); this.onplaying(); }
+      pause() {}
+    },
+  });
+  function tone(data, rate, hz) {
+    for (let i = 0; i < data.length; i++) data[i] = .12 * Math.sin(2 * Math.PI * hz * i / rate);
+    return data;
+  }
+  win.AudioContext = class {
+    state = 'running';
+    sampleRate = 48000;
+    async resume() {}
+    async close() {}
+    createMediaElementSource() { return { connect() {}, disconnect() {} }; }
+    createAnalyser() {
+      return { connect() {}, getFloatTimeDomainData: data => tone(data, this.sampleRate, 2100) };
+    }
+  };
+  win.VeyraAndroidMic = {
+    start() { recording = true; return 'OK'; },
+    takeSamples() { return block; },
+    cancel() { recording = false; },
+  };
+  win.MineAgentVoice = {
+    refreshConfig: async () => ({ active: 'sensevoice' }),
+    decodeBase64Pcm16: value => value,
+    transcribe: async (pcm, rate) => {
+      ok(rate === 16000 && pcm.length < rate * 2, 'bounded pre-roll before speech');
+      return '你好';
+    },
+  };
+  for (const file of ['call-audio', 'call-spectrum', 'tts-player', 'voice-call']) {
+    vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features', file + '.js'), 'utf8'), sandbox);
+  }
+  const call = win.VeyraFeatures.voiceCall({
+    canStart: () => true, busy: () => false, getName: () => '伙伴',
+    getKey: () => 'web:voice', getAvatar: () => '/avatar.png',
+    ...win.VeyraFeatures.ttsPlayer({ state: {} }),
+  });
+  function feed(amplitude, count) {
+    block = new Float32Array(1024).fill(amplitude);
+    for (let i = 0; i < count; i++) poll();
+    return Number(dialog.style.getPropertyValue('--power'));
+  }
+  const mesh = () => get('callSpectrumMesh').getAttribute('d');
+  function peakIndex() {
+    const xy = mesh().split('Z')[0].slice(1).split(' ').map(Number);
+    const radii = [];
+    for (let i = 0; i < xy.length; i += 2) radii.push(Math.hypot(xy[i], xy[i + 1]));
+    ok(radii.every(r => r >= 109 && r < 150), 'spectrum stays outside portrait and inside viewport');
+    return radii.indexOf(Math.max(...radii));
+  }
+  try {
+    get('voiceCallBtn').click();
+    await flush();
+    const transcript = get('callTranscript');
+    ok(dialog.open && recording && transcript.hidden, 'start with captions off');
+    feed(0, 40);
+    ok(dialog.dataset.phase === 'listen' && !sent.length, 'silence sends nothing');
+    const idle = mesh();
+    ok(feed(.025, 3) < feed(.17, 3), 'louder audio produces a higher level');
+    block = tone(new Float32Array(1024), 16000, 180);
+    poll();
+    nextFrame();
+    ok(mesh() !== idle && peakIndex() < 5, 'low mic tone raises the low frequency bands');
+    get('callMic').click();
+    ok(mesh() === idle && !frames.size, 'mute resets the spectrum');
+    ok(!recording && !poll && !sent.length, 'mute drops unfinished speech');
+    get('callMic').click();
+    feed(0, 40);
+    feed(.1, 6);
+    feed(0, 15);
+    await flush();
+    ok(!recording && sent.length === 1 && sent[0].session_key === 'web:voice', 'one turn per pause');
+    const { call_id } = sent[0];
+    get('callCaptions').click();
+    call.handle({ type: 'reply', text: '主动提醒' });
+    call.handle({ type: 'reply', call_id: 'other', text: '其他通话' });
+    call.handle({ type: 'delta', call_id, text: '早' });
+    ok(call_id && !transcript.hidden && transcript.textContent === '你好早' && !resolveAudio,
+       'only the current call contributes captions and voice');
+    call.handle({ type: 'reply', call_id, text: '早上好' });
+    resolveAudio(response({ url: '/audio.wav' }));
+    await flush();
+    ok(transcript.textContent === '你好早上好' && played.length === 1 && !recording,
+       'final captions replace partials and playback does not feed the mic');
+    nextFrame();
+    ok(peakIndex() > 20, 'higher playback tone raises a different part of the spectrum');
+    played[0].onended();
+    ok(mesh() === idle && !frames.size, 'playback ends without lingering frames');
+    ok(recording && dialog.dataset.phase === 'listen', 'listen again after playback');
+    feed(.1, 6);
+    feed(0, 15);
+    await flush();
+    call.handle({ type: 'reply', call_id: sent[1].call_id, text: '新回复' });
+    get('callEnd').click();
+    resolveAudio(response({ url: '/late.wav' }));
+    await flush();
+    ok(!recording && !call.active() && !dialog.open && played.length === 1,
+       'late audio stays silent after hangup');
+    get('voiceCallBtn').click();
+    await flush();
+    call.handle({ type: 'session', key: 'web:other' });
+    ok(!recording && !call.active() && !frames.size, 'switching partner stops the mic and spectrum');
+  } finally {
+    call.end();
+    env.cleanupTimers();
+  }
+}
+
 async function runAllPanelTests() {
   let checks = 0;
   const ok = (cond, msg) => {
@@ -1262,6 +1410,7 @@ async function runAllPanelTests() {
   const P = env.win.VeyraPanels;
 
   try {
+    await testVoiceCall(ok);
     // 1. start panel: render providers, toggle manual URL, switch proxy mode, save config
     const renderStart = P.start(ctx);
     await renderStart();

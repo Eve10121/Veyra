@@ -161,7 +161,7 @@
     }
 
     async function startMic(event, source) {
-      if (micBusy) return false;
+      if (micBusy || ctx.inCall?.()) return false;
       if (!window.MineAgentVoice) {
         flashHint('语音模块没加载（先跑 tools\\asr-fetch.py 再重启）');
         return false;
@@ -394,6 +394,6 @@
       });
     }
 
-    return { handleHotkey, startMic, stopMic, cancelMic, flashHint };
+    return { handleHotkey, startMic, stopMic, cancelMic, flashHint, micInUse: () => micBusy };
   };
 })();

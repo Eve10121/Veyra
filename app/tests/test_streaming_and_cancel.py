@@ -249,7 +249,7 @@ def test_bridge_cancel_aborts_running_turn_and_saves_partial(make_settings):
     events = bridge.listen()
 
     try:
-        ok, err = bridge.submit("你好")
+        ok, err = bridge.submit("你好", call_id="voice17")
         assert ok and not err
         assert SlowAgent.started.wait(3.0)
 
@@ -272,6 +272,8 @@ def test_bridge_cancel_aborts_running_turn_and_saves_partial(make_settings):
 
         types = [item.get("type") for item in drained]
         assert "delta" in types
+        assert all(item.get("call_id") == "voice17" for item in drained
+                   if item.get("type") in {"user", "delta", "cancelled"})
         assert "cancelled" in types
         assert ("status", "idle") in [
             (item.get("type"), item.get("state")) for item in drained
@@ -360,6 +362,15 @@ def test_bridge_regenerate_drops_last_reply_and_resubmits(make_settings):
         replay, _ = bridge.replay_since(0)
         chat = [event for event in replay if event["type"] in {"user", "reply"}]
         assert [event["at"] for event in chat] == [item["at"] for item in bridge.history()[-2:]]
+        assert not any("call_id" in event for event in chat)
+        EchoAgent.done.clear()
+        assert bridge.submit("下一句", call_id="voice18")[0]
+        assert EchoAgent.done.wait(3.0)
+        deadline = time.monotonic() + 2.0
+        while bridge._busy.locked() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        replay, _ = bridge.replay_since(0)
+        assert [ev["type"] for ev in replay if ev.get("call_id") == "voice18"] == ["user", "reply"]
     finally:
         bridge.shutdown(timeout=2.0)
 

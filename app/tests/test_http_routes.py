@@ -93,6 +93,7 @@ class FakeBridge:
         images: list[dict] | None = None,
         image_refs: list[dict] | None = None,
         display: str | None = None,
+        call_id: str = "",
     ) -> tuple[bool, str]:
         self.submitted.append(
             {
@@ -100,6 +101,7 @@ class FakeBridge:
                 "images": list(images or []),
                 "image_refs": list(image_refs or []),
                 "display": display,
+                "call_id": call_id,
             }
         )
         return True, ""
@@ -438,6 +440,12 @@ def test_http_chat_send_cancel_reset_and_history():
         s_send, _, b_send = _req(port, "POST", "/api/send", body={"text": "hello"}, headers=h)
         assert s_send == 200 and _json(b_send)["ok"] is True
         assert bridge.submitted[-1]["text"] == "hello"
+        call = {"text": "语音消息", "call_id": "turn42", "session_key": bridge.active_key}
+        assert _req(port, "POST", "/api/send", body=call, headers=h)[0] == 200
+        assert bridge.submitted[-1]["call_id"] == "turn42"
+        other = {**call, "session_key": "web:other"}
+        assert _req(port, "POST", "/api/send", body=other, headers=h)[0] == 409
+        assert len(bridge.submitted) == 2
 
         s_cancel, _, b_cancel = _req(port, "POST", "/api/cancel", headers=h)
         assert s_cancel == 200 and _json(b_cancel)["cancelled"] is True

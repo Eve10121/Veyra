@@ -318,6 +318,15 @@ public class MainActivity extends BridgeActivity {
         super.onPause();
     }
 
+    @Override
+    public void onStop() {
+        // 部分 WebView 切到后台会直接暂停 JS，来不及响应 visibilitychange。
+        if (micBridge != null) {
+            micBridge.cancel();
+        }
+        super.onStop();
+    }
+
     /**
      * 返回键先交给页面里的导航栈处理：
      * - 侧边栏开着 → 关侧边栏，留在当前界面；

@@ -122,6 +122,22 @@ public class NativeMicBridge {
     }
 
     @JavascriptInterface
+    public String takeSamples() {
+        // 通话每次只取新录入的 16 kHz PCM，无需反复释放、重开 AudioRecord。
+        ByteArrayOutputStream out;
+        synchronized (lock) {
+            if (!recording || buffer == null || worker == null || !worker.isAlive()) return null;
+            out = buffer;
+        }
+        synchronized (out) {
+            if (out.size() == 0) return "";
+            byte[] samples = out.toByteArray();
+            out.reset();
+            return Base64.encodeToString(samples, Base64.NO_WRAP);
+        }
+    }
+
+    @JavascriptInterface
     public String stop() {
         byte[] pcm = finishRecording(true);
         if (pcm == null || pcm.length == 0) {

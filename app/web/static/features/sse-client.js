@@ -93,6 +93,7 @@
     function handle(ev) {
       if (!ev || !ev.type) return;
       if (ev.type === 'resync_required') {
+        ctx.onCallEvent?.(ev);
         lastMessageAt = Date.now();
         if (!turnSyncing) {
           turnSyncing = true;
@@ -101,6 +102,7 @@
         return;
       }
       if (!noteEventSeq(ev)) return;
+      ctx.onCallEvent?.(ev);
       if (ev.type === 'hotkey') {
         void handleHotkey(ev.action);
         return;
@@ -235,6 +237,11 @@
           recalled: ev.recalled,
         });
         refreshTurnActions();
+        // 通话自行朗读。挂断后迟到的回复也只写入聊天，不重新出声或抢焦点。
+        if (ev.call_id || ctx.inCall?.()) {
+          refreshMeta();
+          return;
+        }
         // 保留伙伴历史，剧场中不朗读委托、不抢输入焦点。
         if (ev.task_followup && document.body.classList.contains('mode-theater')) {
           refreshMeta();
@@ -325,6 +332,7 @@
       };
       mine.onerror = () => {
         if (mine !== es) return;
+        ctx.onCallEvent?.({ type: 'disconnected' });
         banner.classList.add('show');
         dropEvents();
         // 断开期间可能漏了回复：重连时带 since 续传，必要时按 turn-state/历史补全

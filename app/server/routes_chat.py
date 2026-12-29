@@ -385,6 +385,14 @@ def _decode_docs(raw) -> tuple[str, str, list[str]]:
 
 def send(handler) -> None:
     payload = read_json(handler)
+    call_id = str(payload.get("call_id") or "")
+    if call_id:
+        if len(call_id) > 64 or not call_id.isascii() or not call_id.isalnum():
+            json_reply(handler, {"error": "通话轮次编号无效"}, 400)
+            return
+        if payload.get("session_key") != handler.bridge.active_key:
+            json_reply(handler, {"error": "伙伴已切换，请重新通话"}, 409)
+            return
     text = str(payload.get("text") or "").strip()
     settings = getattr(getattr(handler, "bridge", None), "settings", None)
     detail = str(getattr(settings, "vision_detail", "") or "high")
@@ -402,6 +410,7 @@ def send(handler) -> None:
         images=images,
         image_refs=image_refs,
         display=display,
+        **({"call_id": call_id} if call_id else {}),
     )
     if ok and doc_errors:
         handler.emit({"type": "notice", "text": "；".join(doc_errors)})

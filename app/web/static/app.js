@@ -385,7 +385,9 @@ if ('serviceWorker' in navigator) {
     type_hotkey: 'LeftCtrl*2',
   };
   // —— 语音输入与热键（源码拆分在 static/features/voice-input.js） ——
-  const { handleHotkey } = window.VeyraFeatures.voiceInput({
+  let voiceCall;
+  const { handleHotkey, micInUse, flashHint } = window.VeyraFeatures.voiceInput({
+    inCall: () => voiceCall?.active(),
     input,
     micBtn,
     hintEl,
@@ -432,7 +434,10 @@ if ('serviceWorker' in navigator) {
     get avatarStamp() { return avatarStamp; },
     set avatarStamp(v) { avatarStamp = v; },
     get avatarKey() { return avatarKey; },
-    set avatarKey(v) { avatarKey = v; },
+    set avatarKey(v) {
+      if (v !== avatarKey) voiceCall?.end();
+      avatarKey = v;
+    },
     get hasUserAvatar() { return hasUserAvatar; },
     set hasUserAvatar(v) { hasUserAvatar = v; },
     get userAvatarStamp() { return userAvatarStamp; },
@@ -621,6 +626,8 @@ if ('serviceWorker' in navigator) {
   // —— SSE 长连接与服务端事件分发（源码拆分在 static/features/sse-client.js） ——
   const { handle, dropEvents, connect, reloadIfFrontendChanged, resync } =
     window.VeyraFeatures.sseClient({
+      onCallEvent: ev => voiceCall?.handle(ev),
+      inCall: () => voiceCall?.active(),
       banner,
       log,
       input,
@@ -689,6 +696,22 @@ if ('serviceWorker' in navigator) {
     },
   });
 
+  voiceCall = window.VeyraFeatures.voiceCall({
+    canStart() {
+      if (appMode !== 'companion' || log.hidden || getPicking()) return false;
+      if (micInUse() || busy) {
+        flashHint('请先结束当前录音或等伙伴回复后再通话');
+        return false;
+      }
+      return true;
+    },
+    getName: () => botName,
+    getKey: () => avatarKey,
+    getAvatar: () => hasAvatar ? avatarUrl() : '',
+    busy: () => busy,
+    speak, stopSpeaking,
+    settings: () => setPanel('voice'),
+  });
 
   // 页内确认框，返回 Promise<boolean>；Esc/点遮罩算取消，Enter 算确定
   function confirmDialog(text) {
@@ -1166,6 +1189,8 @@ if ('serviceWorker' in navigator) {
   }
 
   function setPanel(name, options = {}) {
+    if (name !== 'chat') voiceCall?.end();
+    document.getElementById('voiceCallBtn').hidden = name !== 'chat';
     // 切走对话面板时确保退出多选：清掉 .is-selecting 并恢复输入框
     if (name !== 'chat' && typeof exitPickMode === 'function') exitPickMode();
     if (isTheaterPanel(name) && appMode !== 'theater') {
@@ -1240,9 +1265,9 @@ if ('serviceWorker' in navigator) {
       getPanel: () => panelEl.dataset.panel || 'chat',
       setPanel: (name) => setPanel(name, { fromBack: true }),
     });
-    window.veyraHandleBack = () => mobileBack.handle();
+    window.veyraHandleBack = () => voiceCall.end() || mobileBack.handle();
   } else {
-    window.veyraHandleBack = () => false;
+    window.veyraHandleBack = () => voiceCall.end();
   }
 
 
