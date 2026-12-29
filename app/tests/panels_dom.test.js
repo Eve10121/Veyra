@@ -907,6 +907,7 @@ function makeMockBackend() {
   const calls = [];
   const state = {
     plans: { enabled: true, revision: 1 },
+    gameVersion: 4, gameResolution: null,
     ui: {
       theme_mode: 'light',
       theme_light: 'studio',
@@ -1094,15 +1095,26 @@ function makeMockBackend() {
       state.plans = { enabled: body.enabled, revision: state.plans.revision + 1 };
       return reply({ ok: true, ...state.plans });
     }
+    if (u === '/api/tasks/a/runs/r/handle') {
+      if (state.missingHandleRoute) return reply({ ok: false, error: "'没有此操作'" }, 404);
+      state.gameResolution = body.handled ? 'manual' : null;
+      state.gameVersion++;
+      return reply({ ok: true, message: '处理状态已保存' });
+    }
     if (u === '/api/tasks') return reply({ ok: true, ...state.plans, tasks: [
-      { id: 'a', goal: '日常队列', run_id: 'r', version: 4, status: 'partial', started_at: 110, origin: 'chat' },
+      { id: 'a', goal: '日常队列', run_id: 'r', version: state.gameVersion, status: 'partial',
+        started_at: 110, origin: 'chat', resolution: state.gameResolution },
       { id: 'b', goal: '单跑日常', run_id: 's', version: 3, status: 'running', current_game: '游戏丙', started_at: 120 },
       { id: 'c', goal: '中断的日常', run_id: 't', version: 5, status: 'needs_review', started_at: 100 },
     ] });
-    if (u === '/api/tasks/a') return reply({ ok: true, task: { version: 4, runs: [
+    if (u === '/api/tasks/a') return reply({ ok: true, task: { version: state.gameVersion, runs: [
       { id: 'r', origin: 'chat', status: 'partial', started_at: 110, attempt: 1, games: [
         { name: '游戏甲', status: 'succeeded', report_ref: 'gone', summary: '领取完成' },
-        { name: '游戏乙', status: 'failed', error: '登录失败', report: { duration_s: 30, tail_logs: ['<script>'] } },
+        { game_id: 'g2', name: '游戏乙', status: 'failed', error: '登录失败', report: { duration_s: 30, tail_logs: ['<script>'] },
+          handled_at: state.legacyQueue ? undefined : state.gameResolution === 'manual' ? 120 : null,
+          resolved_by: state.gameResolution === 'rerun' ? 'new-run' : null,
+          rerun: state.gameResolution === 'rerun' ? { run_id: 'new-run', origin: 'chat', started_at: 145, summary: '补跑成功',
+            report: { duration_s: 45, tail_logs: ['<script>'] } } : null },
       ] },
     ] } });
     if (u === '/api/tasks/c') return reply({ ok: true, task: { version: 5, runs: [
@@ -1353,6 +1365,44 @@ async function runAllPanelTests() {
     retry.click();
     await flush();
     ok(backend.calls.some(c => c.url === '/api/tasks/a/runs/r/retry' && c.body.version === 4 && !c.body.games), 'retry bound to run version');
+    backend.state.legacyQueue = true;
+    await tasks.refresh();
+    ok(!doc.querySelector('[data-action="handle"]') && doc.querySelector('[data-action="retry"]') &&
+      env.panelEl.textContent.includes('选择「重启」'), 'legacy server prompts for restart beside retry');
+    backend.state.legacyQueue = false;
+    backend.state.missingHandleRoute = true;
+    await tasks.refresh();
+    doc.querySelector('[data-action="handle"]').click();
+    await flush();
+    ok(doc.querySelector('.task-feedback').textContent.includes('选择「重启」') &&
+      doc.querySelector('[data-action="handle"]'), 'unsupported action explains how to restart and retains the pending game');
+    backend.state.missingHandleRoute = false;
+    doc.querySelector('[data-filter="waiting"]').click();
+    doc.querySelector('[data-action="handle"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/a/runs/r/handle' && c.body.version === 4 &&
+      c.body.handled === true && c.body.game_id === 'g2'), 'manual resolution identifies the failed game and version');
+    ok(doc.querySelectorAll('.task-card').length === 1 && doc.querySelector('[data-filter="ended"]').textContent.includes('1') &&
+      env.panelEl.textContent.includes('详情中撤销处理'),
+      'handled card leaves the waiting tab and increments the ended count');
+    doc.querySelector('[data-filter="ended"]').click();
+    ok(env.panelEl.textContent.includes('已手动处理') && env.panelEl.textContent.includes('登录失败') &&
+      !doc.querySelector('[data-action="retry"]'), 'handled failures keep the original report without retry');
+    doc.querySelector('[data-action="undo"]').click();
+    await flush();
+    ok(backend.calls.some(c => c.url === '/api/tasks/a/runs/r/handle' && c.body.handled === false &&
+      c.body.game_id === 'g2' && c.body.version === 5), 'undo is versioned');
+    doc.querySelector('[data-filter="waiting"]').click();
+    ok(doc.querySelectorAll('.task-card').length === 2 && doc.querySelector('[data-action="retry"]'), 'undo restores retry');
+    backend.state.gameResolution = 'rerun';
+    await tasks.refresh();
+    doc.querySelector('[data-filter="ended"]').click();
+    ok(env.panelEl.textContent.includes('已通过后续执行完成') && env.panelEl.textContent.includes('查看后续成功战报') &&
+      env.panelEl.textContent.includes('登录失败') && env.panelEl.textContent.includes('补跑成功') && env.panelEl.textContent.includes('new-run') &&
+      !doc.querySelector('[data-action]') && !doc.querySelector('script'), 'linked success keeps both reports and escapes logs');
+    backend.state.gameResolution = null;
+    await tasks.refresh();
+    doc.querySelector('[data-filter="all"]').click();
     doc.querySelector('[data-stop="b"]').click();
     await flush();
     ok(backend.calls.some(c => c.url === '/api/tasks/b/runs/s/stop' && c.method === 'POST'), 'stop bound to run');
@@ -1371,7 +1421,8 @@ async function runAllPanelTests() {
       doc.querySelector('[data-stop="b"]'), 'disabled retains stop but removes new actions');
     doc.querySelector('[data-expand="a"]').click();
     await flush();
-    ok(env.panelEl.textContent.includes('登录失败') && !doc.querySelector('[data-action="retry"]'),
+    ok(env.panelEl.textContent.includes('登录失败') && !doc.querySelector('[data-action="retry"]') &&
+      !doc.querySelector('[data-action="handle"]'),
       'disabled retains history without retrying');
     doc.querySelector('[data-toggle-plans]').click();
     await flush();

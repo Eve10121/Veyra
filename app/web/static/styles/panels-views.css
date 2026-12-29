@@ -20,6 +20,17 @@
 .task-center button:disabled { opacity: .55; cursor: wait; }
 .task-tabs { margin: 18px 0; gap: 6px; }
 .task-tabs button { border-color: transparent; border-radius: 18px; }
+.task-feedback:not(:empty) {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  margin-top: 10px;
+  padding: 10px 14px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+}
 .task-center button[aria-pressed="true"], .task-center .task-primary {
   background: var(--accent-fill, var(--accent));
   color: var(--on-accent);
@@ -47,6 +58,8 @@
 .task-game { margin: 18px 0; border-left: 2px solid var(--line); padding: 2px 0 2px 14px; }
 .task-game p { margin: 5px 0; }
 .task-game .task-row + .task-row { margin-top: 10px; }
+.task-game .task-resolution { margin-top: 10px; }
+.task-game .task-resolution button { padding: 6px 12px; font-size: 13px; }
 .task-center details.task-report { margin: 0; padding: 0; background: transparent; border: 0; box-shadow: none; }
 .task-center details.task-report summary { cursor: pointer; color: var(--accent); font-size: 13px; padding: 5px 0; }
 .task-report pre { white-space: pre-wrap; overflow: auto; max-height: 240px; background: var(--panel-hover); padding: 12px; border-radius: 10px; }

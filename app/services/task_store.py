@@ -99,6 +99,14 @@ _MIGRATIONS = (
         )""",
         "INSERT INTO task_settings VALUES(1,1,1)",
     ),
+    (
+        # 处理状态与脚本结果分开保存。游戏日取自战报，不能用文件所在的自然日推断。
+        "ALTER TABLE game_run_items ADD COLUMN business_date TEXT",
+        "ALTER TABLE game_run_items ADD COLUMN handled_at REAL",
+        "ALTER TABLE game_run_items ADD COLUMN resolved_by TEXT REFERENCES runs(id)",
+        """CREATE INDEX unresolved_games ON game_run_items(game_id,business_date)
+           WHERE status='failed' AND resolved_by IS NULL""",
+    ),
 )
 
 

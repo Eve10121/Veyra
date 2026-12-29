@@ -11,6 +11,8 @@
       draft: '待确认', waiting: '等我处理', paused: '已暂停', completed: '已完成', cancelled: '已取消',
     };
     const origins = { schedule: '定时任务', trial: '定时试跑', manager: '游戏管家', chat: '聊天', retry: '失败重试' };
+    const resolutions = { manual: '已手动处理', rerun: '已通过后续执行完成', mixed: '失败项已处理' };
+    const restartHint = '当前服务还不支持「我已处理」。请在电脑托盘右键 Veyra，选择「重启」后再试。';
     const filters = { all: '全部', waiting: '等我处理', running: '进行中', ended: '已结束' };
     const esc = (v) => escapeHtml(String(v ?? ''));
     const when = (at) => new Date(at * 1000).toLocaleString('zh-CN', { hour12: false });
@@ -34,6 +36,7 @@
     function group(t) {
       if (t.status === 'running') return 'running';
       if (t.kind) return ['completed', 'cancelled'].includes(t.status) ? 'ended' : 'waiting';
+      if (t.resolution) return 'ended';
       return ['needs_review', 'failed', 'partial', 'rejected'].includes(t.status) ? 'waiting' : 'ended';
     }
 
@@ -43,31 +46,60 @@
       return `<span class="task-state" data-state="${esc(item.status)}">${esc(title)}</span>`;
     }
 
-    function gameHtml(game, index) {
-      const report = game.report;
-      const logs = report && Array.isArray(report.tail_logs) ? report.tail_logs.join('\n') : '';
-      const reason = game.error && game.error !== game.summary ? `<p>${esc(game.error)}</p>` : '';
-      const evidence = report ? `<details class="task-report"><summary>查看战报 · ${esc(report.duration_s)} 秒</summary>
+    function reportHtml(item, rerun = false) {
+      const report = item.report;
+      if (!report) return item.report_ref ?
+        `<small>${rerun ? '后续' : '原'}战报已过期或不可用，已保留摘要</small>` : '';
+      const logs = Array.isArray(report.tail_logs) ? report.tail_logs.join('\n') : '';
+      return `<details class="task-report"><summary>${rerun ? '查看后续成功战报' : '查看战报'} · ${esc(report.duration_s)} 秒</summary>
+          ${rerun ? `<small class="task-reference">后续执行编号 <code>${esc(item.run_id)}</code></small>` : ''}
           <small>${esc(report.started_at)} 至 ${esc(report.finished_at)} · 退出码 ${esc(report.exit_code ?? '未知')}</small>
-          ${report.summary && report.summary !== game.summary ? `<p>${esc(report.summary)}</p>` : ''}
-          ${logs ? `<pre>${esc(logs)}</pre>` : ''}</details>` :
-        (game.report_ref ? '<small>原战报已过期或不可用，已保留摘要</small>' : '');
+          ${report.summary && report.summary !== item.summary ? `<p>${esc(report.summary)}</p>` : ''}
+          ${logs ? `<pre>${esc(logs)}</pre>` : ''}</details>`;
+    }
+
+    const pendingFailure = game => game.status === 'failed' && game.handled_at == null && !game.resolved_by;
+    const handleButton = index => `<button data-action="handle" data-game="${index}"
+      title="保留原结果，移出待处理列表，不会启动游戏">我已处理</button>`;
+
+    function gameHtml(game, index, actionable, multiple) {
+      const reason = game.error && game.error !== game.summary ? `<p>${esc(game.error)}</p>` : '';
+      let resolution = '';
+      if (game.rerun) {
+        const next = game.rerun;
+        resolution = `<div class="task-resolution"><div class="task-row">
+          <span class="task-state" data-state="succeeded">${resolutions.rerun}</span>
+          <small>${esc(origins[next.origin] || '日常队列')} · ${esc(when(next.started_at))}</small></div>
+          ${next.summary ? `<p>${esc(next.summary)}</p>` : ''}${reportHtml(next, true)}</div>`;
+      } else if (game.handled_at != null) {
+        resolution = `<div class="task-row task-resolution"><span class="task-state">已手动处理</span>
+          <small>${esc(when(game.handled_at))}</small>
+          ${actionable ? `<button data-action="undo" data-game="${index}">撤销处理</button>` : ''}</div>`;
+      } else if (actionable && multiple && pendingFailure(game)) {
+        resolution = `<div class="task-row task-resolution">${handleButton(index)}</div>`;
+      }
       const review = enabled && game.status === 'needs_review' ?
         `<div class="task-row"><button data-action="done" data-game="${index}">已核对完成</button>
         <button data-action="missing" data-game="${index}">确认未完成</button></div>` : '';
       return `<div class="task-game"><div class="task-row"><strong>${esc(game.name)}</strong>
         ${game.status === 'succeeded' ? '<span class="task-state" data-state="succeeded">成功</span>' : badge(game)}</div>
-        ${game.summary ? `<p>${esc(game.summary)}</p>` : ''}${reason}${evidence}${review}</div>`;
+        ${game.summary ? `<p>${esc(game.summary)}</p>` : ''}${reason}${reportHtml(game)}${review}${resolution}</div>`;
     }
 
     function historyHtml(run, index) {
-      const failed = run.games.filter(g => g.status === 'failed');
-      const retry = enabled && !index && ['failed', 'partial'].includes(run.status) && failed.length ?
-        `<button class="task-primary" data-action="retry">仅重试${esc(failed.map(g => g.name).join('、'))}</button>` : '';
+      const failed = run.games.filter(pendingFailure);
+      const actionable = enabled && !index && ['failed', 'partial'].includes(run.status);
+      // 前端可单独刷新。旧服务返回的游戏记录不包含处理字段，也没有对应的接口。
+      const canHandle = actionable && failed.every(g => g.handled_at !== undefined);
+      const retry = actionable && failed.length ?
+        `<div class="task-row"><button class="task-primary" data-action="retry">仅重试${esc(failed.map(g => g.name).join('、'))}</button>
+        ${!canHandle ? `<small role="status">${restartHint}</small>` :
+          failed.length === 1 ? handleButton(run.games.indexOf(failed[0])) : ''}</div>` : '';
       const previous = index ? `<small>${esc(origins[run.origin])} · ${esc(when(run.started_at))}</small>${badge(run)}` : '';
       return `<section class="task-run"><div class="task-row"><b>第 ${esc(run.attempt)} 次执行</b>${previous}</div>
         <small class="task-reference">执行编号 <code>${esc(run.id)}</code></small>
-        ${index ? `<p>${esc(run.summary)}</p>` : ''}${run.games.map(gameHtml).join('')}${retry}</section>`;
+        ${index ? `<p>${esc(run.summary)}</p>` : ''}
+        ${run.games.map((g, i) => gameHtml(g, i, canHandle, failed.length > 1)).join('')}${retry}</section>`;
     }
 
     function card(t) {
@@ -86,8 +118,9 @@
       const summary = t.status !== 'running' ? t.summary : t.stop_requested_at ?
         '已请求停止，正在等待脚本退出和队列收尾' : (t.current_game ? '正在执行 ' + t.current_game : '队列已启动');
       return `<article class="task-card"><div class="task-row">
-        <strong class="task-title">${esc(t.goal)}</strong>${badge(t)}</div>
-        <p>${esc(summary)}</p><div class="task-row">
+        <strong class="task-title">${esc(t.goal)}</strong>
+        ${t.resolution ? `<span class="task-state" data-state="${t.resolution === 'rerun' ? 'succeeded' : 'handled'}">${esc(resolutions[t.resolution])}</span>` : badge(t)}</div>
+        <p>${t.resolution ? '原执行 · ' : ''}${esc(summary)}</p><div class="task-row">
         <small>${esc(origins[t.origin] || '日常队列')} · ${esc(when(t.started_at))}</small>
         <button data-expand="${esc(t.id)}" aria-expanded="${open}">${open ? '收起详情' : '查看详情'}</button>
         ${t.status === 'running' && !t.stop_requested_at ?
@@ -110,7 +143,7 @@
           <button type="button" role="switch" aria-label="伙伴委托" aria-checked="${enabled}" data-toggle-plans>
             ${enabled ? '已开启' : '已关闭'}</button></div>` : ''}
         <div class="task-row task-tabs">${tabs}</div>
-        <div role="status">${esc(message)}</div>
+        <div class="task-feedback" role="status">${esc(message)}</div>
         ${visible.map(card).join('') || `<p class="task-empty">${empty}</p>`}</div>`;
       panelEl.querySelector('[data-refresh]').onclick = () => refresh();
       const toggle = panelEl.querySelector('[data-toggle-plans]');
@@ -182,8 +215,12 @@
       const body = { version: task.version };
       let question = '';
       if (action === 'retry') {
-        const names = detail.runs[0].games.filter(g => g.status === 'failed').map(g => g.name);
+        const names = detail.runs[0].games.filter(pendingFailure).map(g => g.name);
         question = '仅重试' + names.join('、') + '？今日已完成的游戏会自动跳过。';
+      } else if (action === 'handle' || action === 'undo') {
+        body.game_id = detail.runs[0].games[index].game_id;
+        body.handled = action === 'handle';
+        action = 'handle';
       } else if (action !== 'stop') {
         const game = detail.runs[0].games[index];
         body.game_id = game.game_id;
@@ -195,14 +232,22 @@
       try {
         if (question && !(await confirmDialog(question))) return;
         if (view !== generation) return;
-        message = action === 'stop' ? '正在请求停止…' : '正在提交…';
+        message = action === 'handle' ? (body.handled ? '正在标记为已处理…' : '正在撤销处理…') :
+          action === 'stop' ? '正在请求停止…' : '正在提交…';
         paint();
         const data = await request(`/api/tasks/${task.id}/runs/${task.run_id}/${action}`, body);
         if (view !== generation) return;
         message = data.message;
-        if (action !== 'stop') filter = 'all';
+        if (action === 'handle') {
+          if (body.handled && filter === 'waiting' && detail.runs[0].games.filter(pendingFailure).length === 1) {
+            message += '。可在「已结束」的详情中撤销处理。';
+          }
+        } else if (action !== 'stop') filter = 'all';
       } catch (err) {
-        if (view === generation) message = err.message;
+        if (view === generation) {
+          message = action === 'handle' && err.status === 404 && err.message.includes('没有此操作') ?
+            restartHint : err.message;
+        }
       } finally {
         if (view === generation) {
           busy = false;

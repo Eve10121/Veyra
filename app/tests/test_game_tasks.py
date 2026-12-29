@@ -83,20 +83,41 @@ def test_game_tasks_chat_reports_partial_retry_and_expiry(make_settings):
         for game in (a, b):
             assert game["report"]["game_id"] == game["game_id"]
             assert game["report"]["run_id"] == row["run_id"]
-        retry = path + "/runs/" + row["run_id"] + "/retry"
-        body = {"version": row["version"], "games": ["g1"], "force": True}
+        run = path + "/runs/" + row["run_id"]
+        retry = run + "/retry"
+        mark = {"version": row["version"], "game_id": "g2", "handled": True}
+        _api(bridge, run + "/handle", {**mark, "game_id": "g1"}, 409)
+        _api(bridge, run + "/handle", {**mark, "handled": "false"}, 400)
+        bridge.active_key = "web:other"
+        _api(bridge, run + "/handle", mark, 404)
+        bridge.active_key = "web:main"
+        _api(bridge, run + "/handle", mark)
+        _api(bridge, run + "/handle", mark, 409)
+        bridge.task_store = TaskStore(bridge.task_store.path)
+        handled, = _api(bridge, "/api/tasks")["tasks"]
+        assert handled["status"] == "partial" and handled["resolution"] == "manual"
+        original = _api(bridge, path)["task"]["runs"][0]["games"][1]
+        assert original["handled_at"] and original["report"] == b["report"] and original["status"] == "failed"
+        _api(bridge, retry, {"version": handled["version"]}, 409)
+        _api(bridge, run + "/handle", {**mark, "handled": False, "version": handled["version"]})
+        restored, = _api(bridge, "/api/tasks")["tasks"]
+        assert not restored["resolution"] and restored["version"] == row["version"] + 2
+        assert queue._runner.run.call_count == bridge.runner.trigger.call_count == 2
+        body = {"version": restored["version"], "games": ["g1"], "force": True}
         _api(bridge, retry, body)
         _join(queue)
         _api(bridge, retry, body, 409)
         latest, old = _api(bridge, path)["task"]["runs"]
         assert old["status"] == "partial" and latest["status"] == "succeeded"
         assert latest["retry_of"] == old["id"] and latest["target"] == "g2" and latest["attempt"] == 2
+        assert old["games"][1]["rerun"]["report"] == latest["games"][0]["report"]
         assert [c.args[0]["id"] for c in queue._runner.run.call_args_list] == ["g1", "g2", "g2"]
         assert bridge.runner.trigger.call_count == 3
         assert all(c.kwargs["post_images"] == [b"shot"] for c in bridge.runner.trigger.call_args_list)
         game_reports.prune_old_reports(now=datetime.now() + timedelta(days=10), base_dir=queue.reports_dir)
         expired = _api(bridge, path)["task"]["runs"][1]["games"][1]
         assert expired["report"] is None and expired["summary"] == "登录失败" and expired["report_ref"]
+        assert expired["rerun"]["report"] is None and expired["rerun"]["summary"] == "完成"
 
 
 def test_game_tasks_manager_single_skip_and_reject(make_settings):
@@ -115,6 +136,23 @@ def test_game_tasks_manager_single_skip_and_reject(make_settings):
         assert skipped["status"] == "skipped" and "无需重复" in skipped["summary"]
         assert bad["status"] == denied["status"] == "rejected" and "unknown" in bad["summary"]
         assert queue._runner.run.call_count == 2 and len(events) == 6
+
+    # 手动处理一款后，重试请求不能通过自带的 games 或 force 再次启动它。
+    with _env(make_settings()) as (queue, bridge, _):
+        queue._runner.run.side_effect = [_result(False), _result(False), _result(), _result()]
+        _api(bridge, "/api/games/queue/start", {"games": ["g1", "g2"]})
+        _join(queue)
+        row, = _api(bridge, "/api/tasks")["tasks"]
+        run = f"/api/tasks/{row['id']}/runs/{row['run_id']}"
+        _api(bridge, run + "/handle", {"game_id": "g1", "handled": True, "version": row["version"]})
+        pending, = _api(bridge, "/api/tasks")["tasks"]
+        assert not pending["resolution"]
+        _api(bridge, run + "/retry", {"version": pending["version"], "games": ["g1"], "force": True})
+        _join(queue)
+        assert [c.args[0]["id"] for c in queue._runner.run.call_args_list] == ["g1", "g2", "g2"]
+        assert queue.run_single("g1", force=False)[0]  # 手动处理没有将日常标成今日成功
+        _join(queue)
+        assert _api(bridge, "/api/tasks")["tasks"][0]["status"] == "succeeded"
 
 
 def test_game_tasks_bg_stop_only_finalizes_after_worker_exit(make_settings):
@@ -197,6 +235,47 @@ def test_game_tasks_cross_persona_and_stale_stop(make_settings):
             release.set()
             _join(queue)
         assert bridge.personal_tasks().queue_list()[0]["status"] == "stopped"
+
+    # 独立重跑按伙伴和刷新日匹配。先成功再失败、另一个伙伴成功、跨刷新线都不能消除失败。
+    with _env(make_settings()) as (queue, bridge, events):
+        now = datetime.now().replace(hour=23, minute=55)
+        queue._now = lambda: now
+        queue._runner.run.side_effect = [
+            _result(), _result(), _result(False), _result(), _result(), _result(False), _result(),
+        ]
+        assert queue.run_single("g2")[0]
+        _join(queue)
+        assert "已开始" in _tool(games="g1,g2", force=True)
+        _join(queue)
+        row = _api(bridge, "/api/tasks")["tasks"][0]
+        path = "/api/tasks/" + row["id"]
+        run = path + "/runs/" + row["run_id"]
+        assert row["status"] == "partial" and not row["resolution"]
+        bridge.active_key = "web:other"
+        assert queue.run_single("g2")[0]
+        _join(queue)
+        bridge.active_key = "web:main"
+        assert not _api(bridge, path)["task"]["runs"][0]["games"][1]["resolved_by"]
+        now += timedelta(minutes=10)
+        assert "已开始" in _tool(games="g2", force=True)
+        _join(queue)
+        success, settled, _ = _api(bridge, "/api/tasks")["tasks"]
+        assert success["status"] == "succeeded" and success["id"] != row["id"]
+        assert settled["id"] == row["id"] and settled["resolution"] == "rerun"
+        first, = _api(bridge, path)["task"]["runs"]
+        a, b = first["games"]
+        assert first["status"] == "partial" and not a["resolved_by"] and not b["report"]["ok"]
+        assert b["rerun"]["run_id"] == success["run_id"] and b["rerun"]["report"]["ok"]
+        assert b["rerun"]["report"]["business_date"] == b["report"]["business_date"]
+        _api(bridge, run + "/retry", {"version": settled["version"]}, 409)
+        _api(bridge, run + "/handle", {"version": settled["version"], "game_id": "g2", "handled": True}, 409)
+        assert queue.run_single("g2")[0]
+        _join(queue)
+        now += timedelta(hours=6)
+        assert queue.run_single("g2")[0]
+        _join(queue)
+        recent, failed = _api(bridge, "/api/tasks")["tasks"][:2]
+        assert recent["status"] == "succeeded" and failed["status"] == "failed" and not failed["resolution"]
 
 
 def test_game_tasks_scheduler_reply_before_end_and_late_result(make_settings):
@@ -337,6 +416,34 @@ def test_game_tasks_recovery_exact_reports_then_manual_review(make_settings):
         _api(bridge, run + "/review", body, 409)
         assert _api(bridge, path)["task"]["runs"][0]["status"] == "partial"
         assert not queue._runner.run.called and not events and not bridge.runner.trigger.called
+
+    # 升级前留下的两次独立执行应在首次恢复时关联，再次恢复不重复写入。
+    with _env(make_settings()) as (queue, bridge, events):
+        queue._runner.run.side_effect = [_result(False), _result(False), _result()]
+        assert "已开始" in _tool(games="g1,g2")
+        _join(queue)
+        with bridge.task_store.transaction() as db:
+            db.execute("UPDATE game_run_items SET business_date=NULL")
+        assert queue.run_single("g2")[0]
+        _join(queue)
+        with bridge.task_store.transaction() as db:
+            db.execute("UPDATE game_run_items SET business_date=NULL")
+        success, old = _api(bridge, "/api/tasks")["tasks"]
+        assert not old["resolution"]
+        for _ in range(2):
+            assert game_tasks.recover_queues(bridge.task_store, queue.reports_dir) == 0
+        path = "/api/tasks/" + old["id"]
+        restored = _api(bridge, path)["task"]
+        assert restored["version"] == old["version"] + 1
+        a, b = restored["runs"][0]["games"]
+        assert not a["resolved_by"] and b["rerun"]["report"]["run_id"] == success["run_id"]
+        assert not next(t for t in _api(bridge, "/api/tasks")["tasks"] if t["id"] == old["id"])["resolution"]
+        run = path + "/runs/" + old["run_id"]
+        _api(bridge, run + "/handle", {"game_id": "g1", "handled": True, "version": restored["version"]})
+        mixed = next(t for t in _api(bridge, "/api/tasks")["tasks"] if t["id"] == old["id"])
+        assert mixed["resolution"] == "mixed" and mixed["status"] == "failed"
+        _api(bridge, run + "/retry", {"version": mixed["version"]}, 409)
+        assert queue._runner.run.call_count == bridge.runner.trigger.call_count == 3
 
 
 def test_game_tasks_failed_thread_and_missing_evidence(make_settings):

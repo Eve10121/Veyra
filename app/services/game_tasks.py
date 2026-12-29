@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
@@ -47,18 +49,40 @@ class GameTasks(TaskManager):
     def owner(self):
         return self._owner
 
-    def _retry_items(self, db, retry: Retry) -> list[str]:
-        task = self._checked(db, retry.task_id, retry.version)
+    def _failed_run(self, db, task_id, run_id, version):
+        task = self._checked(db, task_id, version)
         if not task["source_ref"].startswith("game_queue:"):
             raise Conflict("请从原委托继续此步骤")
-        run = _run(db, retry.task_id, retry.run_id)
+        run = _run(db, task_id, run_id)
         if task["status"] in ("cancelled", "completed", "paused") or run["status"] not in ("partial", "failed"):
-            raise Conflict("这次执行不可重试")
+            raise Conflict("这次执行没有可处理的失败项")
         latest = db.execute("SELECT id FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1",
-                            (retry.task_id,)).fetchone()
-        if latest["id"] != retry.run_id:
+                            (task_id,)).fetchone()
+        if latest["id"] != run_id:
             raise Conflict("已有后续执行，请刷新")
-        failed = [item["game_id"] for item in _items(db, retry.run_id) if item["status"] == "failed"]
+        return task
+
+    def handle_game(self, task_id: str, run_id: str, *, version: int, game_id: str, handled: bool) -> None:
+        """只改变失败项是否需要处理，不改原战报、每日完成标记或定时规则。"""
+        if type(handled) is not bool or not isinstance(game_id, str) or not game_id:
+            raise ValueError("请指定游戏和处理状态")
+        with self._store.transaction() as db:
+            task = self._failed_run(db, task_id, run_id, version)
+            now = self._clock()
+            changed = db.execute(
+                """UPDATE game_run_items SET handled_at=? WHERE run_id=? AND game_id=?
+                   AND status='failed' AND resolved_by IS NULL AND (handled_at IS NULL)=?""",
+                (now if handled else None, run_id, game_id, handled),
+            ).rowcount
+            if not changed:
+                raise Conflict("失败项已变化，请刷新后重试")
+            _event(db, task, now, "user", "handle_game" if handled else "undo_handle_game",
+                   run_id=run_id, evidence=game_id)
+
+    def _retry_items(self, db, retry: Retry) -> list[str]:
+        self._failed_run(db, retry.task_id, retry.run_id, retry.version)
+        failed = [item["game_id"] for item in _items(db, retry.run_id)
+                  if item["status"] == "failed" and item["handled_at"] is None and not item["resolved_by"]]
         if not failed:
             raise Conflict("没有已核实的失败项")
         return failed
@@ -183,7 +207,15 @@ class GameTasks(TaskManager):
             rows = db.execute(
                 """SELECT t.id,t.goal,t.version,t.updated_at,r.id AS run_id,r.origin,r.status,r.summary,
                           r.stop_requested_at, r.started_at,
-                          (SELECT name FROM game_run_items WHERE run_id=r.id AND status='running') AS current_game
+                          (SELECT name FROM game_run_items WHERE run_id=r.id AND status='running') AS current_game,
+                          CASE WHEN r.status IN ('failed','partial') THEN (
+                              SELECT CASE
+                                  WHEN count(*)=0 OR count(coalesce(resolved_by,handled_at))<count(*) THEN NULL
+                                  WHEN count(resolved_by)=count(*) THEN 'rerun'
+                                  WHEN count(resolved_by)=0 THEN 'manual'
+                                  ELSE 'mixed' END
+                              FROM game_run_items WHERE run_id=r.id AND status='failed'
+                          ) END AS resolution
                    FROM tasks t JOIN runs r ON r.rowid=(SELECT rowid FROM runs WHERE task_id=t.id ORDER BY rowid DESC LIMIT 1)
                    WHERE t.owner=? AND t.source_ref LIKE 'game_queue:%'
                    ORDER BY t.updated_at DESC,t.rowid DESC""", (self.owner,)
@@ -198,12 +230,31 @@ class GameTasks(TaskManager):
             runs = [dict(r) for r in db.execute("SELECT * FROM runs WHERE task_id=? ORDER BY rowid DESC", (task_id,))]
             for run in runs:
                 run["games"] = _items(db, run["id"])
+                for game in run["games"]:
+                    if game["resolved_by"]:
+                        row = db.execute(
+                            """SELECT r.id AS run_id,r.origin,r.started_at,g.summary,g.report_ref
+                               FROM game_run_items g JOIN runs r ON r.id=g.run_id JOIN tasks t ON t.id=r.task_id
+                               WHERE g.run_id=? AND g.game_id=? AND t.owner=? AND g.business_date=?
+                                 AND g.status='succeeded'""",
+                            (game["resolved_by"], game["game_id"], self.owner, game["business_date"]),
+                        ).fetchone()
+                        if row:
+                            game["rerun"] = dict(row)
         for run in runs:
             for game in run["games"]:
                 if game["report_ref"]:
                     game["report"] = game_reports.read_linked(
                         game["report_ref"], self.owner, run["id"], game["game_id"], base_dir=reports_dir
                     )
+                rerun = game.get("rerun")
+                if rerun:
+                    report = game_reports.read_linked(
+                        rerun["report_ref"], self.owner, rerun["run_id"], game["game_id"], base_dir=reports_dir
+                    )
+                    rerun["report"] = report if report and report["ok"] and (
+                        report.get("business_date") == game["business_date"]
+                    ) else None
         return {"id": task_id, "goal": task["goal"], "version": task["version"], "runs": runs}
 
 
@@ -291,23 +342,69 @@ def _outcome(games: list[dict]) -> tuple[str, str]:
     return ("partial" if done else "failed"), f"成功 {done} 款，失败 {len(games) - done} 款"
 
 
+def _linked_day(report):
+    try:
+        return date.fromisoformat(report["business_date"]).isoformat()
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def _link_rerun(db, run_id, gid, day):
+    """只用后续同一伙伴、同款、同游戏日的首份成功战报。执行顺序与队列历史一致。"""
+    earlier = db.execute(
+        """SELECT f.run_id,old.task_id FROM game_run_items f
+           JOIN runs old ON old.id=f.run_id JOIN tasks t ON t.id=old.task_id
+           JOIN runs newer ON newer.id=? JOIN tasks nt ON nt.id=newer.task_id
+           WHERE f.game_id=? AND f.business_date=? AND f.status='failed' AND f.resolved_by IS NULL
+             AND t.owner=nt.owner AND t.source_ref LIKE 'game_queue:%' AND old.rowid<newer.rowid""",
+        (run_id, gid, day),
+    ).fetchall()
+    for item in earlier:
+        db.execute("UPDATE game_run_items SET resolved_by=? WHERE run_id=? AND game_id=?",
+                   (run_id, item["run_id"], gid))
+        task = db.execute("SELECT * FROM tasks WHERE id=?", (item["task_id"],)).fetchone()
+        _event(db, task, time.time(), "queue", "link_rerun", run_id=item["run_id"],
+               evidence=f"game_run:{run_id}:{gid}")
+
+
 def _save_item(db, run_id, gid, report, ref):
-    db.execute(
-        """UPDATE game_run_items SET status=?,summary=?,error=?,report_ref=?
+    day = _linked_day(report)
+    changed = db.execute(
+        """UPDATE game_run_items SET status=?,summary=?,error=?,report_ref=?,business_date=?
            WHERE run_id=? AND game_id=? AND status IN ('pending','running')""",
         ("succeeded" if report["ok"] else "failed", str(report.get("summary") or "")[:400],
-         str(report.get("error") or "")[:400], ref, run_id, gid),
-    )
+         str(report.get("error") or "")[:400], ref, day, run_id, gid),
+    ).rowcount
+    if changed and day and report["ok"]:
+        _link_rerun(db, run_id, gid, day)
+
+
+def _backfill_report_days(store, root):
+    """旧库未记录游戏日。仅在升级后按执行顺序读取尚可核实的战报，过期时保留手动处理。"""
+    with store.transaction() as db:
+        rows = db.execute(
+            """SELECT g.run_id,g.game_id,g.report_ref,g.status,t.owner
+               FROM game_run_items g JOIN runs r ON r.id=g.run_id JOIN tasks t ON t.id=r.task_id
+               WHERE g.business_date IS NULL AND g.report_ref!='' ORDER BY r.rowid"""
+        ).fetchall()
+        for row in rows:
+            rid, gid = row["run_id"], row["game_id"]
+            report = game_reports.read_linked(row["report_ref"], row["owner"], rid, gid, base_dir=root)
+            day = _linked_day(report) if report and report["ok"] == (row["status"] == "succeeded") else ""
+            db.execute("UPDATE game_run_items SET business_date=? WHERE run_id=? AND game_id=?", (day, rid, gid))
+            if day and report["ok"]:
+                _link_rerun(db, rid, gid, day)
 
 
 def recover_queues(store: TaskStore, reports_dir: Path | None = None, *, sync_scheduler: bool = True) -> int:
     """在通用恢复前补齐已落盘但来不及登记的战报，不触发游戏或聊天。"""
+    root = reports_dir or game_reports.REPORTS_DIR
+    _backfill_report_days(store, root)
     with store.transaction(write=False) as db:
         runs = db.execute(
             """SELECT r.*,t.owner FROM runs r JOIN tasks t ON t.id=r.task_id
                WHERE r.status='running' AND EXISTS(SELECT 1 FROM game_run_items WHERE run_id=r.id)"""
         ).fetchall()
-    root = reports_dir or game_reports.REPORTS_DIR
     for run in runs:
         mgr = GameTasks(store, run["owner"])
         with store.transaction() as db:

@@ -115,6 +115,11 @@ def tasks(handler) -> None:
             retry = game_tasks.Retry(task_id, run_id, body.get("version"))
             manager.retry_games(retry)
             ok, message = game_queue.QUEUE.start(retry=retry, source="retry")
+        elif action == "handle":
+            handled = body.get("handled")
+            manager.handle_game(task_id, run_id, version=body.get("version"),
+                                game_id=body.get("game_id"), handled=handled)
+            ok, message = True, "已标记为手动处理，原战报已保留" if handled else "已撤销，游戏已回到待处理列表"
         elif action == "review":
             manager.review_game(task_id, run_id, version=body.get("version"),
                                 game_id=body.get("game_id"), succeeded=body.get("succeeded"))
