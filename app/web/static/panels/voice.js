@@ -176,21 +176,48 @@
             '<div id="ttsCloudBox" class="hb-section" hidden>' +
               '<h3 class="hb-section-title">云端接口配置</h3>' +
               '<div class="form-grid">' +
-                '<label>接口风格<select id="ttsCloudStyle">' +
+                '<label class="span-2">接口风格<select id="ttsCloudStyle">' +
                   '<option value="openai">OpenAI 兼容</option>' +
                   '<option value="qwen">千问AI平台（DashScope）</option>' +
+                  '<option value="breezeblue">BreezeBlue</option>' +
                 '</select></label>' +
-                '<label>接口地址<input id="ttsCloudBase" placeholder="https://anyaigc.ai/v1" /></label>' +
-                '<label>模型<input id="ttsCloudModel" placeholder="gpt-4o-mini-tts" /></label>' +
-                '<label>API Key<input type="password" id="ttsCloudKey" placeholder="sk-…" autocomplete="off" /></label>' +
-                '<label class="span-2">音色<input id="ttsCloudVoice" list="ttsVoiceOptions" placeholder="alloy 或复刻后的音色 ID" /></label>' +
-                '<datalist id="ttsVoiceOptions"></datalist>' +
-                '<label class="span-2">复刻用的参考音频' +
-                  '<div class="vc-inline-field">' +
-                    '<input id="ttsCloudRef" placeholder="本地音频路径，例如 D:\\参考音频\\样例.wav" />' +
-                    '<button type="button" id="ttsClone">用参考音频复刻</button>' +
+                '<div id="ttsBreezeFields" class="form-grid span-2" hidden>' +
+                  '<label>API Key<input type="password" id="ttsBreezeKey" placeholder="brz_…" autocomplete="off" /></label>' +
+                  '<label>模型（可选）<input id="ttsBreezeModel" list="ttsBreezeModels" placeholder="留空由 BreezeBlue 选择" /></label>' +
+                  '<datalist id="ttsBreezeModels">' +
+                    '<option value="breeze-tts-2.6"></option>' +
+                    '<option value="breeze-tts-2.6-master"></option>' +
+                    '<option value="breeze-tts-2-multilingual"></option>' +
+                  '</datalist>' +
+                  '<label>音色库<select id="ttsBreezeSource">' +
+                    '<option value="personal">我的音色</option>' +
+                    '<option value="default">公共音色</option>' +
+                  '</select></label>' +
+                  '<div>' +
+                    '<label for="ttsBreezeSearch">搜索音色（可选）</label>' +
+                    '<div class="vc-inline-field">' +
+                      '<input id="ttsBreezeSearch" type="text" placeholder="名称或描述" />' +
+                      '<button type="button" id="ttsBreezeFetch">获取音色</button>' +
+                    '</div>' +
                   '</div>' +
-                '</label>' +
+                  '<label class="span-2" id="ttsBreezePicker" hidden>选择音色<select id="ttsBreezeOptions"></select></label>' +
+                  '<label class="span-2">音色 ID<input id="ttsBreezeVoice" placeholder="从音色库选择，或粘贴 voice_id" /></label>' +
+                  '<label class="span-2">朗读指令（可选）<input id="ttsBreezeInstructions" placeholder="例如，语气温柔，语速稍慢" /></label>' +
+                  '<div class="span-2 muted">在 <a href="https://breezeblue.ai/zh/app/developer" target="_blank" rel="noopener noreferrer">BreezeBlue 开发者控制台</a> 获取密钥。试听和朗读会将文本发送至 BreezeBlue，可能消耗积分。</div>' +
+                '</div>' +
+                '<div class="form-grid span-2" id="ttsOtherCloudFields">' +
+                  '<label>接口地址<input id="ttsCloudBase" placeholder="https://anyaigc.ai/v1" /></label>' +
+                  '<label>模型<input id="ttsCloudModel" placeholder="gpt-4o-mini-tts" /></label>' +
+                  '<label>API Key<input type="password" id="ttsCloudKey" placeholder="sk-…" autocomplete="off" /></label>' +
+                  '<label class="span-2">音色<input id="ttsCloudVoice" list="ttsVoiceOptions" placeholder="alloy 或复刻后的音色 ID" /></label>' +
+                  '<datalist id="ttsVoiceOptions"></datalist>' +
+                  '<label class="span-2">复刻用的参考音频' +
+                    '<div class="vc-inline-field">' +
+                      '<input id="ttsCloudRef" placeholder="本地音频路径，例如 D:\\参考音频\\样例.wav" />' +
+                      '<button type="button" id="ttsClone">用参考音频复刻</button>' +
+                    '</div>' +
+                  '</label>' +
+                '</div>' +
               '</div>' +
             '</div>' +
             '<div class="vc-health-bar" id="ttsHealth"><span class="vc-pill">读取中…</span></div>' +
@@ -416,6 +443,72 @@
       // —— 语音朗读的设置 ——
       const ttsEl = (id) => document.getElementById(id);
       let ttsReady = false;
+      let breezeRequest = 0;
+      const isBreeze = () => ttsEl('ttsCloudStyle').value === 'breezeblue';
+      function resetBreezePicker() {
+        breezeRequest++;
+        if (ttsEl('ttsBreezeFetch').disabled) ttsEl('ttsStatus').textContent = '';
+        ttsEl('ttsBreezeFetch').disabled = false;
+        ttsEl('ttsBreezePicker').hidden = true;
+        ttsEl('ttsBreezeOptions').innerHTML = '';
+      }
+      ttsEl('ttsBreezeKey').addEventListener('input', resetBreezePicker);
+      ttsEl('ttsBreezeSearch').oninput = resetBreezePicker;
+      ttsEl('ttsBreezeSource').onchange = resetBreezePicker;
+      ttsEl('ttsBreezeFetch').onclick = async () => {
+        resetBreezePicker();
+        const request = breezeRequest;
+        const status = ttsEl('ttsStatus');
+        const button = ttsEl('ttsBreezeFetch');
+        const options = ttsEl('ttsBreezeOptions');
+        button.disabled = true;
+        status.className = 'status';
+        status.textContent = '正在获取音色…';
+        try {
+          const resp = await fetch('/api/tts/voices', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              cloud_style: 'breezeblue',
+              breezeblue_api_key: ttsEl('ttsBreezeKey').value,
+              voice_type: ttsEl('ttsBreezeSource').value,
+              search: ttsEl('ttsBreezeSearch').value.trim(),
+            }),
+          });
+          const data = await resp.json();
+          if (request !== breezeRequest || ttsEl('ttsBreezeFetch') !== button) return;
+          if (!resp.ok || data.error) throw new Error(data.error || '获取音色失败');
+          if (!data.voices?.length) {
+            status.textContent = '未找到音色，可切换音色库或直接填写音色 ID';
+            return;
+          }
+          const addOption = (value, label) => {
+            const option = document.createElement('option');
+            option.setAttribute('value', value);
+            option.textContent = label;
+            options.appendChild(option);
+          };
+          addOption('', '请选择音色');
+          data.voices.forEach(v => addOption(v.id, v.name === v.id ? v.id : v.name + ' · ' + v.id));
+          ttsEl('ttsBreezePicker').hidden = false;
+          status.textContent = data.voices.length === 100
+            ? '仅显示前 100 个音色，可输入关键词缩小范围'
+            : '已获取 ' + data.voices.length + ' 个音色，选择后保存即可试听';
+        } catch (err) {
+          if (request !== breezeRequest) return;
+          status.className = 'status bad';
+          status.textContent = err.message;
+        } finally {
+          if (request === breezeRequest) button.disabled = false;
+        }
+      };
+      ttsEl('ttsBreezeOptions').onchange = () => {
+        const id = ttsEl('ttsBreezeOptions').value;
+        if (!id) return;
+        ttsEl('ttsBreezeVoice').value = id;
+        markTtsDirty();
+      };
+      ttsEl('ttsBreezeVoice').oninput = () => { ttsEl('ttsBreezeOptions').value = ''; };
       async function loadTtsPanel() {
         try {
           const [cfg, st] = await Promise.all([
@@ -440,16 +533,25 @@
           ttsEl('ttsCloudVoice').value = cfg.cloud_voice || '';
           ttsEl('ttsCloudKey').value = '';
           ttsEl('ttsCloudKey').placeholder = cfg.cloud_api_key_set ? cfg.cloud_api_key : 'sk-…';
+          ttsEl('ttsBreezeKey').value = '';
+          ttsEl('ttsBreezeKey').placeholder = cfg.breezeblue_api_key_set ? cfg.breezeblue_api_key : 'brz_…';
+          ttsEl('ttsBreezeVoice').value = cfg.breezeblue_voice || '';
+          ttsEl('ttsBreezeModel').value = cfg.breezeblue_model || '';
+          ttsEl('ttsBreezeInstructions').value = cfg.breezeblue_instructions || '';
           const syncCloud = () => {
             const backend = ttsEl('ttsBackend').value;
             // 合成服务 / 参考音频 / 本地服务 这一整块只有 GPT-SoVITS 用得上
             ttsEl('ttsLocalBox').hidden = backend !== 'gpt_sovits';
             ttsEl('ttsCloudBox').hidden = backend !== 'cloud';
+            ttsEl('ttsBreezeFields').hidden = !isBreeze();
+            ttsEl('ttsOtherCloudFields').hidden = isBreeze();
+            resetBreezePicker();
           };
           ttsEl('ttsBackend').onchange = syncCloud;
+          ttsEl('ttsCloudStyle').onchange = syncCloud;
           syncCloud();
           // 音色框挂上账号里的复刻音色（控制台建的也在里面），点一下就能选
-          if (cfg.cloud_api_key_set) {
+          if (cfg.cloud_api_key_set && cfg.cloud_style === 'qwen') {
             fetch('/api/tts/voices')
               .then((r) => r.json())
               .then((d) => {
@@ -534,9 +636,11 @@
                   pillHtml(cfg.endpoint || 'http://127.0.0.1:9880') +
                   pillHtml('需先启动 GPT-SoVITS 的 api_v2.py'))
             : (cfg.backend === 'cloud'
-                ? pillHtml(`云端 TTS · ${cfg.cloud_model || '未填模型'}`, 'is-good') +
+                ? (cfg.cloud_style === 'breezeblue'
+                    ? pillHtml('BreezeBlue · ' + (cfg.breezeblue_model || '自动选择模型'), 'is-good')
+                    : pillHtml(`云端 TTS · ${cfg.cloud_model || '未填模型'}`, 'is-good')) +
                   pillHtml(`已缓存 ${st.cached} 句`) +
-                  pillHtml('支持参考音频复刻')
+                  (cfg.cloud_style === 'qwen' ? pillHtml('支持参考音频复刻') : '')
                 : (cfg.backend === 'system'
                     ? pillHtml('系统声音 · 离线可用')
                     : pillHtml('朗读已关闭')));
@@ -560,7 +664,8 @@
       };
       ['ttsBackend', 'ttsChars', 'ttsEndpoint', 'ttsRef', 'ttsRefText',
        'ttsAuto', 'ttsHome', 'ttsPython', 'ttsYaml', 'ttsCloudStyle',
-       'ttsCloudBase', 'ttsCloudModel', 'ttsCloudVoice', 'ttsCloudRef', 'ttsCloudKey'].forEach((id) => {
+       'ttsCloudBase', 'ttsCloudModel', 'ttsCloudVoice', 'ttsCloudRef', 'ttsCloudKey',
+       'ttsBreezeKey', 'ttsBreezeVoice', 'ttsBreezeModel', 'ttsBreezeInstructions'].forEach((id) => {
         const node = ttsEl(id);
         if (!node) return;
         node.addEventListener('input', markTtsDirty);
@@ -635,7 +740,7 @@
               backend: ttsEl('ttsBackend').value,
               mode: ttsEl('ttsMode').value,
               endpoint: ttsEl('ttsEndpoint').value,
-              ref_audio: ttsEl('ttsBackend').value === 'cloud'
+              ref_audio: ttsEl('ttsBackend').value === 'cloud' && !isBreeze()
                 ? ttsEl('ttsCloudRef').value
                 : ttsEl('ttsRef').value,
               ref_text: ttsEl('ttsRefText').value,
@@ -644,11 +749,18 @@
               home: ttsEl('ttsHome').value,
               python: ttsEl('ttsPython').value,
               server_config: ttsEl('ttsYaml').value,
-              cloud_base_url: ttsEl('ttsCloudBase').value,
               cloud_style: ttsEl('ttsCloudStyle').value,
-              cloud_model: ttsEl('ttsCloudModel').value,
-              cloud_voice: ttsEl('ttsCloudVoice').value,
-              cloud_api_key: ttsEl('ttsCloudKey').value,
+              ...(isBreeze() ? {
+                breezeblue_api_key: ttsEl('ttsBreezeKey').value,
+                breezeblue_voice: ttsEl('ttsBreezeVoice').value,
+                breezeblue_model: ttsEl('ttsBreezeModel').value,
+                breezeblue_instructions: ttsEl('ttsBreezeInstructions').value,
+              } : {
+                cloud_base_url: ttsEl('ttsCloudBase').value,
+                cloud_model: ttsEl('ttsCloudModel').value,
+                cloud_voice: ttsEl('ttsCloudVoice').value,
+                cloud_api_key: ttsEl('ttsCloudKey').value,
+              }),
             }),
           });
           const data = await resp.json().catch(() => ({}));
@@ -719,6 +831,10 @@
       ttsEl('ttsTest').onclick = async () => {
         const el = ttsEl('ttsStatus');
         el.className = 'status';
+        if (ttsSaveBtn.classList.contains('is-dirty')) {
+          el.textContent = '请先保存朗读设置，再试听';
+          return;
+        }
         el.textContent = '合成中…';
         const started = Date.now();
         try {

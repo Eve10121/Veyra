@@ -1,6 +1,7 @@
 r"""把她的回复念出来。
 
-两种后端：
+朗读后端：
+- `cloud`：OpenAI 兼容、千问 DashScope 或 BreezeBlue
 - `gpt_sovits`：本地 GPT-SoVITS 的 api_v2.py（http://127.0.0.1:9880），音色靠参考音频克隆
 - `system`：浏览器 speechSynthesis（零依赖、离线，但机械音）
 

@@ -31,7 +31,7 @@ Veyra 是运行在本机的桌面 AI 伙伴，有独立的人格和记忆，能�
 | 文档 | **收** Word（.doc/.docx）/ Excel（.xlsx）/ PDF / 纯文本 → 抽正文进对话；**产** `.docx`（`write_doc`：可按模板套排版、填占位符、指定目录） |
 | 搜索 | 三层：DeepSeek 原生服务端搜索（带引用摘要）→ 模型网关 `/tools/search` → Bing RSS / DuckDuckGo 抓取；启动日志会写走的是哪层 |
 | 伙伴语音通话 | 点击聊天顶栏的电话图标开始通话。停顿后自动发送，伙伴朗读结束后继续收音，可开关双向字幕、静音或点击打断朗读。头像周围的环形频谱随麦克风和合成音频变化，浏览器系统朗读只显示说话状态 |
-| 语音 | TTS（本地 GPT-SoVITS / 千问云端 / 浏览器 speechSynthesis，纯标准库实现，兼容 Python 3.13+）、ASR（sherpa-onnx + SenseVoice） |
+| 语音 | TTS（本地 GPT-SoVITS / 千问云端 / [BreezeBlue](https://breezeblue.ai/zh/app/developer) / OpenAI 兼容接口 / 浏览器 speechSynthesis，纯标准库实现，兼容 Python 3.13+）、ASR（sherpa-onnx + SenseVoice） |
 | 手机 | 局域网 / Tailscale 浏览器直连，或从 Releases 下载 APK（`Veyra-*-android.apk`）安装；内置**手机离线剧场**，无电脑时也能直连模型 API 游玩，连回电脑后一键双向同步 |
 | 剧场模式 | 与伙伴模式、主记忆和现实工具隔离。支持 SillyTavern V2/V3 角色卡（PNG/JSON）和预设（含 SPreset 工具流与消息压合），对齐酒馆宏、世界书高级规则和提示词管理器，支持 **Claude / Gemini 原生协议**。<br>**原生接管 MVU 变量更新**，支持 JSONPatch 路径约束、额外模型解析配置、逐条校验与自动恢复。<br>内置酒馆助手，可按全局、预设、角色卡或世界书管理脚本，查看提示词、变量和日志。支持正则与沙盒状态栏渲染（Vue / YAML / jQuery / Lodash），可通过 Git 链接安装第三方扩展（如柏宝书） |
 

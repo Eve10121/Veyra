@@ -84,10 +84,15 @@ DEFAULTS: dict[str, object] = {
     # 例如 {"sad": "qwen-audio-3.1-tts-flash-bailian-xxxx"}
     "emotion_voices": {},
     "cloud_api_key": "",
+    # BreezeBlue 使用固定的官方接口，切换时不借用其他平台的密钥和音色。
+    "breezeblue_api_key": "",
+    "breezeblue_voice": "",
+    "breezeblue_model": "",
+    "breezeblue_instructions": "",
 }
 
 _BACKENDS = ("off", "gpt_sovits", "system", "cloud")
-_CLOUD_STYLES = ("openai", "qwen")
+_CLOUD_STYLES = ("openai", "qwen", "breezeblue")
 _MODES = ("click", "auto")
 _CLICK_SCOPES = ("line", "reply")
 
@@ -136,6 +141,8 @@ def voice_for(emotion: str, cfg: dict) -> str:
     只认模型明确带的标签（`[[emotion:sad]]`），关键词猜出来的情绪不参与音色路由 ——
     猜错的代价是「语气和音色对不上」，比不变还怪。
     """
+    if (cfg or {}).get("cloud_style") == "breezeblue":
+        return str(cfg.get("breezeblue_voice") or "").strip()
     fallback = str((cfg or {}).get("cloud_voice") or "").strip()
     key = str(emotion or "").strip().lower()
     if not key:
@@ -173,7 +180,7 @@ def save_config(updates: dict) -> tuple[bool, str, dict]:
                 current[key] = max(20, min(400, int(value)))
             except (TypeError, ValueError):
                 return False, "max_chars 要是数字", current
-        elif key == "cloud_api_key":
+        elif key in ("cloud_api_key", "breezeblue_api_key"):
             # 页面拿到的是打码值（…abcd）；留空或原样回传都算「不修改」，
             # 否则一保存就把真 key 覆盖成 "…abcd" 了
             text = str(value or "").strip()
@@ -182,7 +189,7 @@ def save_config(updates: dict) -> tuple[bool, str, dict]:
             current[key] = text
         elif key == "cloud_style":
             if value not in _CLOUD_STYLES:
-                return False, "cloud_style 只能是 openai / qwen", current
+                return False, "cloud_style 只能是 " + " / ".join(_CLOUD_STYLES), current
             current[key] = value
         elif key == "emotion_voices":
             if not isinstance(value, dict):
@@ -213,7 +220,12 @@ def save_config(updates: dict) -> tuple[bool, str, dict]:
             if not exe or not Path(exe).is_file():
                 return False, f"自动拉起需要填对 python.exe：{exe or '(空)'}", current
 
-    if current["backend"] == "cloud":
+    if current["backend"] == "cloud" and current["cloud_style"] == "breezeblue":
+        if not current["breezeblue_api_key"]:
+            return False, "请填写 BreezeBlue API Key", current
+        if not voice_for("", current):
+            return False, "请填写 BreezeBlue 音色 ID，或先获取音色再选择", current
+    elif current["backend"] == "cloud":
         base = str(current.get("cloud_base_url") or "")
         if not base.startswith(("http://", "https://")):
             return False, "云端接口地址要以 http:// 或 https:// 开头", current

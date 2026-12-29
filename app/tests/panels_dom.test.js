@@ -1048,10 +1048,18 @@ function makeMockBackend() {
     if (u === '/api/remote' && method === 'POST') return reply({ ok: true, enabled: Boolean(body && body.enabled), running: Boolean(body && body.enabled), urls: ['http://192.168.1.10:8765'], custom_url: (body && body.url) || '' });
     if (u === '/api/user-avatar') return reply({ ok: true, reset: true });
 
-    if (u === '/api/tts/config' && method === 'GET') return reply({ backend: 'system', mode: 'auto', click_scope: 'line' });
-    if (u === '/api/tts/config' && method === 'POST') return reply({ ok: true, ...(body || {}) });
+    if (u === '/api/tts/config') {
+      state.tts ||= { backend: 'system', mode: 'auto', click_scope: 'line', cloud_voice: 'alloy' };
+      if (method === 'GET') return reply(state.tts);
+      Object.assign(state.tts, body);
+      if (state.tts.breezeblue_api_key) {
+        state.tts.breezeblue_api_key_set = true;
+        state.tts.breezeblue_api_key = '…1234';
+      }
+      return reply({ ok: true, config: state.tts });
+    }
     if (u === '/api/tts/status') return reply({ installed: false, running: false, url: 'http://127.0.0.1:9880' });
-    if (u === '/api/tts/voices') return reply({ voices: ['default'] });
+    if (u === '/api/tts/voices') return reply({ voices: [{ id: 'voc_demo', name: '小蓝 <demo>' }] });
     if (u === '/api/tts/server') return reply({ ok: true, running: true });
     if (u === '/api/tts') return reply({ ok: true, file: 'abcd1234' });
 
@@ -1481,6 +1489,37 @@ async function runAllPanelTests() {
     ok(vcTabs.length >= 2, 'voice renders sub-tabs');
     vcTabs[1].click();
     ok(vcTabs[1].classList.contains('active'), 'voice tab click switches pane');
+    const voiceField = id => doc.getElementById('tts' + id);
+    const changeVoice = (id, value) => {
+      voiceField(id).value = value;
+      voiceField(id).dispatchEvent(new env.sandbox.Event('change', { bubbles: true }));
+    };
+    changeVoice('Backend', 'cloud');
+    changeVoice('CloudStyle', 'breezeblue');
+    ok(!voiceField('BreezeFields').hidden && voiceField('OtherCloudFields').hidden &&
+      !voiceField('BreezeVoice').value, 'BreezeBlue hides the other endpoint and clone controls');
+    voiceField('BreezeKey').value = 'brz_test_1234';
+    changeVoice('BreezeSource', 'default');
+    voiceField('BreezeFetch').click();
+    await flush();
+    const voiceQuery = backend.calls.find(c => c.url === '/api/tts/voices' && c.method === 'POST');
+    ok(voiceQuery.body.breezeblue_api_key === 'brz_test_1234' && voiceQuery.body.voice_type === 'default' &&
+      !voiceField('BreezePicker').hidden && voiceField('BreezeOptions').textContent.includes('小蓝 <demo>'),
+      'fetch public voices before saving and treat names as plain text');
+    changeVoice('BreezeOptions', 'voc_demo');
+    voiceField('BreezeInstructions').value = '语气温柔';
+    voiceField('Test').click();
+    ok(!backend.calls.some(c => c.url === '/api/tts'), 'unsaved provider cannot trigger synthesis on the old account');
+    voiceField('Save').click();
+    await flush();
+    const savedTts = backend.calls.find(c => c.url === '/api/tts/config' && c.method === 'POST').body;
+    ok(savedTts.cloud_style === 'breezeblue' && savedTts.breezeblue_voice === 'voc_demo' &&
+      savedTts.breezeblue_instructions === '语气温柔' && !('cloud_api_key' in savedTts) &&
+      !voiceField('BreezeKey').value && voiceField('BreezeKey').placeholder === '…1234',
+      'save dedicated BreezeBlue settings, then show the masked key');
+    changeVoice('CloudStyle', 'openai');
+    ok(voiceField('BreezeFields').hidden && !voiceField('OtherCloudFields').hidden &&
+      voiceField('CloudVoice').value === 'alloy', 'provider switch preserves the previous voice');
 
     // 6. usage panel: renders model breakdown & clicking model row filters view
     const renderUsage = P.usage(ctx);

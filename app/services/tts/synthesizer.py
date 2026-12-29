@@ -6,11 +6,13 @@ import base64
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from .text_cache import (
     CACHE_DIR,
+    MAX_CHARS,
     TTSError,
     _cache_key,
     cached,
@@ -94,6 +96,35 @@ def synthesize(
     return path
 
 
+_BREEZE_API = "https://api.breeze.blue/v1"
+
+
+def _breeze_request(path: str, api_key: str, timeout: float, payload: dict | None = None) -> bytes:
+    """BreezeBlue 的请求只发往官方 API，重定向不携带密钥。"""
+    if not api_key or api_key.startswith("…"):
+        raise TTSError("请填写 BreezeBlue API Key")
+    if not api_key.isascii() or not api_key.isprintable():
+        raise TTSError("请检查 BreezeBlue API Key 格式")
+    request = urllib.request.Request(_BREEZE_API + path)
+    request.add_unredirected_header("xi-api-key", api_key)
+    if payload is not None:
+        request.add_header("Content-Type", "application/json")
+        request.data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        # 不把上游返回的请求正文、密钥等写进本地日志或回传到页面。
+        reason = {
+            401: "请检查 API Key", 402: "请检查账户积分", 403: "请检查密钥权限",
+            404: "请检查音色 ID", 422: "请检查音色 ID、模型与朗读指令",
+            429: "请求过于频繁，请稍后再试",
+        }.get(exc.code, "请求失败，请稍后再试")
+        raise TTSError(f"BreezeBlue 返回 {exc.code}，{reason}") from exc
+    except OSError as exc:
+        raise TTSError("连接 BreezeBlue 失败，请检查网络或稍后重试") from exc
+
+
 def synthesize_cloud(
     text: str,
     *,
@@ -102,30 +133,70 @@ def synthesize_cloud(
     voice: str,
     api_key: str,
     style: str = "openai",
+    instructions: str = "",
+    max_chars: int = MAX_CHARS,
     timeout: float = 90.0,
 ) -> Path:
     """走云端 TTS，返回缓存文件路径。
 
-    两种接口风格：
-
     * ``openai``：``POST {base}/audio/speech``，直接回音频字节（OpenAI / 各种中转站）
     * ``qwen``  ：千问AI平台的 ``/api/v1/services/audio/tts/SpeechSynthesizer``，
       先回一个 24 小时有效的音频 URL，再 GET 下来（DashScope 风格）
-
-    音色是服务商预设的，不是克隆音色；好处是不占显卡、不用等本地服务起来。
+    * ``breezeblue``：按音色 ID 同步合成，直接返回 24 kHz WAV。
     返回的可能是 wav 也可能是 mp3 —— 按文件头判断，浏览器两种都能放。
     """
-    clean = speakable(text)
+    clean = speakable(text, max_chars=max_chars)
     if not clean:
         raise TTSError("没有可念的内容")
     if not api_key:
-        raise TTSError("云端 TTS 还没填 API Key（习惯 → 语音输入 → 语音朗读）")
-    detail = f"cloud|{style}|{base_url}|{model}|{voice}"
+        raise TTSError("请先在「语音与朗读」填写云端 TTS 的 API Key")
+    if style == "breezeblue":
+        if not voice or voice in (".", ".."):
+            raise TTSError("请填写 BreezeBlue 音色 ID")
+        detail = json.dumps([style, model, voice, instructions], ensure_ascii=False)
+    else:
+        detail = f"cloud|{style}|{base_url}|{model}|{voice}"
     hit = cached(clean, detail)
     if hit is not None:
         logger.debug("云端语音命中缓存：%s", clean[:20])
         return hit
 
+    if style == "breezeblue":
+        payload = {"text": clean}
+        if model:
+            payload["model_id"] = model
+        if instructions:
+            payload["instructions"] = instructions
+        voice_id = urllib.parse.quote(voice, safe="")
+        data = _breeze_request(
+            f"/text-to-speech/{voice_id}?output_format=wav_24000", api_key, timeout, payload
+        )
+    else:
+        data = _request_speech(clean, base_url, model, voice, api_key, style, timeout)
+
+    if not data or len(data) < 500:
+        raise TTSError("云端返回了空音频")
+
+    if data[:4] == b"RIFF":
+        ext = ".wav"
+        data = normalize_wav(data)
+    elif data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        ext = ".mp3"
+    else:
+        raise TTSError("云端返回的不是音频（检查模型名/接口地址）")
+
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = CACHE_DIR / f"{_cache_key(clean, detail)}{ext}"
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    logger.info("云端语音已合成（%d 字 -> %d KB，%s）", len(clean), len(data) // 1024, ext)
+    return path
+
+
+def _request_speech(
+    clean: str, base_url: str, model: str, voice: str, api_key: str, style: str, timeout: float,
+) -> bytes:
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
@@ -187,24 +258,7 @@ def synthesize_cloud(
         except (urllib.error.URLError, OSError) as exc:
             raise TTSError(f"下载合成音频失败：{exc}") from exc
 
-    if not data or len(data) < 500:
-        raise TTSError("云端返回了空音频")
-
-    if data[:4] == b"RIFF":
-        ext = ".wav"
-        data = normalize_wav(data)
-    elif data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
-        ext = ".mp3"
-    else:
-        raise TTSError("云端返回的不是音频（检查模型名/接口地址）")
-
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    path = CACHE_DIR / f"{_cache_key(clean, detail)}{ext}"
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
-    logger.info("云端语音已合成（%d 字 -> %d KB，%s）", len(clean), len(data) // 1024, ext)
-    return path
+    return data
 
 
 def clone_voice(
@@ -299,8 +353,30 @@ def clone_voice(
     return False, voice_id, "复刻超时（还没就绪，稍后可以用这个 id 再试）"
 
 
-def list_voices(*, base_url: str, api_key: str, timeout: float = 30.0) -> tuple[bool, list[dict], str]:
-    """列出账号下所有复刻音色（含控制台建的）。返回 (成功?, 列表, 错误)。"""
+def list_voices(
+    *, base_url: str, api_key: str, style: str = "qwen",
+    voice_type: str = "personal", search: str = "", timeout: float = 30.0,
+) -> tuple[bool, list[dict], str]:
+    """列出千问复刻音色，或 BreezeBlue 的个人 / 公共音色。"""
+    if style == "breezeblue":
+        if voice_type not in ("personal", "default"):
+            return False, [], "请选择我的音色或公共音色"
+        params = {"voice_type": voice_type, "page_size": "100"}
+        if search:
+            params["search"] = search
+        try:
+            raw = _breeze_request("/voices?" + urllib.parse.urlencode(params), api_key, timeout)
+            page = json.loads(raw)
+        except TTSError as exc:
+            return False, [], str(exc)
+        except ValueError:
+            return False, [], "BreezeBlue 音色列表解析失败"
+        if not isinstance(page, dict) or not isinstance(page.get("voices"), list):
+            return False, [], "BreezeBlue 音色列表格式不正确"
+        return True, [
+            {"id": str(v["voice_id"]), "name": str(v.get("name") or v["voice_id"])}
+            for v in page["voices"] if isinstance(v, dict) and v.get("voice_id")
+        ], ""
     if not api_key:
         return False, [], "还没填云端 API Key"
     url = base_url.rstrip("/") + "/services/audio/tts/customization"

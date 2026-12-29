@@ -9,20 +9,25 @@ VEYRA_TEST_TMP 中，不触碰真实 `data/` 目录。
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import shutil
 import tempfile
 import threading
 import time
+import urllib.error
+import wave
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import chat_web
-from services import app_release, auth, backup, games, versions
+from services import app_release, auth, backup, games, tts, versions
 from services.event_bus import EventBus
+from services.tts import synthesizer, text_cache
 from tests.support import test_tmp_root
 
 
@@ -538,12 +543,94 @@ def test_http_sessions_and_pet_state_routes():
         assert (s_act_ok, s_act_bad) == (200, 400)
 
 
+def _check_cloud_tts(port, headers, bridge):
+    """使用真实配置、合成和缓存路由，只替换上游 HTTP，不读写用户的密钥和语音。"""
+    root = auth.TOKEN_FILE.parent
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", ""))
+        wav.writeframes(bytes(1024))
+
+    def post(path, body, expected=200):
+        status, _, data = _req(port, "POST", "/api/tts" + path, body=body, headers=headers)
+        assert status == expected, data
+        assert b"brz_test" not in data and b"other-secret" not in data
+        return _json(data)
+
+    with (
+        patch.object(tts, "CONFIG_FILE", root / "tts.json"),
+        patch.object(tts, "CACHE_DIR", root),
+        patch.object(synthesizer, "CACHE_DIR", root),
+        patch.object(text_cache, "CACHE_DIR", root),
+        patch.object(bridge, "pet_mouth_for_text", create=True),
+        patch("urllib.request.urlopen") as send,
+    ):
+        post("/config", {"backend": "cloud", "cloud_api_key": "other-secret-9999",
+                         "emotion_voices": {"happy": "other-voice"}})
+        breeze = {"cloud_style": "breezeblue"}
+        key = "brz_test_12345678"
+        post("/config", breeze, 400)
+        post("/config", {**breeze, "breezeblue_api_key": key}, 400)
+        assert not send.called
+        send.return_value = io.BytesIO(b'{"voices":[{"voice_id":"voc_1","name":"Blue"}]}')
+        result = post("/voices", {**breeze, "breezeblue_api_key": key, "voice_type": "default"})
+        assert result["voices"] == [{"id": "voc_1", "name": "Blue"}]
+        request = send.call_args.args[0]
+        assert request.get_method() == "GET" and request.get_header("Xi-api-key") == key
+        assert request.full_url == "https://api.breeze.blue/v1/voices?voice_type=default&page_size=100"
+        assert not tts.load_config()["breezeblue_api_key"]
+        cfg = post("/config", {**breeze, "breezeblue_api_key": key, "breezeblue_voice": "voc_1"})["config"]
+        assert cfg["breezeblue_api_key"] == "…5678" and cfg["cloud_api_key"] == "…9999"
+        status, _, saved = _req(port, "GET", "/api/tts/config", headers=headers)
+        assert status == 200 and _json(saved) == cfg
+        post("/clone", {}, 400)
+        send.return_value = io.BytesIO(audio.getvalue())
+        sample = {"text": "你好呀。", "emotion": "happy"}
+        url = post("", sample)["url"]
+        request = send.call_args.args[0]
+        assert request.full_url == "https://api.breeze.blue/v1/text-to-speech/voc_1?output_format=wav_24000"
+        assert request.get_method() == "POST" and request.get_header("Xi-api-key") == key
+        assert not request.has_header("Authorization")
+        assert json.loads(request.data) == {"text": "你好呀。"}
+        status, _, body = _req(port, "GET", url, headers=headers)
+        assert status == 200 and body == audio.getvalue()
+        assert post("", sample)["url"] == url and send.call_count == 2
+        post("/config", {"breezeblue_api_key": cfg["breezeblue_api_key"],
+                         "breezeblue_model": "breeze-tts-2.6", "breezeblue_instructions": "轻声"})
+        send.return_value = io.BytesIO(audio.getvalue())
+        assert post("", sample)["url"] != url
+        assert json.loads(send.call_args.args[0].data) == {
+            "text": "你好呀。", "model_id": "breeze-tts-2.6", "instructions": "轻声",
+        }
+        send.return_value = io.BytesIO(b'{"voices":[]}')
+        assert post("/voices", {**breeze, "search": "Blue & Sky"})["voices"] == []
+        request = send.call_args.args[0]
+        assert request.get_header("Xi-api-key") == key
+        assert request.full_url.endswith("voice_type=personal&page_size=100&search=Blue+%26+Sky")
+        send.side_effect = urllib.error.HTTPError("https://api.breeze.blue", 401, "error", {}, io.BytesIO(key.encode()))
+        assert "401" in post("", {"text": "另一句话"}, 502)["error"]
+        post("/config", {"cloud_style": "openai"})
+        assert tts.load_config()["cloud_api_key"] == "other-secret-9999"
+        send.side_effect = None
+        send.return_value = io.BytesIO(audio.getvalue())
+        post("", sample)
+        assert send.call_args.args[0].get_header("Authorization") == "Bearer other-secret-9999"
+        post("/config", {"cloud_style": "qwen"})
+        send.side_effect = [
+            io.BytesIO(b'{"output":{"audio":{"url":"https://example.test/audio.wav"}}}'),
+            io.BytesIO(audio.getvalue()),
+        ]
+        post("", sample)
+        assert send.call_args.args[0] == "https://example.test/audio.wav"
+
+
 def test_http_config_onboarding_and_persona_routes():
     with _live_server() as (port, tok, _bridge, _hb):
         h = {"X-Auth-Token": tok}
 
         s_cfg, _, b_cfg = _req(port, "GET", "/api/config", headers=h)
         assert s_cfg == 200 and "providers" in _json(b_cfg)
+        _check_cloud_tts(port, h, _bridge)
 
         s_upd_ok, _, b_upd = _req(port, "POST", "/api/config", body={"model": "gpt-4.1"}, headers=h)
         s_upd_bad, _, _ = _req(port, "POST", "/api/config", body={"provider": "bad"}, headers=h)

@@ -35,6 +35,7 @@ def register(router) -> None:
     router.get("/api/tts/status")(tts_status)
     router.post("/api/tts/clone")(tts_clone)
     router.get("/api/tts/voices")(tts_voices)
+    router.post("/api/tts/voices")(tts_voices)
     router.post("/api/tts/server")(tts_server)
     router.get("/api/tts/config")(tts_config)
     router.post("/api/tts/config")(tts_config)
@@ -142,18 +143,23 @@ def tts_speak(handler) -> None:
     text = str(payload.get("text") or "")
     cfg = tts_service.load_config()
     backend = cfg["backend"]
+    max_chars = cfg["max_chars"] if backend == "cloud" else tts_service.MAX_CHARS
     if backend not in ("gpt_sovits", "cloud"):
         json_reply(handler, {"error": "语音没开（或者用的系统声音）"}, 400)
         return
     try:
         if backend == "cloud":
+            style = str(cfg.get("cloud_style") or "openai")
+            prefix = "breezeblue" if style == "breezeblue" else "cloud"
             path = tts_service.synthesize_cloud(
                 text,
                 base_url=str(cfg.get("cloud_base_url") or ""),
-                model=str(cfg.get("cloud_model") or ""),
+                model=str(cfg.get(f"{prefix}_model") or ""),
                 voice=tts_service.voice_for(str(payload.get("emotion") or ""), cfg),
-                api_key=str(cfg.get("cloud_api_key") or ""),
-                style=str(cfg.get("cloud_style") or "openai"),
+                api_key=str(cfg.get(f"{prefix}_api_key") or ""),
+                instructions=str(cfg.get("breezeblue_instructions") or "") if style == "breezeblue" else "",
+                max_chars=max_chars,
+                style=style,
             )
         else:
             path = tts_service.synthesize(
@@ -170,7 +176,7 @@ def tts_speak(handler) -> None:
         json_reply(handler, {"error": str(exc)}, 502)
         return
     try:
-        handler.bridge.pet_mouth_for_text(tts_service.speakable(text), source="tts")
+        handler.bridge.pet_mouth_for_text(tts_service.speakable(text, max_chars=max_chars), source="tts")
     except Exception:  # noqa: BLE001 - 口型没发出去也绝不能影响语音本身
         logger.warning("口型命令没发出去", exc_info=True)
     json_reply(handler, {"ok": True, "url": tts_service.to_url(path)})
@@ -181,21 +187,39 @@ def tts_status(handler) -> None:
 
 
 def tts_voices(handler) -> None:
-    """列出账号下的复刻音色（控制台建的也在里面），给页面填下拉用。"""
+    """GET 用已保存的配置。POST 可用刚填写的 BreezeBlue 密钥选音色，不落盘。"""
     cfg = tts_service.load_config()
+    style = cfg["cloud_style"]
+    payload = {}
+    if handler.command == "POST":
+        payload = read_json(handler)
+        if payload.get("cloud_style") != "breezeblue":
+            json_reply(handler, {"error": "请选择 BreezeBlue 接口"}, 400)
+            return
+        style = "breezeblue"
+    prefix = "breezeblue" if style == "breezeblue" else "cloud"
+    key = str(payload.get("breezeblue_api_key") or "").strip()
+    if not key or key.startswith("…"):
+        key = str(cfg.get(f"{prefix}_api_key") or "")
     ok, voices, error = tts_service.list_voices(
         base_url=str(cfg.get("cloud_base_url") or ""),
-        api_key=str(cfg.get("cloud_api_key") or ""),
+        api_key=key,
+        style=style,
+        voice_type=str(payload.get("voice_type") or "personal"),
+        search=str(payload.get("search") or "").strip(),
     )
     if not ok:
         json_reply(handler, {"error": error}, 502)
         return
-    json_reply(handler, {"ok": True, "voices": voices, "model": str(cfg.get("cloud_model") or "")})
+    json_reply(handler, {"ok": True, "voices": voices, "model": cfg.get(f"{prefix}_model") or ""})
 
 
 def tts_clone(handler) -> None:
     """用本地参考音频复刻一个云端音色，成功后把 voice_id 写进配置。"""
     cfg = tts_service.load_config()
+    if cfg.get("cloud_style") == "breezeblue":
+        json_reply(handler, {"error": "请在 BreezeBlue 保存音色，再回来获取音色 ID"}, 400)
+        return
     if not str(cfg.get("cloud_api_key") or ""):
         json_reply(handler, {"error": "先填云端 TTS 的 API Key"}, 400)
         return
@@ -267,10 +291,9 @@ def tts_config(handler) -> None:
 def _masked_tts_config(cfg: dict) -> dict:
     """回给页面时把云端 key 打码（只露尾巴），和 /api/config 的做法一致。"""
     view = dict(cfg)
-    key = str(view.get("cloud_api_key") or "")
-    if key:
-        view["cloud_api_key"] = ("…" + key[-4:]) if len(key) > 8 else "…"
-        view["cloud_api_key_set"] = True
-    else:
-        view["cloud_api_key_set"] = False
+    for field in ("cloud_api_key", "breezeblue_api_key"):
+        key = str(view.get(field) or "")
+        view[field + "_set"] = bool(key)
+        if key:
+            view[field] = ("…" + key[-4:]) if len(key) > 8 else "…"
     return view
