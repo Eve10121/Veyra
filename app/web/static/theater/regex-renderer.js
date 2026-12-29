@@ -262,6 +262,45 @@
     return expandScriptText(expanded, vars, false);
   }
 
+  // 有些预设用“从开头到思考结束标签”兼容省略开标签的回复。
+  // 正文在思考块之前时，只有边界完整、第一组确实吞了整个前缀才收窄匹配。
+  function replacePairedThoughts(match, prefix, rule, format) {
+    if (typeof prefix !== 'string' || !prefix.includes('<')) return null;
+    const end = /<\/((?:think|reasoning)[\w~-]*)\s*>\s*$/i.exec(match);
+    if (!end || prefix !== match.slice(0, end.index)) return null;
+    const single = new RegExp(rule.source, rule.flags.replace(/[gy]/g, ''));
+    const blocks = [];
+    let start = -1, cursor = 0;
+    for (const tag of match.matchAll(/<(\/?)((?:think|reasoning)[\w~-]*)(?:\s[^<>]*)?>/gi)) {
+      if (tag[2].toLowerCase() !== end[1].toLowerCase()) return null;
+      if (!tag[1]) {
+        if (start !== -1) return null;
+        start = tag.index;
+      } else {
+        if (start === -1) return null;
+        const to = tag.index + tag[0].length;
+        const block = match.slice(start, to);
+        const hit = single.exec(block);
+        if (!hit || hit[0] !== block) return null;
+        blocks.push({ before: match.slice(cursor, start), hit });
+        cursor = to;
+        start = -1;
+      }
+    }
+    if (start !== -1 || !blocks.length || (blocks.length === 1 && !blocks[0].before)) return null;
+    // 先核实所有块，再展开替换模板，防止带副作用的宏重复执行。
+    return blocks.map(({ before, hit }) => before + format(hit[0], hit.slice(1), hit.groups)).join('');
+  }
+
+  function isHtmlReplacement(template, result) {
+    if (!looksLikeHtmlFragment(result)) return false;
+    // 独立界面可以来自模板或完整的捕获块。纯文本规则回填的正文可能自带内联 div，
+    // 这时后续正则仍需要访问整条消息中的思考、变量与面板占位符。
+    if (template.includes('```') || looksLikeHtmlFragment(template)) return true;
+    return /^\s*(?:```|<!doctype\s+html|<(?:html|head)\b)/i.test(result) ||
+      /^\s*<(div|section|article|table|header|main|aside|details|svg|canvas|style|script)\b[^>]*>[\s\S]*<\/\1>\s*$/i.test(result);
+  }
+
   function applySingleScript(text, script, options) {
     const vars = options && options.vars;
     try {
@@ -275,17 +314,10 @@
         : [];
       const replaceTpl = typeof script.replaceString === 'string' ? script.replaceString : '';
       const markHtml = Boolean(options && options.markHtml);
-      return String(text).replace(re, function () {
-        const args = Array.prototype.slice.call(arguments);
-        const fullMatch = String(args[0] || '');
-        // 判断末尾是否携带 named groups 对象
-        const hasGroupsObj = args.length >= 4 && typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null;
-        const groups = hasGroupsObj ? args[args.length - 1] : null;
-        const captureEnd = hasGroupsObj ? args.length - 3 : args.length - 2;
-        const captures = args.slice(1, captureEnd);
-
-        let replaced = expandReplacement(replaceTpl, fullMatch, captures, vars, groups, trims);
-        if (markHtml && looksLikeHtmlFragment(replaced)) {
+      const protectThoughts = options?.assistant && /think|reasoning/i.test(re.source);
+      function format(fullMatch, captures, groups) {
+        const replaced = expandReplacement(replaceTpl, fullMatch, captures, vars, groups, trims);
+        if (markHtml && isHtmlReplacement(replaceTpl, replaced)) {
           // 剥离酒馆正则 replaceString 常见的外层 ```html ... ``` 围栏，
           // 并把围栏前后的透传内容（如链式多面板状态栏的 <StatusPlaceHolderImpl/>）留在 HTML_START/END 之外，
           // 既避免正文多出孤立反引号，又让后续正则继续消费链式占位符。
@@ -296,6 +328,15 @@
           return `${HTML_START}${replaced}${HTML_END}`;
         }
         return replaced;
+      }
+      return String(text).replace(re, (match, ...args) => {
+        const groups = typeof args.at(-1) === 'object' ? args.pop() : null;
+        const captures = args.slice(0, -2); // 跳过 offset 和原文
+        if (protectThoughts) {
+          const narrowed = replacePairedThoughts(match, captures[0], re, format);
+          if (narrowed !== null) return narrowed;
+        }
+        return format(match, captures, groups);
       });
     } catch (_) {
       return text;
@@ -313,7 +354,9 @@
     if (!current || !Array.isArray(scripts) || !scripts.length) {
       return current;
     }
-    const markHtml = context.markHtml !== false;
+    const assistant = context.mode !== 'source' && (context.role || 'assistant') === 'assistant' &&
+      Number(context.placement ?? 2) === 2;
+    const options = { markHtml: context.markHtml !== false, vars, assistant };
 
     const sentinelSplitRe = new RegExp(`${HTML_START}[\\s\\S]*?${HTML_END}`, 'g');
     for (const script of scripts) {
@@ -327,7 +370,7 @@
           slots.push(block);
           return token;
         });
-        let next = applySingleScript(masked, script, { markHtml, vars });
+        let next = applySingleScript(masked, script, options);
         for (let i = 0; i < slots.length; i += 1) {
           const token = `\u0001VEYRA_HTML_SLOT_${i}\u0001`;
           next = next.split(token).join(slots[i]);
@@ -335,7 +378,7 @@
         current = next;
       } else {
         const previous = current;
-        current = applySingleScript(current, script, { markHtml, vars });
+        current = applySingleScript(current, script, options);
         if (current !== previous) context.traceRegex?.(script, context.mode, context.placement ?? (context.role === 'user' ? 1 : 2));
       }
     }
@@ -2183,7 +2226,7 @@
       'function measure(){' +
         'var b=document.body;' +
         'if(!b)return;' +
-        'var h=0,fixedStage=false,fixedH=0;' +
+        'var h=0,fixedStage=false,hiddenRoot=false,visibleRoot=false;' +
         'var cs=window.getComputedStyle?getComputedStyle(b):null;' +
         'var pb=cs?(parseFloat(cs.paddingBottom)||0):0;' +
         'var kids=b.children||[];' +
@@ -2191,9 +2234,10 @@
         'var vw=window.innerWidth||0,vh=window.innerHeight||0;' +
         'for(var i=0;i<kids.length;i++){' +
           'var el=kids[i],tag=el.tagName;' +
-          'if(tag==="SCRIPT"||tag==="STYLE"||tag==="LINK"||tag==="META")continue;' +
+          'if(tag==="SCRIPT"||tag==="STYLE"||tag==="LINK"||tag==="META"||tag==="TEMPLATE"||tag==="TITLE"||tag==="NOSCRIPT")continue;' +
           'var ecs=window.getComputedStyle?getComputedStyle(el):null;' +
-          'if(ecs&&ecs.display==="none")continue;' +
+          'if(ecs&&ecs.display==="none"){hiddenRoot=true;continue;}' +
+          'visibleRoot=true;' +
           'if(ecs&&ecs.position==="fixed"){' +
             'if(ecs.visibility!=="hidden"&&el.children&&el.children.length>0){' +
               'var fr=el.getBoundingClientRect();' +
@@ -2206,6 +2250,11 @@
           'var mb=ecs?(parseFloat(ecs.marginBottom)||0):0;' +
           'var bottom=Math.ceil(r.bottom+sy+mb);' +
           'if(bottom>h)h=bottom;' +
+        '}' +
+        // 隔离沙盒不能直接隐藏 frameElement。只有明确隐藏了所有内容才收起占位。
+        'if(hiddenRoot&&!visibleRoot&&!Array.prototype.some.call(b.childNodes,function(n){return n.nodeType===3&&String(n.nodeValue).trim();})){' +
+          'if(last!==-1){last=-1;lastFixed=false;try{window.parent.postMessage({type:type,id:id,height:0,collapsed:true},"*");}catch(_){}}' +
+          'return;' +
         '}' +
         'if(h>0){' +
           'h=Math.ceil(h+pb);fixedStage=false;' +
@@ -2977,6 +3026,14 @@
         const job = pendingAcks.get(data.ticket);
         if (job && job.event === data.event) job.ack(frame, data.ok === true, data);
       } else if (data.type === RESIZE_MSG_TYPE) {
+        const wrap = frame.parentElement;
+        if (wrap?.classList?.contains('th-frame-wrap')) {
+          if (data.collapsed === true) {
+            wrap.dataset.frameCollapsed = '1';
+            return;
+          }
+          if (data.fixedStage || Number(data.height) > 0) delete wrap.dataset.frameCollapsed;
+        }
         if (data.fixedStage) {
           frame.dataset.fixedStage = '1';
           const curH = parseFloat(frame.style.height) || 0;

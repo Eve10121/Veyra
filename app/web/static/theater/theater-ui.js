@@ -293,7 +293,7 @@
     }
 
     function mvuPreview(change) {
-      if (!change) return '<span class="muted">请选择已存在且类型相符的字段</span>';
+      if (!change) return '<span class="muted">请选择已存在且类型相符的字段，不能用父目录替换子字段</span>';
       return '<div>原值 ' + mvuValue(change.before) + '</div><div>改为 ' + mvuValue(change.after) + '</div>';
     }
 
@@ -1346,9 +1346,18 @@
     /**
      * MVU 兜底：第 0 楼没有 stat_data，但卡绑定的世界书里有 [InitVar] 词条时，
      * 把初始状态补进第 0 楼的 variables/extra.variables 与 chat_metadata，再照常挂状态栏与脚本。
-     * 已有 live 变量（chat_metadata.variables.stat_data 非空）时绝不覆盖，免得洗掉进度。
+     * 对已有进度，只处理能复现旧版 YAML 截断的快照。
      */
     async function applyInitVarFallback(card, session) {
+      const repaired = varUtils?.repairTruncatedInitVars?.(card, session);
+      if (repaired) {
+        try {
+          return await storage().saveSession(repaired);
+        } catch (_) {
+          pushHelperLog('warn', 'MVU', '初始变量补齐未能保存，已保留原存档。');
+          return session;
+        }
+      }
       const engine = T.lorebook;
       if (!engine || typeof engine.extractInitVarFromWorldbooks !== 'function') return session;
       const messages = (session && Array.isArray(session.messages)) ? session.messages : [];
@@ -1415,13 +1424,57 @@
       setPanel('theater-chat');
     }
 
+    async function askCardTrust(name, fileName, index, total) {
+      const title = '是否信任此角色卡？';
+      const info = '信任后，卡片脚本可以访问剧场页面和本地数据。部分状态栏需要此权限才能显示插画、皮肤或使用交互功能。';
+      const advice = '如果不确定卡片来源，请保持隔离。之后可在「角色卡库 → 编辑」中更改。';
+      const progress = total > 1 ? `导入角色卡 · ${index} / ${total}` : '导入角色卡';
+      const dialog = document.createElement('dialog');
+      if (typeof dialog.showModal !== 'function') {
+        const message = [progress, name, fileName, title, info, advice, '确定将信任并导入，取消将保持隔离并导入。'].join('\n');
+        return (confirmDialog ? await confirmDialog(message) : window.confirm(message)) === true;
+      }
+      dialog.className = 'th-trust-dialog';
+      dialog.setAttribute('aria-labelledby', 'thTrustTitle');
+      dialog.setAttribute('aria-describedby', 'thTrustSource thTrustInfo thTrustAdvice');
+      dialog.innerHTML =
+        '<div class="th-trust-progress"></div>' +
+        '<h2 id="thTrustTitle"></h2>' +
+        '<div id="thTrustSource"><strong dir="auto"></strong><small dir="auto"></small></div>' +
+        '<p id="thTrustInfo"></p><p id="thTrustAdvice"></p>' +
+        '<div class="th-trust-actions">' +
+          '<button type="button" data-choice="isolate" autofocus>保持隔离并导入</button>' +
+          '<button type="button" data-choice="trust">信任并导入</button>' +
+        '</div>';
+      dialog.querySelector('.th-trust-progress').textContent = progress;
+      dialog.querySelector('h2').textContent = title;
+      dialog.querySelector('strong').textContent = name;
+      dialog.querySelector('small').textContent = fileName;
+      dialog.querySelector('#thTrustInfo').textContent = info;
+      dialog.querySelector('#thTrustAdvice').textContent = advice;
+      document.body.appendChild(dialog);
+      try {
+        return await new Promise(resolve => {
+          // Esc、系统返回和其他关闭方式都沿用隔离模式，只有明确选择信任才授权。
+          dialog.addEventListener('close', () => resolve(dialog.returnValue === 'trust'), {once:true});
+          for (const button of dialog.querySelectorAll('[data-choice]')) {
+            button.onclick = () => dialog.close(button.dataset.choice);
+          }
+          dialog.showModal();
+        });
+      } finally {
+        dialog.remove();
+      }
+    }
+
     async function importCardFiles(files, onStatus) {
       const charxParser = T.charxParser;
       const imported = [];
       const notices = [];
       const existingCards = Array.isArray(state.cards) ? state.cards : [];
 
-      for (const file of Array.from(files || [])) {
+      const batch = Array.from(files || []);
+      for (const [index, file] of batch.entries()) {
         const name = String(file.name || '').toLowerCase();
         let savedCard = null;
         try {
@@ -1464,6 +1517,9 @@
             notices.push(`检测到重复角色卡「${cardName}」，已保留原卡并另存为新副本`);
           }
 
+          // 信任由本次导入逐卡决定，不能从文件或同名旧卡继承。
+          const trusted = await askCardTrust(cardName, file.name, index + 1, batch.length);
+          cardObj.data.extensions = { ...cardObj.data.extensions, veyra_trusted: trusted };
           savedCard = await storage().saveCard(cardObj);
           // 导入即把内嵌 character_book 提取成世界书（幂等）；若失败则回滚刚创建的新卡
           if (savedCard && savedCard.id) {
@@ -1525,7 +1581,7 @@
         rememberSession(state.activeSession.id);
       }
 
-      // 每次进剧场都补一次：第 0 楼已有 stat_data 会立刻返回，不会动玩家的实时进度
+      // 进剧场时检查空开局和能复现旧版解析截断的存档，保留已有进度。
       state.activeSession = await applyInitVarFallback(card, state.activeSession);
 
       // 严格顺序：st-compat-shim（静态脚本，早已挂载）→ 本地 jQuery → 第三方剧场扩展。
@@ -6038,6 +6094,13 @@
             `<label>角色名 *<input type="text" id="thEdName" value="${esc(d.name || '')}" placeholder="例如：银月酒馆的调酒师" /></label>` +
             `<label>标签（逗号分隔）<input type="text" id="thEdTags" value="${esc((d.tags || []).join(', '))}" placeholder="奇幻, 悬疑, 日常" /></label>` +
           '</div>' +
+          '<div class="th-rx-section">' +
+            '<label class="th-rx-toggle">' +
+              `<input type="checkbox" id="thEdTrusted"${(d.extensions && d.extensions.veyra_trusted) ? ' checked' : ''} />` +
+              '<span>信任此角色卡（启用同源桥接）</span>' +
+            '</label>' +
+            '<p class="muted" style="margin-top:6px">部分状态栏需要此权限才能显示插画和皮肤。开启后，卡片脚本可以访问剧场页面和本地数据，请仅信任来源可靠的卡片。</p>' +
+          '</div>' +
           `<label class="th-field-block"><span>角色设定（Description）</span><textarea id="thEdDesc" rows="4" placeholder="外貌、背景故事、身份与世界观…">${esc(d.description || '')}</textarea></label>` +
           `<label class="th-field-block"><span>性格特征（Personality）</span><textarea id="thEdPers" rows="2" placeholder="说话风格、核心性格…">${esc(d.personality || '')}</textarea></label>` +
           `<label class="th-field-block"><span>当前场景（Scenario）</span><textarea id="thEdScen" rows="2" placeholder="故事发生的时间、地点与开局情境…">${esc(d.scenario || '')}</textarea></label>` +
@@ -6062,13 +6125,6 @@
             '</div>' +
             '<p class="muted">“供模板调用”仅对已信任且已启用的脚本生效。只勾选提供纯函数的共用脚本，勿勾选结算、界面或事件脚本。选择保存在本设备，脚本内容变化后需重新确认。</p>' +
             '<div class="th-rx-list" id="thEdThScriptsList"></div>' +
-          '</div>' +
-          '<div class="th-rx-section">' +
-            '<label class="th-rx-toggle">' +
-              `<input type="checkbox" id="thEdTrusted"${(d.extensions && d.extensions.veyra_trusted) ? ' checked' : ''} />` +
-              '<span>信任此角色卡（启用同源桥接，支持 TavernWeave / 复杂 MVU 机制卡）</span>' +
-            '</label>' +
-            '<p class="muted" style="margin-top:6px">默认严格沙盒隔离。仅对确认来源可信的角色卡开启，开启后该卡状态栏与内嵌脚本可共享桥接对象与 Mvu 接口。</p>' +
           '</div>' +
           '<div class="form-actions">' +
             '<button type="button" class="primary" id="thEdSave">保存角色卡</button>' +

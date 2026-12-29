@@ -857,7 +857,7 @@
 
   /**
    * 从角色卡绑定的世界书里找 comment/name 含 [InitVar] 的词条（含停用词条），
-   * 解析成初始变量对象；找不到或正文不是 JSON 对象时返回 null。
+   * 与内嵌世界书共用 JSON/YAML 解析。单独加载旧版引擎时保留 JSON 兜底。
    */
   function extractInitVarFromWorldbooks(books, card) {
     const list = Array.isArray(books) ? books : [];
@@ -906,7 +906,8 @@
         if (!entry || typeof entry !== 'object') continue;
         const label = `${entry.comment || ''} ${entry.name || ''}`;
         if (!INIT_VAR_MARK.test(label)) continue;
-        const parsed = parseInitVarJson(entry.content);
+        const parse = globalThis.VeyraTheater?.stCompat?.variables?.parseInitVarContent || parseInitVarJson;
+        const parsed = parse(entry.content);
         if (parsed) return parsed;
       }
     }

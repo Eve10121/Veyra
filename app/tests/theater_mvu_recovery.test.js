@@ -24,6 +24,16 @@ function makePhase() {
   };
 }
 const phase = makePhase();
+test('record validation excludes MVU declarations, keeps them in snapshots and rejects invalid entries',async()=>{
+  const meta={extensible:true,template:{name:'sample'}};
+  const initial={stat_data:{old:'ok',report:{},scene:{actors:{$meta:meta,id1:{name:'A'}}}}};
+  const result=await rt.initialize(initial,0,phase);
+  assert.deepEqual(result.variables.stat_data.scene.actors.$meta,meta);
+  assert.equal(result.variables.stat_data.scene.actors.id1.name,'A');
+  assert.equal(result.variables.stat_data.scene.level,3);
+  initial.stat_data.scene.actors.id2={name:123};
+  await assert.rejects(rt.initialize(initial,0,phase),/actors\/id2\/name/);
+});
 const entries=[{comment:'rules[mvu_update]',content:'/report/items: {name: {description, type}}'}];
 const settle=(previous,ops,mode='smart',removed)=>rt.settle({previous,mode,entries,phase,text:text(ops),removed});
 const bad = op('insert','/user/bag/unknown/note','memo');

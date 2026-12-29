@@ -72,6 +72,8 @@ function buildTestPageHtml() {
       <div class="th-log" id="log"></div>
     </div>
   </div>
+<script src="/static/theater/vendor/js-yaml.min.js"></script>
+<script src="/static/theater/png-card-parser.js"></script>
 <script src="/regex-renderer.js"></script>
 <script src="/template-sandbox.js"></script>
 <script>
@@ -224,6 +226,33 @@ async function measureDisplayHeap(cdp) {
   } finally {
     await cdp.evalJs("document.getElementById('heap-probe')?.remove()");
   }
+}
+
+async function verifyCollapsedFrames() {
+  const r = window.VeyraTheater.regexRenderer;
+  const group = document.createElement('div');
+  const hidden = '<template><p>template</p></template><div id="card" style="display:none;height:127px">card</div>' +
+    '<script>addEventListener("message",e=>{if(typeof e.data==="boolean")document.getElementById("card").style.display=e.data?"block":"none"})</script>';
+  group.innerHTML = [hidden, '<div style="height:127px">visible</div>', hidden, 'text'+hidden].map(body =>
+    r.renderMessageWithRegex('<html><body>'+body+'</body></html>', {renderMarkdown:x=>x,allowSameOrigin:false})
+  ).join('');
+  document.body.appendChild(group);
+  const wraps = [...group.querySelectorAll('.th-frame-wrap')];
+  const until = async fn => {
+    for (let i=0;i<80 && !fn();i++) await new Promise(resolve=>setTimeout(resolve,25));
+    return fn();
+  };
+  try {
+    if (wraps.length !== 4) return wraps.length;
+    const [card, visible, other, text] = wraps;
+    const initial = await until(()=>card.offsetHeight===0 && other.offsetHeight===0 && visible.offsetHeight===127);
+    const result = [initial, getComputedStyle(card).marginTop, text.offsetHeight>0];
+    for (const show of [true,false,true]) {
+      card.querySelector('iframe').contentWindow.postMessage(show, '*');
+      result.push(await until(()=>card.offsetHeight===(show?127:0)));
+    }
+    return result;
+  } finally { group.remove(); }
 }
 
 async function verifySandboxBroadcast() {
@@ -494,7 +523,7 @@ test(stressMode ? '长存档连续游玩、重开清理与历史回看' :
   const theaterCss = fs.readFileSync(path.join(THEATER_DIR, 'theater.css'), 'utf8');
   const regexJs = fs.readFileSync(path.join(THEATER_DIR, 'regex-renderer.js'), 'utf8');
   const server = http.createServer((req, res) => {
-    if (/^\/static\/theater\/(?:macro-engine|prompt-pipeline|display-transforms|st-compat-shim|mvu-runtime|mvu-consistency|tavern-script-runner|theater-ui|vendor\/(?:zod-4\.4\.3\.min|lodash\.min|vue\.global\.prod|js-yaml\.min))\.js$/.test(req.url)) {
+    if (/^\/static\/theater\/(?:png-card-parser|macro-engine|prompt-pipeline|display-transforms|st-compat-shim|mvu-runtime|mvu-consistency|tavern-script-runner|theater-ui|vendor\/(?:zod-4\.4\.3\.min|lodash\.min|vue\.global\.prod|js-yaml\.min))\.js$/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(fs.readFileSync(path.join(THEATER_DIR, req.url.slice('/static/theater/'.length))));
       return;
@@ -637,8 +666,15 @@ test(stressMode ? '长存档连续游玩、重开清理与历史回看' :
     assert.deepEqual(review,[1,'done','settled',true,1,['记录凭据'],true,false,0]);
     for (const width of [390,1280]) {
       await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<500});
+      const frames=await cdp.evalJs('('+verifyCollapsedFrames.toString()+')()');
+      assert.deepEqual(frames,[true,'0px',true,true,true,true]);
       const scroll=await cdp.evalJs('('+verifyMvuReplay.toString()+')(true,true)');
       assert.deepEqual(scroll,{gaps:[0,0,0],drift:0,oldDrift:0,visible:true,after:0,hidden:true});
+      const imports=await cdp.evalJs('('+require('./theater_card_trust.cjs').toString()+')('+ (width < 500) +')');
+      assert.deepEqual(imports,[false,true,false,false]);
+      const reply=await cdp.evalJs('('+require('./theater_reply_text.cjs').toString()+')('+ (width < 500) +')');
+      const shown=[1,true,true,false,3,'173px'];
+      assert.deepEqual(reply,[true,shown,shown,true,2]);
     }
   } finally {
     await cdp.close();

@@ -502,6 +502,24 @@
         }
       }
     });
+    // MVU 字典声明不是 record 的一条业务数据。仅在校验副本中跳过，
+    // 避免把模板当成联系人或物品，校验成功后仍由 mergeParsed 保留原声明。
+    function schemaInput(value) {
+      if (!value || typeof value !== 'object') return value;
+      let out = value;
+      for (const key of Object.keys(value)) {
+        if (key === '$meta' && typeof value[key]?.extensible === 'boolean') {
+          if (out === value) out = { ...value };
+          delete out[key];
+          continue;
+        }
+        const child = schemaInput(value[key]);
+        if (child === value[key]) continue;
+        if (out === value) out = Array.isArray(value) ? value.slice() : { ...value };
+        out[key] = child;
+      }
+      return out;
+    }
     // 结构之外的脚本账本不应因 Zod 默认剔除未知键而消失。
     function mergeParsed(old, parsed) {
       if (!parsed || typeof parsed !== 'object' || !old || typeof old !== 'object') return parsed;
@@ -516,12 +534,12 @@
       if (expectRegistration && !providers.length) throw new Error('角色卡的 MVU 结构脚本尚未注册，请检查脚本日志后重试');
       for (const schema of schemas()) {
         request.checked++;
-        const parsed = await schema.safeParseAsync(request.data || {});
+        const parsed = await schema.safeParseAsync(schemaInput(request.data || {}));
         if (parsed.success) {
           request.data = mergeParsed(request.data, parsed.data);
           continue;
         }
-        const baseline = await schema.safeParseAsync(before || {});
+        const baseline = await schema.safeParseAsync(schemaInput(before || {}));
         const existing = new Set((baseline.error?.issues || []).map(i => JSON.stringify([i.path, i.code, i.message])));
         for (const issue of parsed.error.issues) {
           const path = issue.path.map(String);

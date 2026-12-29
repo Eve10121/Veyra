@@ -7,6 +7,63 @@ const prompt = rx.applyPromptRegexScripts;
 const display = (text, rules, extra) => rx.applyRegexScripts(text, rules, { sourceApplied: true, ...extra });
 const make = (suffix, extra) => Object.freeze({ findRegex: '/x/g', replaceString: `x${suffix}`, placement: [2], ...extra });
 
+const thoughtRules = [
+  make('', {findRegex:'/([\\s\\S]*)<\\/(think_?fox~?)>/', markdownOnly:true,
+    replaceString:'<details><summary>思考</summary>$1</details>', maxDepth:2}),
+  make('', {findRegex:'/([\\s\\S]*?)<\\/(think_?fox~?)>\\s*?/g', markdownOnly:true, minDepth:3, replaceString:''}),
+  make('', {findRegex:'/([\\s\\S]*?)<\\/(think_?fox~?)>\\s*?/g', promptOnly:true, replaceString:''}),
+];
+const statusRule = make('', {findRegex:'<StatusPlaceHolderImpl/>',markdownOnly:true,replaceString:'<div>状态栏</div>'});
+
+test('后置思考不会吞掉正文，近楼折叠、旧楼隐藏和模型历史都保留剧情',()=>{
+  const rules = [...thoughtRules,statusRule];
+  const story = '<content>桌上有一本书。</content>';
+  const thought = '<think_fox~>内部记录</think_fox~>';
+  const text = story+thought+'<StatusPlaceHolderImpl/>';
+  const parts = rx.segmentMixedContent(display(text,rules));
+  assert.deepEqual(parts.map(p=>p.type),['markdown','html','html']);
+  assert.equal(parts[0].content,story);
+  assert.match(parts[1].content,/内部记录/);
+  assert.doesNotMatch(parts[1].content,/桌上/);
+  assert.equal(parts[2].content,'<div>状态栏</div>');
+  assert.equal(display(story+thought,rules,{depth:3}),story);
+  assert.equal(prompt(story+thought,rules,{role:'assistant'}),story);
+  assert.equal(prompt(thought+story,rules),story);
+  assert.equal(prompt('开头'+thought+'中间'+thought+'结尾',rules),'开头中间结尾');
+  assert.equal(prompt('未配对</think_fox~>结尾',rules),'结尾');
+  assert.equal(prompt(story+thought,[{...thoughtRules[2],placement:[1]}],{role:'user'}),'');
+  assert.equal(source(story+thought,[{...thoughtRules[2],promptOnly:false}]),'');
+  assert.equal(display(story+thought,[make('',{findRegex:'/([\\s\\S]*)<\\/content>/',markdownOnly:true,replaceString:''})]),thought);
+});
+
+test('分隔符规则回填内联标签时正文仍走 Markdown，后续变量和状态栏规则各执行一次',()=>{
+  const rules = [
+    make('',{findRegex:'([\\s\\S]*)\\[OS\\]([\\s\\S]*)',replaceString:'$1[OS]$2\n',markdownOnly:true}),
+    ...thoughtRules,
+    make('',{findRegex:'/<UpdateVariable>(.*?)<\\/UpdateVariable>/s',markdownOnly:true,
+      replaceString:'<details><summary>变量</summary>$1</details>'}),
+    statusRule,
+  ];
+  const story = '<content>开门。[OS]<div class="note">纸条</div>关门。</content>';
+  const text = '<think_fox~>内部记录</think_fox~>'+story+'<UpdateVariable>补丁</UpdateVariable><StatusPlaceHolderImpl/>';
+  const parts = rx.segmentMixedContent(display(text,rules));
+  assert.deepEqual(parts.map(p=>p.type),['html','markdown','html','html']);
+  assert.equal(parts[1].content,story);
+  assert.match(parts[2].content,/补丁/);
+  assert.equal(parts[3].content,'<div>状态栏</div>');
+  const {applyDisplayTransforms} = require('../web/static/theater/display-transforms');
+  const plain = [];
+  const output = rx.renderMessageWithRegex(text,{scripts:rules,renderMarkdown:md=>{
+    plain.push(md);
+    return applyDisplayTransforms(md);
+  }});
+  assert.deepEqual(plain,[story]);
+  assert.match(output,/开门。.*纸条.*关门。/);
+  assert.equal((output.match(/<iframe /g)||[]).length,3);
+  const passthrough = make('',{findRegex:'/(.+)/',replaceString:'$1',markdownOnly:true});
+  assert.deepEqual(rx.segmentMixedContent(display('<div>面板</div>',[passthrough])),[{type:'html',content:'<div>面板</div>'}]);
+});
+
 test('普通、展示、发送与双开规则按阶段执行，不污染原文或重复处理', () => {
   const rules = Object.freeze([make('S'), make('D', { markdownOnly: true }), make('P', { promptOnly: true }), make('B', { markdownOnly: true, promptOnly: true })]);
   const raw = 'x';
