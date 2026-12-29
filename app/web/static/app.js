@@ -511,6 +511,7 @@ if ('serviceWorker' in navigator) {
     log,
     UIT,
     esc,
+    openNote: (note) => setPanel('memory', { note }),
     miniNode: (role) => miniNode(role),
     rowsInLog: () => rowsInLog(),
     speak: (text, bubble, emotion) => speak(text, bubble, emotion),
@@ -1221,7 +1222,7 @@ if ('serviceWorker' in navigator) {
     if (name === 'tasks') return tasksPanel.render();
     if (name === 'settings') return renderSettings();
     if (name === 'persona') return renderPersona();
-    if (name === 'memory') return renderMemory();
+    if (name === 'memory') return renderMemory(options.note);
     if (name === 'sessions') return renderSessions();
   }
 

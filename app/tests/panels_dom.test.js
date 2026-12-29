@@ -553,6 +553,15 @@ class MiniElement {
     this._children.push(node);
     return node;
   }
+  insertBefore(node, ref) {
+    if (!ref) return this.appendChild(node);
+    if (node.parentElement) node.parentElement.removeChild(node);
+    const index = this._children.indexOf(ref);
+    if (index < 0) throw new Error('Not a child');
+    node.parentNode = node.parentElement = this;
+    this._children.splice(index, 0, node);
+    return node;
+  }
   append(...nodes) {
     for (const n of nodes) {
       if (typeof n === 'string') this.appendChild(new MiniTextNode(n));
@@ -716,6 +725,10 @@ class MiniElement {
     this.dispatchEvent(new MiniEvent('blur', { bubbles: false }));
   }
   select() {}
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
   scrollIntoView() {}
   setPointerCapture() {}
   getBoundingClientRect() {
@@ -797,6 +810,7 @@ function createMiniEnv(fetchHandler) {
       clipboard: { writeText: async () => {} },
     },
     matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (fn) => fn(),
     getComputedStyle: (el) => ({
       getPropertyValue: (k) => (el && el.style && el.style.getPropertyValue(k)) || '#3b6ef6',
     }),
@@ -1137,6 +1151,10 @@ function makeMockBackend() {
       return reply({ ok: true, items: state.profileItems });
     }
     if (u === '/api/memory/notes') return reply({ items: state.notes });
+    if (u === '/api/memory/note?name=' + encodeURIComponent('随手记')) {
+      if (!state.jot) return reply({ error: '没有这个记忆文件：随手记' }, 404);
+      return reply({ name: '随手记', text: state.jot, chars: state.jot.length });
+    }
     if (u.startsWith('/api/memory/note?')) return reply({ name: 'daily.md', text: '# 笔记' });
     if (u === '/api/memory/note' && method === 'POST') return reply({ ok: true, note: { name: body.name, text: body.text } });
     if (u.startsWith('/api/memory/search')) return reply({ items: [{ key: 'web:main', snippet: '命中关键词' }] });
@@ -1495,6 +1513,56 @@ async function runAllPanelTests() {
     const advFold = doc.getElementById('mAdvFold');
     ok(advFold && !advFold.hasAttribute('open'), 'memory advanced settings folded by default');
     ok(Boolean(doc.getElementById('mEvery') && doc.getElementById('mPrevGo')), 'memory preview & threshold controls present');
+
+    // 同一轮可拆成多个气泡，只有真实写入成功的条目才有入口。历史与实时共用跳转逻辑。
+    const subtabs = doc.createElement('div');
+    subtabs.id = 'panelSubtabs';
+    doc.body.appendChild(subtabs);
+    const log = doc.createElement('div');
+    const chat = env.win.VeyraFeatures.messageRender({
+      log, UIT: ctx.UIT, esc: ctx.esc, miniNode: () => doc.createElement('span'),
+      getBusy: () => false, getPicking: () => false,
+      openNote: note => memoryPanel.render(note),
+    });
+    const text = '模拟面试复盘 📝\n下次从知识库切块开始';
+    const saved = { name: 'remember', kind: 'memory', status: 'done', detail_full: 'text: ' + text,
+      summary: '【查询于 12-29 17:19:18】记到「随手记」里了：模拟面试复盘 📝 下次从知识库切块开始' };
+    backend.state.jot = '# 随手记\n\n- 2026-12-28 10:00：' + text +
+      '\n- 2026-12-29 17:19：' + text + '\n- 2026-12-29 18:00：另一条\n';
+    chat.addRow('bot', '记好了。\n\n一起复盘吧。', { steps: [saved], actions: [['remember']] });
+    const view = log.querySelector('.note-link');
+    ok(log.querySelectorAll('.note-link').length === 1 && view.textContent === '查看笔记' &&
+      log.children.length === 2 && log.children[1].contains(view), 'one shortcut under the last bubble');
+    view.click();
+    await flush();
+    const editor = doc.getElementById('mNoteText');
+    ok(!doc.getElementById('mPaneFiles').hidden && doc.getElementById('mTab-files').getAttribute('aria-selected') === 'true' &&
+      doc.getElementById('mNoteName').value === '随手记', 'opens memory files and loads the saved note');
+    ok(editor.selectionStart === backend.state.jot.lastIndexOf(text) &&
+      editor.value.slice(editor.selectionStart, editor.selectionEnd) === text, 'timestamp locates exact multiline entry among duplicates');
+    chat.renderHistoryItems([{ role: 'assistant', text: '记好了', steps: [
+      { ...saved, status: 'error' }, { ...saved, name: 'search_notes' }, { ...saved, summary: '要记什么？' },
+    ] }]);
+    ok(!log.querySelector('.note-link'), 'no links on failed, empty or search operations');
+    const longText = '资料'.repeat(500);
+    chat.renderHistoryItems([{ role: 'assistant', text: '已保存', steps: [
+      saved, { ...saved, detail_full: ('text: ' + longText).slice(0, 800), summary: '记到「随手记」里了：资料' },
+    ] }]);
+    const links = log.querySelectorAll('.note-link');
+    ok(links.length === 2 && links[1].textContent === '查看笔记 2', 'history exposes separate links for multiple writes');
+    backend.state.jot += '- 2026-12-29 18:02：' + longText + '\n';
+    links[1].click();
+    await flush();
+    const longEditor = doc.getElementById('mNoteText');
+    ok(longEditor.value.slice(longEditor.selectionStart, longEditor.selectionEnd) === longText, 'clipped arguments select the full note');
+    backend.state.jot = '# 随手记\n- 2026-12-29 17:19：已替换\n';
+    links[0].click();
+    await flush();
+    ok(doc.getElementById('mNoteStatus').textContent.includes('无法唯一定位'), 'edits do not select unrelated text');
+    backend.state.jot = null;
+    links[0].click();
+    await flush();
+    ok(doc.getElementById('mNoteStatus').textContent.includes('没有这个记忆文件'), 'missing file shows feedback');
 
     // 12. sessions panel: opens new session form & submits /api/sessions/new
     const renderSessions = P.sessions(ctx);

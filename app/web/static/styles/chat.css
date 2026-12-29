@@ -184,6 +184,21 @@ main::-webkit-scrollbar-thumb:hover,
   padding: 1px 9px;
 }
 
+.meta-line .note-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel-solid));
+  font: 600 12px/1.4 var(--font-sans);
+  cursor: pointer;
+}
+.meta-line .note-link::after { content: "↗"; color: var(--accent); }
+.meta-line .note-link:hover { background: color-mix(in srgb, var(--accent) 20%, var(--panel-solid)); }
+
 .sticker {
   display: block;
   max-width: 168px;

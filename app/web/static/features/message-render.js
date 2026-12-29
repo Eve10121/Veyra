@@ -563,7 +563,22 @@
       det.open = wasOpen;
     }
 
+    // 实时回复和历史都保留 steps。只认随手记扩展的写入回执，不根据聊天正文猜测。
+    function savedNotes(steps) {
+      const notes = [];
+      for (const step of Array.isArray(steps) ? steps : []) {
+        if (step?.name !== 'remember' || step.status !== 'done') continue;
+        const receipt = /^(?:【查询于 (\d{2}-\d{2} \d{2}:\d{2}):\d{2}】)?记到「随手记」里了：/.exec(step.summary || '');
+        const args = step.detail_full || '';
+        if (!receipt || typeof args !== 'string' || !args.startsWith('text: ')) continue;
+        const text = args.slice(6).replace(/\r\n?/g, '\n').trim();
+        if (text) notes.push({ text, stamp: receipt[1], at: step.at, clipped: Array.from(args).length >= 800 });
+      }
+      return notes;
+    }
+
     function addRow(role, text, opts = {}) {
+      const notes = role === 'bot' ? savedNotes(opts.steps) : [];
       const raw = String(text ?? '');
       const isRich = role !== 'user' && typeof UIT.hasRichMarkdown === 'function' && UIT.hasRichMarkdown(raw);
       if (role !== 'user' && raw.trim() && !isRich) {
@@ -583,6 +598,7 @@
             // 点第二、三条时 /api/tts 收到空情绪，就用回主音色（2026-12-01 修）
             const extra = index === 0 ? head : { emotion: opts.emotion, msg: gid };
             if (index === parts.length - 1) {
+              extra.notes = notes;
               if (opts.elapsed) extra.elapsed = opts.elapsed;
               if (opts.cancelled) extra.cancelled = opts.cancelled;
               if (opts.actions) extra.actions = opts.actions;
@@ -593,7 +609,7 @@
           return last;
         }
       }
-      return addRowOne(role, text, opts);
+      return addRowOne(role, text, { ...opts, notes });
     }
 
     function addRowOne(role, text, opts = {}) {
@@ -662,14 +678,23 @@
         });
         box.appendChild(strip);
       }
-      if (opts.actions && opts.actions.length) {
+      if (opts.actions?.length || opts.notes?.length) {
         const meta = document.createElement('div');
         meta.className = 'meta-line';
-        opts.actions.slice(-6).forEach(([name]) => {
+        (opts.actions || []).slice(-6).forEach(([name]) => {
           const chip = document.createElement('span');
           chip.className = 'chip';
           chip.textContent = name;
           meta.appendChild(chip);
+        });
+        (opts.notes || []).forEach((note, i) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'note-link';
+          button.textContent = opts.notes.length === 1 ? '查看笔记' : `查看笔记 ${i + 1}`;
+          button.title = note.text.slice(0, 60);
+          button.onclick = () => { if (!getPicking()) ctx.openNote(note); };
+          meta.appendChild(button);
         });
         box.appendChild(meta);
       }

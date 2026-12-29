@@ -3,9 +3,11 @@
   window.VeyraPanels = window.VeyraPanels || {};
   window.VeyraPanels.memory = function (ctx) {
     const { panelEl, confirmDialog, escapeHtml, prettyKey } = ctx;
+    let noteRequest = 0;
 
     // —— 记忆面板：对话记忆 / 文件与版本 / 策略与调试 ——
-    async function renderMemory() {
+    async function renderMemory(noteTarget = null) {
+      const requestId = ++noteRequest;
       // 重画整块面板时重置档案状态，避免再次打开记忆面板时卡在骨架屏
       profileKey = '';
       profileBusy = false;
@@ -211,22 +213,23 @@
         files: document.getElementById('mPaneFiles'),
         policy: document.getElementById('mPanePolicy'),
       };
-      mTabBtns.forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const target = btn.dataset.tab;
-          mTabBtns.forEach((b) => {
-            const on = b.dataset.tab === target;
-            b.classList.toggle('active', on);
-            b.setAttribute('aria-selected', on ? 'true' : 'false');
-          });
-          Object.entries(mPanes).forEach(([k, el]) => {
-            if (el) el.hidden = k !== target;
-          });
-          if (target === 'kb') {
-            loadKbs();
-          }
+      function showTab(target) {
+        mTabBtns.forEach((b) => {
+          const on = b.dataset.tab === target;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
         });
-      });
+        Object.entries(mPanes).forEach(([k, el]) => {
+          if (el) el.hidden = k !== target;
+        });
+        if (target === 'kb') loadKbs();
+      }
+      mTabBtns.forEach(btn => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
+      if (noteTarget) {
+        showTab('files');
+        document.getElementById('mNoteStatus').textContent = '正在定位笔记…';
+      }
+      const stillHere = () => !panelEl.hidden && panelEl.contains(mPanes.files);
 
       // —— 知识库面板事件 ——
       let kbPollTimer = null;
@@ -493,6 +496,7 @@
       };
       try {
         const mcfg = await (await fetch('/api/config')).json();
+        if (!stillHere()) return;
         sumBase.value = mcfg.summary_base_url || '';
         sumModel.value = mcfg.summary_model || '';
         paintSumKey(mcfg);
@@ -629,8 +633,8 @@
         }
       };
 
-      await loadNotes();
-      await loadVersions();
+      await Promise.all([loadNotes(), loadVersions()]);
+      if (!stillHere()) return;
 
       document.getElementById('mSnapNow').onclick = async () => {
         const status = document.getElementById('mSnapStatus');
@@ -663,6 +667,7 @@
         } catch (err) { status.className = 'status bad'; status.textContent = '保存失败：' + err; }
       };
       document.getElementById('mNoteNew').onclick = () => {
+        noteRequest++;
         document.getElementById('mNoteName').value = '';
         document.getElementById('mNoteText').value = '';
         document.getElementById('mNoteStatus').textContent = '新建：填名字后保存';
@@ -703,8 +708,11 @@
         } catch (err) { status.className = 'status bad'; status.textContent = '导出失败：' + err; }
       };
 
+      const noteLoad = noteTarget && requestId === noteRequest && !mPanes.files.hidden
+        ? loadNote('随手记', noteTarget) : null;
       const paintSessions = async (keepKey) => {
         const d = await (await fetch('/api/memory')).json();
+        if (!stillHere()) return;
         const metaEl = document.getElementById('mMeta');
         if (metaEl) {
           metaEl.innerHTML =
@@ -811,9 +819,9 @@
         }
       };
       try {
-        await paintSessions(null);
+        await Promise.all([paintSessions(null), noteLoad]);
       } catch (err) {
-        document.getElementById('mMeta').textContent = '读不到记忆：' + err;
+        if (stillHere()) document.getElementById('mMeta').textContent = '读不到记忆：' + err;
       }
     }
 
@@ -1106,16 +1114,68 @@
       }
     }
 
-    async function loadNote(name) {
+    // 随手记逐条追加。使用写入回执的本地时刻和原文，避免后续追加后跳到最后一条。
+    function locateEntry(value, target) {
+      const headers = Array.from(value.matchAll(/^- (\d{4}-\d\d-\d\d \d\d:\d\d)：/gm));
+      const matches = [];
+      for (const [index, match] of headers.entries()) {
+        const stamp = match[1];
+        if (target.stamp && stamp.slice(5) !== target.stamp) continue;
+        const start = match.index + match[0].length;
+        const entry = value.slice(start, headers[index + 1]?.index).trimEnd();
+        // 旧聊天记录里的工具参数最长 800 字，只在被截断时允许按前缀定位。
+        if (target.clipped ? entry.startsWith(target.text) : entry === target.text) {
+          matches.push({ start, end: start + entry.length, stamp });
+        }
+      }
+      if (matches.length === 1) return matches[0];
+      const year = new Date(target.at * 1000).getFullYear();
+      const sameYear = matches.filter(m => m.stamp.startsWith(year + '-'));
+      return sameYear.length === 1 ? sameYear[0] : null;
+    }
+
+    function selectEntry(editor, range) {
+      // 用同宽文本框测量自动换行后的高度，长笔记也能直接看到选区开头。
+      const measure = document.createElement('textarea');
+      measure.className = editor.className;
+      measure.style.cssText = `position:absolute;visibility:hidden;height:0;min-height:0;width:${editor.offsetWidth}px;`;
+      measure.value = editor.value.slice(0, range.start);
+      editor.parentElement.appendChild(measure);
+      const top = measure.scrollHeight;
+      measure.remove();
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(range.start, range.end, 'backward');
+      editor.scrollTop = Math.max(0, top - editor.clientHeight / 3);
+    }
+
+    async function loadNote(name, target = null) {
+      const id = ++noteRequest;
+      const editor = document.getElementById('mNoteText');
+      const status = document.getElementById('mNoteStatus');
+      const current = () => id === noteRequest && !panelEl.hidden && panelEl.contains(editor);
       try {
         const d = await (await fetch('/api/memory/note?name=' + encodeURIComponent(name))).json();
-        if (d.error) return;
+        if (!current()) return;
+        if (d.error || typeof d.text !== 'string') throw new Error(d.error || '读取笔记失败');
         document.getElementById('mNoteName').value = d.name;
-        document.getElementById('mNoteText').value = d.text;
-        const status = document.getElementById('mNoteStatus');
+        editor.value = d.text;
         status.className = 'status';
         status.textContent = `${d.chars} 字`;
-      } catch (_) { /* 读不到就保持原样 */ }
+        if (!target || document.getElementById('mPaneFiles').hidden) return;
+        const range = locateEntry(editor.value, target);
+        if (range) {
+          selectEntry(editor, range);
+          status.textContent = `已定位到 ${range.stamp} 的笔记`;
+        } else {
+          status.textContent = '已打开随手记，无法唯一定位原文，内容可能已修改或删除。';
+        }
+        editor.scrollIntoView({ block: 'center' });
+      } catch (err) {
+        if (!current()) return;
+        status.className = 'status bad';
+        status.textContent = err.message;
+        if (target) status.scrollIntoView({ block: 'center' });
+      }
     }
 
     async function searchMemory() {

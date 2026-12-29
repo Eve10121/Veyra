@@ -162,6 +162,9 @@
 .note-editor {
   min-height: 240px;
 }
+#mNoteText {
+  min-height: clamp(220px, 42vh, 380px);
+}
 
 /* 折叠高级参数区做成磨砂内嵌盒 */
 .panel details {
