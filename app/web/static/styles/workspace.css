@@ -290,10 +290,15 @@ dialog.img-viewer { width: 100%; height: 100%; max-width: none; max-height: none
 /* 只模糊小块表面。遮罩不叠加全屏模糊，颜色由当前主题决定。 */
 body:not(.mode-theater) :is(.modal-mask, .attach-sheet),
 body:not(.mode-theater) .quick-dialog::backdrop { backdrop-filter: none; }
-body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .modal,
+body:not(.mode-theater) :is(.app footer .composer, .modal-mask .modal,
   .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop, .bond-pop:not(.is-ring), .bond-detail, #bgTaskBar) {
   background: var(--card-bg);
   box-shadow: var(--glass-shadow);
+}
+body:not(.mode-theater) .app > header {
+  background: var(--chrome-bg, var(--canvas-bg));
+  border-top: none;
+  box-shadow: none;
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .modal,
@@ -302,15 +307,19 @@ body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .m
     -webkit-backdrop-filter: var(--glass-blur);
     backdrop-filter: var(--glass-blur);
   }
-  .app > header { --glass-base: var(--chrome-bg, var(--canvas-bg)); box-shadow: none; }
-  .app footer .composer {
+  body:not(.mode-theater) .app > header {
+    --glass-base: var(--chrome-bg, var(--canvas-bg));
+    border-top: none;
+    box-shadow: none;
+  }
+  body:not(.mode-theater) .app footer .composer {
     --glass-base: var(--chrome-surface, var(--card-bg));
     box-shadow:
       0 12px 34px color-mix(in srgb, var(--accent) 10%, rgba(15, 23, 42, 0.08)),
       0 2px 8px rgba(15, 23, 42, 0.04),
       inset 0 1px 0 rgba(255, 255, 255, 0.8);
   }
-  :root[data-mode="dark"] .app footer .composer {
+  :root[data-mode="dark"] body:not(.mode-theater) .app footer .composer {
     border-color: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.10));
     box-shadow:
       0 16px 40px rgba(0, 0, 0, 0.45),

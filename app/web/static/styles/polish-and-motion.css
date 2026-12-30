@@ -184,11 +184,13 @@ body:has(#log .row.streaming, #log .row.typing) .avatar-presence {
 header {
   background: color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 82%, transparent);
   backdrop-filter: blur(18px) saturate(1.22);
+  border-top: none;
   border-bottom: 1px solid color-mix(in srgb, var(--chrome-border, var(--line)) 68%, transparent);
   box-shadow: none;
 }
 :root[data-mode="dark"] header {
   background: color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 82%, transparent);
+  border-top: none;
   border-bottom: 1px solid color-mix(in srgb, var(--chrome-border, var(--line)) 68%, transparent);
   box-shadow: none;
 }

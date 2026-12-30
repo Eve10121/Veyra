@@ -856,14 +856,17 @@ body.mode-theater .app > header {
 }
 
 .th-row.is-char .th-edit-actions .th-edit-btn.is-primary {
-  background: var(--accent-fill);
-  color: #ffffff;
-  border-color: var(--accent-fill);
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  border-color: var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  box-shadow: none;
 }
 
-.th-row.is-char .th-edit-actions .th-edit-btn.is-primary:hover {
-  background: var(--accent);
-  border-color: var(--accent);
+.th-row.is-char .th-edit-actions .th-edit-btn.is-primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  box-shadow: none;
 }
 
 .th-edit-hint {
@@ -1892,10 +1895,11 @@ body.mode-theater .app > header {
 
 .panel .th-persona-bind-chip.is-selected,
 .th-persona-bind-chip.is-selected {
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
-  color: var(--on-accent);
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  border-color: var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
   font-weight: 600;
+  box-shadow: none;
 }
 
 .th-persona-bind-mark {

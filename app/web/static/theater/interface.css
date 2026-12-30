@@ -323,8 +323,40 @@ body .m-nav button.active svg { transform: translateY(-1px); }
 .m-panel .check-inline input { margin: 0; }
 .m-panel :is(.th-set-pane, .th-lb-detail) > .form-card + .form-card { margin-top: 14px; }
 .m-panel .status:empty, .mode-theater #panel > .status:empty { display: none; }
-.mode-theater .panel button.primary { color: var(--on-accent); background-color: var(--accent-fill); }
-.mode-theater .m-panel button.primary { color: var(--card-bg); background: var(--ui-ink); }
+.mode-theater .panel button.primary,
+.mode-theater .m-panel button.primary {
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  box-shadow: var(--btn-primary-shadow, none);
+}
+.mode-theater .panel button.primary:hover:not(:disabled),
+.mode-theater .m-panel button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+  transform: none;
+}
+.mode-theater .panel button.primary:active:not(:disabled),
+.mode-theater .m-panel button.primary:active:not(:disabled) {
+  box-shadow: var(--btn-primary-shadow-active, none);
+  transform: scale(0.985);
+}
+:root[data-mode="dark"] .mode-theater .panel button.primary,
+:root[data-mode="dark"] .mode-theater .m-panel button.primary {
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 22%, var(--card-bg)));
+  border-color: var(--btn-primary-border, color-mix(in srgb, var(--accent) 36%, transparent));
+  color: var(--btn-primary-fg, var(--accent-bright));
+  box-shadow: none;
+}
+:root[data-mode="dark"] .mode-theater .panel button.primary:hover:not(:disabled),
+:root[data-mode="dark"] .mode-theater .m-panel button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 30%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 48%, transparent));
+  color: var(--btn-primary-fg, var(--accent-bright));
+  box-shadow: none;
+}
 .mode-theater .panel .th-empty {
   min-height: 0;
   overflow-y: auto;
@@ -345,7 +377,31 @@ body .m-nav button.active svg { transform: translateY(-1px); }
 .mode-theater .panel .th-empty-card small { display: block; color: var(--ui-sub); margin: 16px 0 0; font-size: 12px; }
 .mode-theater .panel .th-empty-card .status.err { color: var(--bad); }
 .mode-theater .panel .th-empty-actions button { min-height: 44px; padding: 0 20px; font-size: 14px; border-radius: 12px; }
-.mode-theater .panel .th-empty-actions button.primary { background: var(--ui-ink); color: var(--card-bg); }
+.mode-theater .panel .th-empty-actions button.primary {
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  box-shadow: var(--btn-primary-shadow, none);
+}
+.mode-theater .panel .th-empty-actions button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+  transform: none;
+}
+:root[data-mode="dark"] .mode-theater .panel .th-empty-actions button.primary {
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 22%, var(--card-bg)));
+  border-color: var(--btn-primary-border, color-mix(in srgb, var(--accent) 36%, transparent));
+  color: var(--btn-primary-fg, var(--accent-bright));
+  box-shadow: none;
+}
+:root[data-mode="dark"] .mode-theater .panel .th-empty-actions button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 30%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 48%, transparent));
+  color: var(--btn-primary-fg, var(--accent-bright));
+  box-shadow: none;
+}
 .mode-theater .panel :is(.th-head-actions, .th-lb-toolbar) { flex-wrap: wrap; gap: 8px; }
 .mode-theater .panel :is(.th-head-actions, .th-lb-toolbar) button { min-height: 40px; }
 .mode-theater .panel .th-dropzone {
