@@ -185,6 +185,9 @@ def test_task_release_switch_blocks_stale_claims_and_preserves_chat(make_setting
         assert env.prompts == ["普通聊天"]
         assert _switch(host, True)["revision"] > disabled["revision"]
         _api(host, f"/api/tasks/{tid}/complete", {"version": old}, 409)
+        # 编辑目标不等于重新确认原来的跟进时间。
+        env.action(tid, "save", **_plan(goal="面试准备（第二轮）"))
+        assert env.get(tid)["follow_up_at"] == due and not env.get(tid)["followup_enabled"]
         env.tick("2026-12-28T20:10")
         assert not env.replies()
         env.action(tid, "reschedule", when="2026-12-28T20:20")

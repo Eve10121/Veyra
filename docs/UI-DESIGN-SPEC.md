@@ -1,12 +1,6 @@
-# Veyra 前端设计与动效规范
+# 界面设计与动效规范
 
-> 更新时间：2026-12-10。
-> 适用范围：Veyra 桌面端与移动端 Web UI（`app/web/chat.html`、`app/web/static/styles/*.css`、`app/web/static/panels/*.js`、`app/web/static/features/*.js`）。
-> 配套文档：[UI-CODE-MAP.md](UI-CODE-MAP.md)（文件归属与选择器定位）、[UI-BUTTON-BUBBLE.md](UI-BUTTON-BUBBLE.md)（按钮与气泡属性对照）。
-
-这份规范把「克制、精致、一致」全部写成具体数字。新增面板、调整组件或重做交互前，先对照本规范与红线契约，再动手改代码。
-
----
+桌面端和手机端共享基础令牌。按钮与气泡对应的文件和选择器见[前端代码定位](UI-CODE-MAP.md)。
 
 ## 1. 视觉层级与色阶
 
@@ -34,7 +28,7 @@ Veyra 采用**三层明度阶梯**，不允许在卡片内再套深色或灰色�
 ### 1.3 主题色使用规则
 
 - 7 套预设主题 id（`studio` `original` `canopy` `current` `hearth` `orchid` `classic`）不可改名。
-- 实心主按钮、选中滑块等填充块使用 `var(--accent-fill)` 与 `var(--on-accent)`；文字、边框、浅底高亮使用 `var(--accent)`。
+- 面板主按钮使用 `--btn-primary-*` 令牌，浅色和深色主题分别定义底色、边框、文字与悬停状态。聊天发送键随用户气泡配色。
 - 选中胶囊、多选标签（如 `.sc-chip.is-on`、`.sc-day-pill.is-on`）使用浅主题底 `color-mix(in srgb, var(--accent) 12%, transparent)` 加主题色描边，**不用大面积高饱和实心色块**。
 
 ---
@@ -73,7 +67,7 @@ Veyra 采用**三层明度阶梯**，不允许在卡片内再套深色或灰色�
 
 ### 3.1 按钮层级规则
 
-- **每页或每张卡片最多 1 个实心主按钮（`.primary`）**，其余操作统一为白底描边次要按钮（`background: var(--card-bg)` + `border: 1px solid var(--line-strong)`）。
+- **每页或每张卡片最多 1 个主按钮（`.primary`）**，其余操作统一为卡片底色的描边次要按钮（`background: var(--card-bg)` + `border: 1px solid var(--line-strong)`）。
 - 底部保存栏（如 `.hb-save`）仅在存在未保存改动（`button.is-dirty`）时吸底浮起并显式强调，未改动时保持静默透明，不遮挡卡片底边。
 - 危险操作按钮仅在 hover 或明确警告场景使用 `--bad`，平时保持克制描边。
 
@@ -160,12 +154,7 @@ Veyra 采用**三层明度阶梯**，不允许在卡片内再套深色或灰色�
 1. **禁止暗黑炫技与廉价光晕**：不加霓虹描边、大面积紫色渐变、网格背景线、十字准星或无意义的技术读数装饰。
 2. **禁止白卡套灰盒**：表单折叠区、配置区、开关组直接融在卡片内用 `1px` 分割线分隔，不再套一层灰色圆角底盒。
 3. **禁止整页 `zoom`**：任何缩放只改文字变量，不破坏窗口与侧栏比例。
-4. **禁止破坏 8 条外观红线契约**（由 `app/tests/test_css_contracts.py` 强制守护）：
-   - `.row.user .bubble` 与 `.pv-row.user .pv-bubble` 必须保持 `background: var(--user)` 及 `--on-user` / `--on-accent` 兜底。
-   - `.send` 必须保持实心主色/气泡色填充。
-   - `#log` 必须使用长写 `background-color` + `background-image: var(--tex-image)` + `background-attachment: local`，**严禁写 `background` 简写**。
-   - 7 个主题 id 不可改名。
-   - `body.is-idle` 与 `body.is-night` 不得篡改主题颜色令牌，不得给祖先元素加 `filter`。
+4. 主题 ID、聊天底图、发送键与预览气泡受[样式接口](UI-CODE-MAP.md#2-主题与样式接口)约束，修改时运行 `app/tests/test_css_contracts.py`。
 5. **禁止破坏响应式层叠顺序**（由 `app/tests/test_css_order.py` 强制守护）：
    - `@media (max-width: ...)` 必须写在它覆盖的基础规则之后。
    - 更窄的断点（如 `600px`）必须写在更宽的断点（如 `820px`）之后。

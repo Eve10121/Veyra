@@ -23,6 +23,7 @@
     let streamRaw = '';
     // bulkLoading 期间 addRow / addSystemNote 不滚；重建完只滚一次（或回到原来的位置）。
     let bulkLoading = false;
+    let historyRevision = 0;
     let scrollAnchor = null;
     let scrollAnchorUntil = 0;
 
@@ -153,11 +154,6 @@
           '<span class="bg-task-stage"></span>' +
           '<span class="bg-task-time"></span>' +
           '<button type="button" class="bg-task-stop">停止</button>';
-        const stop = bgTaskBar.querySelector('.bg-task-stop');
-        if (stop) {
-          stop.dataset.taskId = id;
-          stop.title = `停止${task.title || '后台任务'}`;
-        }
       }
       const titleEl = bgTaskBar.querySelector('.bg-task-title');
       const stageEl = bgTaskBar.querySelector('.bg-task-stage');
@@ -166,10 +162,11 @@
       if (stageEl) stageEl.textContent = task.stage || '执行中…';
       if (timeEl) timeEl.textContent = formatBgElapsed(task.started_at, task.elapsed_s);
       const stop = bgTaskBar.querySelector('.bg-task-stop');
-      if (stop && stop.dataset.taskId !== id) stop.dataset.taskId = id;
-      if (stop && task.stopping) {
-        stop.disabled = true;
-        stop.textContent = '停止中';
+      if (stop) {
+        stop.dataset.taskId = id;
+        stop.title = `停止${task.title || '后台任务'}`;
+        stop.disabled = !!task.stopping || !!stop.dataset.submitting;
+        stop.textContent = task.stopping ? '停止中' : '停止';
       }
       bgTaskBar.hidden = false;
     }
@@ -221,21 +218,23 @@
         if (!btn) return;
         const id = String(btn.dataset.taskId || '');
         if (!id) return;
+        btn.dataset.submitting = '1';
         btn.disabled = true;
         const revision = bgRevision;
         try {
           const resp = await fetch(`/api/bg-tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' });
           const data = await resp.json().catch(() => ({}));
           if (revision !== bgRevision) return;
-          if (!resp.ok) btn.disabled = false;
           if (data && Array.isArray(data.tasks)) syncBgTasks(data.tasks);
-          else {
+          else if (resp.ok && data?.ok) {
             bgTasks.delete(id);
             renderBgTaskBar();
             syncBgTaskTimer();
           }
-        } catch (_) {
-          btn.disabled = false;
+        } catch (_) { /* 网络错误保留任务，允许重试 */ }
+        finally {
+          delete btn.dataset.submitting;
+          btn.disabled = !!bgTasks.get(id)?.stopping;
         }
       });
     }
@@ -285,7 +284,13 @@
 
     // 空会话什么都不显示（以前是一张大图 + 「在这里」，用户嫌多余，2026-11-16 去掉）
     function emptyState() {
+      historyRevision++;
       log.innerHTML = '';
+      replyGroups.clear();
+      typingRow = streamRow = null;
+      streamRaw = '';
+      stepStartedAt.clear();
+      stopLiveTimer();
       lastChatTime = null;
       window.clearTimeout(dateTimer);
       dateTimer = 0;
@@ -294,6 +299,7 @@
     }
 
     function addSystemNote(source, text, at) {
+      if (!bulkLoading) historyRevision++;
       if (!bulkLoading && at) appendChatTime(at);
       // 事件行的正文带「（事件·来源）」前缀，页面上只显示内容本身
       const body = String(text || '').replace(/^（事件·[^）]+）/, '');
@@ -618,6 +624,7 @@
     }
 
     function addRow(role, text, opts = {}) {
+      if (!bulkLoading) historyRevision++;
       if (!bulkLoading && !opts.error) appendChatTime(opts.at ?? Math.floor(Date.now() / 1000));
       const notes = role === 'bot' ? savedNotes(opts.steps) : [];
       const raw = String(text ?? '');
@@ -1001,13 +1008,6 @@
       else if (!activeTurnLog.some((entry) => entry && entry.status === 'running')) stopLiveTimer();
     }
 
-    function pushTurnProgress(label) {
-      const clean = String(label || '').trim();
-      if (!clean) return;
-      pushTurnStep(clean);
-      showTyping(true, clean);
-    }
-
     function clearStreamRow() {
       document.querySelectorAll('#log > .row.streaming').forEach((el) => el.remove());
       streamRow = null;
@@ -1015,6 +1015,7 @@
     }
 
     function appendStreamDelta(chunk) {
+      historyRevision++;
       streamRaw += String(chunk || '');
       const cleanFn = UIT.cleanStreamPreview;
       const preview = typeof cleanFn === 'function' ? cleanFn(streamRaw) : streamRaw;
@@ -1207,17 +1208,7 @@
       bulkLoading = true;
       log.classList.add('bulk');
       emptyState();
-      replyGroups.clear();   // 消息行重建了，旧分组号作废（2026-12-01）
-      typingRow = null;
       liveProgressOpen = true;
-      stepStartedAt.clear();
-      stopLiveTimer();
-      if (!items.length) {
-        bulkLoading = false;
-        log.classList.remove('bulk');
-        log.style.scrollBehavior = prevBehavior;
-        return;
-      }
       for (const item of items) {
         appendChatTime(item.at);
         if (item.role === 'event') {
@@ -1271,31 +1262,31 @@
     }
 
     async function loadHistory() {
-      let items = [];
+      const revision = ++historyRevision;
+      let items;
       try {
-        items = (await (await fetch('/api/history')).json()).items || [];
-      } catch (_) { /* ignore */ }
+        const resp = await fetch('/api/history');
+        if (!resp.ok) return false;
+        items = (await resp.json()).items;
+      } catch (_) { return false; }
+      // 会话切换、清空或新消息到达后，旧请求不能再覆盖当前列表。
+      if (revision !== historyRevision || !Array.isArray(items)) return false;
       renderHistoryItems(items);
+      return true;
     }
 
     return {
-      nearBottom,
       toBottom,
       touchLike,
       emptyState,
       addSystemNote,
-      syncTurnStepsBlock,
       addRow,
-      addRowOne,
-      buildRecallStrip,
       appendMemorySavedBadge,
       showTyping,
-      pushTurnProgress,
       pushTurnStep,
       clearStreamRow,
       appendStreamDelta,
       anchorScroll,
-      restoreScroll,
       refreshTurnActions,
       openEditLastUser,
       regenerateLast,
@@ -1305,7 +1296,6 @@
       syncBgTasks,
       loadBgTasks,
       syncScrollBottomBtn,
-      isAutoFollow: () => autoFollow,
       getActiveTurnLog: () => activeTurnLog,
       setActiveTurnLog: (v) => {
         activeTurnLog = Array.isArray(v) ? v : [];
@@ -1314,7 +1304,6 @@
           stopLiveTimer();
         }
       },
-      clearTypingRow: () => { typingRow = null; },
     };
   };
 })();

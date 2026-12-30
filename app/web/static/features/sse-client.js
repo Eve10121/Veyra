@@ -4,7 +4,6 @@
   window.VeyraFeatures.sseClient = function (ctx) {
     const {
       banner,
-      log,
       input,
       handleHotkey,
       setPanel,
@@ -21,7 +20,6 @@
       loadHistory,
       refreshTurnActions,
       appendStreamDelta,
-      pushTurnProgress,
       pushTurnStep,
       speak,
       touchLike,
@@ -35,7 +33,6 @@
       getSkipSessionReload,
       setSkipSessionReload,
       getTtsMode,
-      clearTypingRow,
       handleBgTask,
       loadBgTasks,
       exitPickMode,
@@ -43,8 +40,7 @@
     } = ctx;
 
     let lastEventSeq = 0;
-    let lastMessageAt = Date.now();
-    let turnSyncing = false;
+    let turnSync = null;
 
     function noteEventSeq(ev) {
       const raw = ev && ev._seq;
@@ -53,17 +49,19 @@
         if (seq <= lastEventSeq) return false;
         lastEventSeq = seq;
       }
-      lastMessageAt = Date.now();
       return true;
     }
 
     async function restoreFromTurnState() {
+      const before = lastEventSeq;
       try {
         const resp = await fetch('/api/turn-state');
         if (!resp.ok) throw new Error('turn-state');
         const state = await resp.json();
         const seq = Number(state && state.latest_seq);
-        if (Number.isFinite(seq) && seq > lastEventSeq) lastEventSeq = seq;
+        // 重启后服务端序号从零开始。请求期间收到的新帧优先于旧快照。
+        if (lastEventSeq !== before && !(seq > lastEventSeq)) return;
+        if (Number.isSafeInteger(seq) && seq >= 0) lastEventSeq = seq;
         const active = typeof getActiveKey === 'function' ? String(getActiveKey() || '') : '';
         const sameKey = !active || !state.active_key || active === state.active_key;
         if (state && state.busy && sameKey) {
@@ -78,7 +76,9 @@
           refreshTurnActions();
           return true;
         }
-      } catch (_) { /* 读不到快照就按历史兜底 */ }
+      } catch (_) {
+        if (lastEventSeq !== before) return;
+      }
       clearStreamRow();
       showTyping(false);
       setActiveTurnLog([]);
@@ -94,11 +94,8 @@
       if (!ev || !ev.type) return;
       if (ev.type === 'resync_required') {
         ctx.onCallEvent?.(ev);
-        lastMessageAt = Date.now();
-        if (!turnSyncing) {
-          turnSyncing = true;
-          void restoreFromTurnState().finally(() => { turnSyncing = false; });
-        }
+        lastEventSeq = 0;
+        void resyncFromServer();
         return;
       }
       if (!noteEventSeq(ev)) return;
@@ -161,10 +158,16 @@
         showTyping(false);
         if (ev.key) refreshMemoryActive(ev.key);
         // 删除操作自己已经重建过，这条事件只用来刷新侧栏，别再重建一遍
-        if (getSkipSessionReload()) {
+        const switched = ev.key && ev.key !== getActiveKey?.();
+        if (getSkipSessionReload() && !switched) {
           setSkipSessionReload(false);
           refreshMeta();
           return;
+        }
+        if (switched) {
+          setSkipSessionReload(false);
+          setPendingLocalUser('');
+          emptyState();
         }
         loadHistory();
         refreshMeta();
@@ -288,8 +291,7 @@
       }
       if (ev.type === 'reset') {
         if (typeof exitPickMode === 'function') exitPickMode();
-        log.innerHTML = '';
-        clearTypingRow();
+        setPendingLocalUser('');
         setActiveTurnLog([]);
         clearStreamRow();
         setBusy(false);
@@ -322,7 +324,7 @@
       const mine = new EventSource(url);
       es = mine;
       mine.onopen = () => {
-        lastMessageAt = Date.now();
+        if (mine !== es) return;
         banner.classList.remove('show');
         if (typeof loadBgTasks === 'function') void loadBgTasks();
       };
@@ -364,14 +366,9 @@
       return false;
     }
 
-    async function resyncFromServer() {
-      if (turnSyncing) return;
-      turnSyncing = true;
-      try {
-        await restoreFromTurnState();
-      } finally {
-        turnSyncing = false;
-      }
+    function resyncFromServer() {
+      if (!turnSync) turnSync = restoreFromTurnState().finally(() => { turnSync = null; });
+      return turnSync;
     }
 
     // 回前台：先把可能已经死掉的连接换掉，再把后台期间漏掉的东西补齐
@@ -381,36 +378,21 @@
       try {
         if (await reloadIfFrontendChanged()) return;
         banner.classList.remove('show');
-        await restoreFromTurnState();
+        await resyncFromServer();
       } finally {
         resyncing = false;
         connect();
       }
     }
 
-    function checkAliveOnForeground() {
-      if (document.hidden) return;
-      const closed = !es || (typeof EventSource !== 'undefined' && es.readyState === 2);
-      const stale = Date.now() - lastMessageAt > 12000;
-      if (closed || stale) void resync();
-    }
-
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) checkAliveOnForeground();
-    });
-    window.addEventListener('pageshow', () => checkAliveOnForeground());
-
     // 原生壳（Capacitor）回到前台时直接调这个：WebView 里不一定给 visibilitychange
     window.veyraResync = resync;
 
     return {
       handle,
-      dropEvents,
       connect,
-      reloadIfFrontendChanged,
       resync,
       restoreFromTurnState,
-      getLastEventSeq: () => lastEventSeq,
     };
   };
 })();

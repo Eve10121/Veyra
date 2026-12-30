@@ -6,7 +6,7 @@
 
 酒馆的 UI 在 [preset-manager.js](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/public/scripts/preset-manager.js#L553-L578) 区分 Text Generation、Chat Completion、Context、Instruct、System Prompt 和 Reasoning 预设，切换保存路径也分别处理，见同文件 [L655-L672](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/public/scripts/preset-manager.js#L655-L672)。单看 `.json` 扩展名或温度参数无法识别格式。
 
-| 官方内置分类/示例 | 可辨字段 | Veyra 剧场当前行为 | 本次边界 |
+| 官方内置分类/示例 | 可辨字段 | Veyra 剧场当前行为 | 导入限制 |
 |---|---|---|---|
 | OpenAI / Chat Completion，`default/content/presets/openai/Default.json` | `prompts`、`prompt_order`、`openai_max_context`、`openai_max_tokens`、`wi_format` 等 | 有提示词排序、角色/世界书注入与通用采样管线 | 支持常用 Chat Completion 形状；不承诺每个供应商专属选项有同一含义 |
 | 仅 Chat Completion 采样参数 | `temperature`、`top_p`、`top_k`、惩罚项、token 上限 | 无 prompt 块仍可作为项目采样设置 | 必须接受，包括合法的 0；不能仅因缺 `prompts` 拒绝 |
@@ -26,7 +26,7 @@ const typeInfo = T.presetTypes.assertSupported(parsed);
 // 不支持时抛 Error，message 为给用户看的中文说明；捕获后提示并跳过这个文件。
 ```
 
-DOM 文件导入建议接入点：`theater-ui.js` 的 `psFileEl.onchange`，在 `JSON.parse(await file.text())` 之后、`applyImportFileName` 和 `storage().savePreset` 之前调用 `T.presetTypes.assertSupported(parsed)`。桌面与 Android 使用同一份前端导入函数。设置表单中的普通采样值和历史自有项目预设不是酒馆导入文件，不应不加上下文地套用同一守卫。若预设包是 `{presets:{...}}`，按其首个或被用户选择的子项判断；不能只因根对象有包容器就拒绝。若同一对象含已知其他格式字段和 Chat Completion 字段，拒绝模板字段的静默误解释，后续再考虑显式转格式功能。
+普通采样表单和既有项目设置与外部预设文件分开处理。包装格式 `{presets:{...}}` 按选中的子项判断。混合多种模板字段的文件需要先核对导出类型。
 
 ## 角色卡 / CharX / V3
 
@@ -41,22 +41,14 @@ V3 JSON 卡承载较多扩展数据；当内容为 data URL 或位于卡里的�
 
 ### CharX：当前不解包
 
-`.charx` 是 ZIP 包，不是改后缀的 PNG。酒馆实现会读取 `card.json`、解析卡内 assets 的 URI，再按资源类型取图标、表情/动作资源、背景与其他资源并写入角色资源目录：[charx.js:L10-L13](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L10-L13)、[L63-L108](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L63-L108)、[L173-L208](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L173-L208)、[L251-L285](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L251-L285)，并经 [characters.js:L758-L765](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/endpoints/characters.js#L758-L765) 导入。目前本工作不实现 ZIP/CharX 解包。UI 应将 `.charx` 明确提示为“暂不支持此打包格式；可在导出端另外取得 PNG 或 JSON 卡”，不可静默把 ZIP 字节当 PNG/JSON 读入。
+`.charx` 是 ZIP 包，不是改后缀的 PNG。酒馆实现会读取 `card.json`、解析卡内 assets 的 URI，再按资源类型取图标、表情/动作资源、背景与其他资源并写入角色资源目录：[charx.js:L10-L13](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L10-L13)、[L63-L108](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L63-L108)、[L173-L208](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L173-L208)、[L251-L285](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/charx.js#L251-L285)，并经 [characters.js:L758-L765](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/src/endpoints/characters.js#L758-L765) 导入。Veyra 暂不解包 CharX。请从导出端获取 PNG 或 JSON 角色卡，直接改文件后缀无效。
 
-### V3 / CharX 后续实现约束
+## 排查显示问题
 
-后续若实现 CharX，单独评审 ZIP 炸弹、路径穿越、重复文件、超大资源、MIME/图片解码边界、外部 URI、重复 asset 名称、导入回滚与 Android 存储授权；只读取 `card.json` 声明且路径规范化验证通过的包内资源。资源读写不能让角色卡脚本穿透 iframe 沙盒或访问桌面文件系统。独立 V3 JSON 卡的引用资源不自动等于 CharX ZIP assets，须分开验收。
+- 先在楼层的「原文」里确认模型是否输出了独立正文。若原文只有思考标记和占位符，切换展示样式无法补出正文。
+- 老存档只会在能识别初始化截断痕迹时补齐缺失字段。核对候选、变量路径和预览后，再决定是否使用「修复选中」。
+- 仅在信任来源时开启角色卡信任。未受信任的脚本受隔离限制，可能无法访问共用资源。脚本能力见[剧场扩展](THEATER-EXTENSIONS.md)。
 
-## 群聊角色卡：独立 P3 能力
+## 验证格式识别
 
-群聊不只是把几个角色卡内容拼成一个 prompt。酒馆有明确的 activation strategy 与 generation mode 枚举，见 [group-chats.js:L122-L135](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/public/scripts/group-chats.js#L122-L135)，分组生成运行入口见 [L945-L1035](https://github.com/SillyTavern/SillyTavern/blob/82b64a45c34facbc98ff4b9f33c067d3ccab6a17/public/scripts/group-chats.js#L945-L1035)。各模式可能影响自然/名单/池式/手动选择、成员启用、轮次和说话者路由。当前路线图将其列作 P3：不阻塞单角色卡、单预设兼容；需另建真实 UI 设计、成员/共享历史模型、调度器、分支状态与中断/重生成测试。本次不实现，也不把群聊数据猜成单角色卡。
-
-## 验收与限制
-
-本次分类器专项测试覆盖官方形状的 Context、Instruct、TextGen/Kobold/Novel、System Prompt、Reasoning、Chat Completion、采样-only、包装导出、嵌入式 SPreset，以及有相似字段文字的普通 prompt。可运行：
-
-```sh
-node app/tests/theater_types.test.js
-```
-
-字段嗅探用于安全拒绝已知异类，不是酒馆 JSON 完整 schema 验证。模板可能加版本或别名；遇到未识别格式宁可报告“未识别预设结构”，也不可宣称兼容。分类器不解析执行 SPreset、不转换 Context/Instruct、不验证供应商能力、不导入资源、不运行卡片脚本。本次评估是源码对照和字段样本测试，不是把全部上游预设导入活体酒馆做运行时对跑。
+在仓库根目录运行 `node app/tests/theater_types.test.js`。格式识别用于区分已知文件结构。它不会执行卡片脚本、导入外部资源或验证模型供应商的能力。

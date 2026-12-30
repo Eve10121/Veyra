@@ -1,7 +1,6 @@
 """数据备份：打包范围、恢复、zip slip、轮转、自动备份。
 
-这些用例会真的建目录写文件，所以统一走 `VEYRA_TEST_TMP`
-（沙箱里 `data\\` 和 `.testtmp` 不一定可写，见 NEW-SESSION-PROMPT 环境事实）。
+这些用例会真的建目录写文件，所以统一走 `VEYRA_TEST_TMP`。
 """
 
 from __future__ import annotations

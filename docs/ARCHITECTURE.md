@@ -1,79 +1,30 @@
-# 现行系统架构与契约（2026-12-02 同步）
+# 架构与接口
 
-> 目的：说明 Veyra 当前的分层边界、目录布局、HTTP / SSE 契约与数据目录结构，方便新增功能时找准落点、避免把逻辑重新揉进入口或内核。
->
-> 现行测试验收线只维护在 [NEW-SESSION-PROMPT.md](NEW-SESSION-PROMPT.md) 铁律 2，本文不再写硬编码数字。
+## 1. 请求如何流转
 
-## 1. 分层架构（L0–L5）
+桌面应用由 `desktop.pyw` 启动，浏览器和联网手机共用 `app/chat_web.py` 提供的服务。命令行入口为 `app/chat_local.py`。
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│ L0 入口        chat_web.py / chat_local.py / main.py / desktop │
-│                负责：参数解析、bootstrap、Bridge 轮次编排       │
-├────────────────────────────────────────────────────────────────┤
-│ L1 服务层      app/services/        （无 HTTP、可单独测试）     │
-│                AgentService         settings / Agent 热重载     │
-│                memory* / turn_memory 档案、摘要、FTS 召回、笔记 │
-│                config_service / persona / proactive / tts ...  │
-├────────────────────────────────────────────────────────────────┤
-│ L2 传输层      app/server/          （薄：只做路由与 JSON/SSE） │
-│                http.py              Router + 鉴权/CORS/JSON 工具│
-│                16 个 routes_*.py    按领域拆分的 REST 与 SSE 端点│
-├────────────────────────────────────────────────────────────────┤
-│ L3 渠道        app/channels/        web.py（SSE 广播）等       │
-├────────────────────────────────────────────────────────────────┤
-│ L4 对话内核    app/agent_core/（含对话引擎 engine/）           │
-│                上下文、Tool 注册、一轮推理、FTS5 召回引擎       │
-├────────────────────────────────────────────────────────────────┤
-│ L5 基础设施    config_overlay.py / window_host.py / host_*.py / paths.py │
-└────────────────────────────────────────────────────────────────┘
-```
+1. `server/http.py` 处理请求鉴权、路由和响应。各个 `routes_*.py` 模块把参数交给对应的服务。
+2. `services/chat_bridge.py` 中的 `Bridge` 协调当前会话和对话轮次。`agent_core/engine/` 负责上下文、模型调用和工具执行，独立于 HTTP 和页面。
+3. `WebChannel` 与 `services/event_bus.py` 负责事件投递。浏览器中的 `features/sse-client.js` 分发事件，`features/message-render.js` 渲染消息。
+4. 运行数据写入 `data/`。桌面窗口由 `window_host.py` 和 `host_webview.py` 管理。
 
-**边界原则**：数据从 L2 往下走只通过 L1 的服务接口；L1 不依赖 L2；`app/agent_core/` 不依赖 L2 与 Web 前端。
+## 2. 目录与职责
 
-## 2. 现行目录结构
+以下路径相对于 `app/`。更细的选择器和交互入口见[前端代码定位](UI-CODE-MAP.md)。
 
-```
-app/
-  server/
-    http.py                # Router + token/origin 守卫 + json_reply / sse 工具
-    routes_app.py          # 健康检查、应用版本、主机通知、重启/退出
-    routes_backup.py       # 配置/数据一键备份与恢复
-    routes_chat.py         # /api/meta /history /events /send /regenerate /cancel /reset
-    routes_config.py       # /api/config /onboarding /models
-    routes_extensions.py   # /api/extensions*
-    routes_games.py        # /api/games*（MAA / 星铁开关与状态）
-    routes_media.py        # /api/upload /avatar /sticker /media
-    routes_memory.py       # /api/memory /session /search /profile /profile/undo /notes /preview
-    routes_onboarding.py   # 首次引导流程接口
-    routes_persona.py      # /api/persona*
-    routes_pet.py          # /pet 页面与 /api/pet* 状态接口
-    routes_proactive.py    # /api/proactive*
-    routes_sessions.py     # /api/sessions*
-    routes_tts.py          # /api/tts*
-    routes_ui.py           # /api/ui*（外观/语言/面板偏好）
-    routes_versions.py     # /api/versions* 快照列表与回滚
-  agent_core/
-    recall.py              # 归档检索入口、时间衰减、问答配对、长文本降权
-    recall_index.py        # 内置 sqlite3 FTS5 + BM25 索引（零外部依赖）
-    llm.py / memory.py / session.py / dispatcher.py
-  services/                # 业务服务（memory / memory_profile / memory_recall / memory_notes / turn_memory 等）
-  channels/                # WebChannel + SSE 广播
-  web/
-    chat.html              # 主界面骨架与资源版本号
-    static/
-      styles/*.css         # 9 层样式（base/chat/panels-core/themes/panels-views/chat-overlays/polish-and-motion/models-and-combo）
-      app.js               # 对话主舞台、SSE 循环、外观应用、模块装配
-      ui-utils.js          # 纯函数（颜色/渐变、Markdown 渲染、闲置与夜间判定）
-      voice.js             # 本地语音识别（ASR）控制
-      panels/*.js          # 12 个独立面板模块
-      features/*.js        # avatar-crop / image-viewer
-  paths.py                 # WORKSPACE / APP_DIR / DATA_DIR / MEMORY_DIR / SESSION_DIR
-  bootstrap.py             # Settings 加载、覆盖层叠加、Agent 与会话装配
-  chat_web.py              # 服务主入口与 Bridge
-  config_overlay.py        # 可编辑配置声明、校验与服务商预设
-  window_host.py           # 窗口宿主抽象（WebView2 / Chrome）
-```
+| 目录或文件 | 职责 |
+|---|---|
+| `bootstrap.py`、`agent_setup.py`、`config_overlay.py` | 加载配置、装配模型和工具、验证可编辑字段 |
+| `server/routes_chat.py`、`routes_sessions.py` | 发送、重试、中断、事件续传、会话与历史记录 |
+| `server/routes_tasks.py`、`services/task_*.py` | 委托草稿、步骤授权、执行、版本检查、提醒和备份 |
+| `services/bg_tasks.py`、`game_queue.py`、`game_tasks.py` | 后台进度、游戏队列、停止和战报核对 |
+| `services/scheduler.py`、`proactive_runner.py` | 定时规则、跨天跟进、主动消息 |
+| `services/memory*.py`、`turn_memory.py`、`agent_core/recall*.py` | 档案、摘要、笔记、归档检索与排序 |
+| `services/extensions.py`、`mcp_hub.py`、`kb_index.py` | 扩展、MCP 服务和知识库索引 |
+| `web/chat.html`、`web/static/app.js` | 装配对话、模式、面板和事件处理器 |
+| `web/static/features/`、`panels/`、`styles/` | 交互模块、业务面板和分层样式 |
+| `paths.py` | 工作区及运行数据目录 |
 
 ## 3. 契约
 
@@ -86,10 +37,13 @@ app/
 
 ### 3.2 SSE 事件（`/api/events`）
 
-统一 JSON 信封，`type` 涵盖：
+事件按 `_seq` 递增，客户端用 `?since=` 或 `Last-Event-ID` 请求续传。带 `owner` 的事件只投递给当前对应的伙伴。游标超过服务端当前序号或已落在缓冲区外时，服务端发送 `resync_required`。客户端通过 `/api/turn-state` 恢复生成中的文本和步骤，空闲时重新读取历史。
 
 | type | 主要字段 | 用途 |
 |---|---|---|
+| `user` | `text, images, at` | 同步其他窗口发出的消息 |
+| `task_card` | `id, action, version?` | 更新委托卡或全局委托开关 |
+| `bg_task` | `action, task` | 更新聊天区后台任务进度 |
 | `status` | `state: thinking\|idle` | 忙碌与输入锁定状态 |
 | `step` | `text` | 边做边说的步骤进度（前端可折叠） |
 | `tool` | `name` | 当前调用的工具提示 |
@@ -127,6 +81,7 @@ data/
     profiles/<key>.json                 # 长期事实档案（关系 / 偏好 / 约定 / 进行中）
     notes/*.md                          # Markdown 记忆笔记（自动参与检索注入）
     recall_fts.sqlite3                  # 归档/导入记忆的本地 SQLite FTS5 + BM25 索引
+  tasks/tasks.sqlite3                   # 伙伴委托、步骤、成果、跟进及执行凭据
   extensions/                           # 扩展源码（data/extensions/*/data/ 排除在 git 外）
   logs/{chat_web.log, desktop.log}
   versions/                             # SHA-256 快照与回滚历史
@@ -137,8 +92,12 @@ data/
 ## 4. 并发与热重载
 
 - `Conversation` 自带异步锁（`per-conversation`），保证单会话内顺序一致、不同会话互不阻塞。
-- `AgentService.reconfigure(scope)` 按作用域热替换 LLM、人格提示词或表情库，避免整进程重启丢上下文。
+- `AgentService.update_config()` 负责应用设置变更，`reload_persona()` 负责重载人格。
 - 后台即时事实抽取与归档压缩通过 `TurnSummaryMemory` 的异步任务调度（`extracting` / `summarizing` 集合防重入），失败时静默降级，不阻塞主对话。
+
+### 伙伴委托
+
+任务按伙伴隔离。卡片提交用户看到的版本，服务端在同一事务中核对版本和权限、领取执行并记录事件。重启后，缺少结果依据的执行进入待核对状态。用户确认前不会自动重试。关闭伙伴委托或恢复任务库快照会撤销未使用的授权并停用跟进。保留下来的约定时间仅供核对。
 
 ## 5. 扩展点对照表
 
@@ -158,13 +117,6 @@ data/
 - 只用 `fetch` / `EventSource` / CSS，不依赖 `window.open`、`alert` / `confirm` / `prompt`。
 - 在低权限沙箱外由宿主提供的窗口聚焦、托盘与桌面控制，允许空降级回纯网页模式。
 
-## 7. 约束与验收
+## 7. 验证
 
-- 坚持零外部构建链：Python 标准库 + Windows 自带 `csc.exe` + 零构建原生 JS/CSS。
-- 每次提交前运行统一校验脚本：
-
-```powershell
-& 'D:\Veyra\.python\python.exe' 'D:\Veyra\tools\check.py'
-```
-
-该脚本覆盖 Python AST 编译、全部 JS 语法检查、C# 宿主编译与完整测试套件（含 HTTP 路由、面板 DOM 测验、CSS 契约与文档验收线数字检查）。
+从仓库根目录执行 `python tools/check.py`。CI 先[构建可选组件](../tools/ui-components/README.md)并同步移动端共享资源，再在 Windows、Linux 和 macOS 上运行检查。测试基线见[文档索引](README.md)。

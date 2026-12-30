@@ -1,13 +1,6 @@
-# Veyra 前端改动定位表（外观 / 视觉）
+# 前端代码定位
 
-> 更新于 2026-12-30。修改视觉细节或交互逻辑时，先在表里查归属模块，再按选择器或函数名检索。
->
-> 配套：[UI-DESIGN-SPEC.md](UI-DESIGN-SPEC.md)（视觉色阶、尺寸档位、动效参数与禁止事项规范）、
-> [UI-BUTTON-BUBBLE.md](UI-BUTTON-BUBBLE.md)（按钮与气泡属性对照）、
-> [archive/UI-HANDOFF.md](archive/UI-HANDOFF.md)（早期拆分前交接记录，仅追溯）、
-> [archive/FRONTEND-TASK.md](archive/FRONTEND-TASK.md)（已归档视觉任务单）。
-
----
+路径以 `app/web/static/` 为基准。设计令牌、布局和交互要求见[界面设计规范](UI-DESIGN-SPEC.md)。
 
 ## 1. 文件清单（原生页面和可选组件包）
 
@@ -30,15 +23,14 @@
 | `app/web/static/styles/models-and-combo.css` | 形象页、模型预设与组合控件样式 | — |
 | `app/web/static/theater/theater.css` 和 `theater-ui.js` | 剧场、角色卡、世界书、剧场设置 | 与手机离线版共用 |
 | `app/web/static/theater/interface.css`、`interface.js` | 快速查找、剧场控件和离线外观 | 构建 APK 时复制到 `mobile/www/theater/`，离线入口单独维护 |
-| `app/web/static/styles/workspace.css` | 伙伴页面、用量趋势、手机联网导航 | 排在共用样式后 |
-| `app/web/static/app.js` | 对话主流程、SSE 事件循环、`applyAppearance()`、面板装配 | 约 2 935 行 |
-| `app/web/static/panels/*.js` | 12 个独立设置/功能面板 | `start / models / habits / voice / usage / games / extensions / appearance / settings / persona / memory / sessions` |
+| `app/web/static/app.js` | 入口与模块装配、面板切换、前后台切换 | SSE 在 `features/sse-client.js`，外观在 `features/appearance-runtime.js` |
+| `app/web/static/panels/*.js` | 业务面板和委托卡 | `tasks.js` 管理任务列表，`plan-cards.js` 复用聊天与任务中心的卡片 |
 | `app/web/static/features/*.js` | 独立交互子模块 | `avatar-crop.js`、`image-viewer.js` 等 |
 | `app/web/static/ui-utils.js` | 纯函数（颜色/渐变、Markdown 渲染、节流辅助、闲置/夜间判断） | `app/tests/ui_utils.test.js` 在 Node 中直接测试 |
 
 ---
 
-## 2. 🔒 先看红线段：这些不是样式参数，是接口
+## 2. 主题与样式接口
 
 | 位置 | 必须保持 | 换掉会怎样 |
 |---|---|---|
@@ -50,10 +42,19 @@
 | JS 内联写入的变量 | `--accent --on-accent --user --on-user --chat-bg --tex-alpha` | 外观页设置不生效（内联优先级最高） |
 | `body.is-idle` / `body.is-night` | 打盹只改呼吸时长与头像滤镜；夜间只用透明全屏覆盖层且不加祖先 `filter` | 主题失效或破坏 `position: fixed` 弹窗定位 |
 
-> 这 8 条契约由 `app/tests/test_css_contracts.py` 守着 —— 改坏会直接失败。
-> 更细的按钮/气泡对照见 [UI-BUTTON-BUBBLE.md](UI-BUTTON-BUBBLE.md)。
+自动检查见 `app/tests/test_css_contracts.py`。
 
----
+### 按钮与气泡
+
+| 调整内容 | 选择器或函数 | 代码位置 |
+|---|---|---|
+| 面板按钮的圆角、字号、内边距和禁用态 | `.panel button`、`:disabled`、`:focus-visible` | `styles/panels-core.css`、`styles/polish-and-motion.css` |
+| 主按钮的底色、轮廓和文字 | `.panel button.primary`、`--btn-primary-bg`、`--btn-primary-border`、`--btn-primary-fg` | `styles/panels-core.css`、`styles/themes.css` |
+| 开始页主按钮尺寸 | `#stSave`、`.panel .start-submit` | `panels/start.js`、`styles/panels-views.css` |
+| 消息间距、头像和操作栏对齐 | `.row.user`、`.row.bot`、`.box`、`.turn-actions`、`--chat-avatar` | `styles/chat.css`、`styles/workspace.css` |
+| 富文本正文和代码块 | `.bubble.is-md`、`.md-pre`、`.md-code`、`.md-table` | `styles/chat.css`、`ui-utils.js` |
+
+验证时分别切换跟随主题、单色和渐变，核对预览、真实气泡和发送键。改变角度与纹理透明度后滚到聊天底部，检查背景、对比度和操作栏位置。
 
 ## 3. 令牌、主题与常见部件分布
 
@@ -67,9 +68,9 @@
 
 | 部件 | 主要选择器 | 所在样式文件 | 对应 JS 模块 |
 |---|---|---|---|
-| 气泡与 Markdown 正文 | `.bubble`、`.row.bot .bubble`、`.row.user .bubble`、`.bubble.is-md` | `styles/chat.css`、`styles/polish-and-motion.css`、`styles/themes.css` | `app.js`（`addRowOne`）、`ui-utils.js`（`renderMarkdown`） |
-| 记忆召回与写入提示 | `.mem-strip`、`.mem-badge`、`.mem-undo` | `styles/chat.css` | `app.js`（`buildRecallStrip`、`appendMemorySavedBadge`） |
-| 工具进度折叠与操作条 | `.live-progress`、`.turn-actions`、`.inline-edit` | `styles/chat.css` | `app.js`（`syncTurnStepsBlock`、`refreshTurnActions`） |
+| 气泡与 Markdown 正文 | `.bubble`、`.row.bot .bubble`、`.row.user .bubble`、`.bubble.is-md` | `styles/chat.css`、`styles/polish-and-motion.css`、`styles/themes.css` | `features/message-render.js`（`addRowOne`）、`ui-utils.js`（`renderMarkdown`） |
+| 记忆召回与写入提示 | `.mem-strip`、`.mem-badge`、`.mem-undo` | `styles/chat.css` | `features/message-render.js`（`buildRecallStrip`、`appendMemorySavedBadge`） |
+| 工具进度折叠与操作条 | `.live-progress`、`.turn-actions`、`.inline-edit` | `styles/chat.css` | `features/message-render.js`（`syncTurnStepsBlock`、`refreshTurnActions`） |
 | 复制与保存反馈 | `.turn-copy`、`.md-copy`、`[data-feedback="save"]` | `styles/polish-and-motion.css` | `features/action-feedback.js`（`copy` / `saved`），`features/msg-actions.js` |
 | 后台任务条、游戏进度与排序 | `#bgTaskBar`、`.game-progress-bar`、`.game-drag-handle` | `styles/chat.css`、`styles/panels-views.css`、`styles/workspace.css` | `features/message-render.js`、`panels/games.js` |
 | 面板与按钮 | `.panel`、`.panel button`、`.panel button.primary`、`.panel .start-submit` | `styles/panels-core.css`、`styles/panels-views.css`、`styles/themes.css` | `panels/*.js` |
@@ -84,7 +85,7 @@
 
 | 文件 | 函数 / 常量 | 它写什么 |
 |---|---|---|
-| `app.js` | `applyAppearance()` | 内联写 `--accent`、`--accent-bright`、`--accent-2`、`--accent-glow`、`--on-accent`、`--user`、`--on-user`、`--chat-bg`、`--tex-alpha` 及 `data-theme` / `data-mode` / `data-texture` |
+| `features/appearance-runtime.js` | `applyAppearance()` | 内联写 `--accent`、`--accent-bright`、`--accent-2`、`--accent-glow`、`--on-accent`、`--user`、`--on-user`、`--chat-bg`、`--tex-alpha` 及 `data-theme` / `data-mode` / `data-texture` |
 | `panels/appearance.js` | 主题卡和独立对话背景编辑器 | 外观面板 HTML、七套预设卡片、渐变与纹理控件事件 |
 | `ui-utils.js` | `bubblePaint` / `bgPaint` / `readableInk` / `gradientCss` | 运行时计算渐变背景、聊天底图与可读文字色 |
 | `services/doc_turn.py` | `display_for()` | 历史记录里把附件正文折叠为简要文档标签 |
@@ -94,22 +95,9 @@
 
 ---
 
-## 5. 改完必做
+## 5. 预览与检查
 
-```powershell
-# 1) 跑统一检查（含 Python AST、全部 JS 语法检查、C# 编译、全量测试与 DOM/CSS 契约）
-& 'D:\Veyra\.python\python.exe' 'D:\Veyra\tools\check.py'
-
-# 2) 确认 tests 通过（现行验收数字仅维护在 docs\NEW-SESSION-PROMPT.md 铁律 2）
-
-# 3) 前端资源不用手动改版本号：服务端按内容哈希注入 ?v=，刷新页面即可
-
-# 4) 改了 .py 需要重启服务；纯前端改完刷新页面即可
-```
-
-静态文件按内容哈希注入 `?v=`：匹配当前哈希时给 `immutable` 长缓存，否则 `no-store`；改完刷新即可，**不要手写 `?v=`**。
-
----
+修改原生 JS 或 CSS 后刷新页面，修改 Python 后重启服务。服务端按内容哈希注入 `?v=`，匹配当前哈希时使用长缓存。运行 `node app/tests/panels_dom.test.js` 检查面板交互，提交前运行 `python tools/check.py`。
 
 ## 6. 常见坑
 

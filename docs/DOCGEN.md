@@ -1,11 +1,8 @@
-# 让她写 Word 文档（docgen 扩展）
+# Word 文档生成（docgen）
 
-> 2026-11-28 新增。给 Veyra 一支"能写 .docx 的笔"，配合已有的"读文档"能力（`services/doc_extract.py`），
-> 她就能做「给一份格式要求 → 按着写一篇论文并产出文件」这类活。
+在「扩展」页启用 docgen 后，可以在聊天中指定文档内容、模板和保存目录。
 
----
-
-## 1. 她多了两个工具
+## 1. 生成与检查
 
 | 工具 | 干什么 |
 |---|---|
@@ -16,7 +13,7 @@
 
 ---
 
-## 1′. 怎么指定保存目录
+### 保存目录
 
 三种方式，优先级从高到低：
 
@@ -76,7 +73,7 @@
 
 ---
 
-## 2′. 套模板（2026-11-28 补）
+### 套用模板
 
 除了「新建空白文档」，她还能**照别人的模板写**。两个工具配合：
 
@@ -104,12 +101,7 @@ write_doc(title=..., content=..., template="E:\test\软件工程\模板.docx",
 
 ---
 
-## 3. 先查资料，再动笔（防"凭记忆编"）
-
-**2026-11-28 踩过的坑**：让她写一篇「明日方舟自动化脚本」的论文，她 2000 多字一口气写完，
-**全程一次网都没搜**，内容读着通顺，但没有任何可核对的出处。
-
-现在有两道闸：
+## 3. 核对资料来源
 
 | 闸 | 规则 |
 |---|---|
@@ -118,65 +110,19 @@ write_doc(title=..., content=..., template="E:\test\软件工程\模板.docx",
 
 有 `sources` 时，工具会自动在文末加一节「资料来源」，逐条列出。
 
-搜索本身走的是模型网关的 `/tools/search`（`agent_core/websearch.py`）。
-**第三方网关（opencode.ai 之类）通常没有这个端点** —— 2026-11-28 的日志：
+### 搜索来源
 
-```
-POST https://api.deepseek.com/v1/tools/search                     → 200 OK
-POST https://opencode.ai/inference/go/openai/v1/v1/tools/search   → 404   ← 网关没有 + 拼错
-```
+搜索依配置依次尝试 DeepSeek 原生搜索、模型网关的 `/tools/search` 和网页结果回退。网关可能不提供搜索接口，公开结果页也可能暂时不可用。若搜索失败，请补充可核对的资料。生成后仍需检查引文和来源是否对应。
 
-### 现在有三层：原生 → 网关 → 自带抓取
+在 `data/config/settings.json` 中设置 `"search_tool_backend": "no-native"` 可跳过原生搜索。`search_tool_base_url` 和 `search_tool_model` 可单独指定端点和模型。
 
-| 层 | 走哪 | 成本 / 质量 |
-|---|---|---|
-| 1 | **DeepSeek 原生服务端搜索**（Anthropic Messages + `web_search_20250305`，`services/search_deepseek.py`） | 每次算一次模型调用；质量最高、带引用摘要 |
-| 2 | 模型网关 `/tools/search`（DeepSeek 私有 API） | 按次计费；质量高 |
-| 3 | `services/search_fallback.py`：Bing RSS → DuckDuckGo HTML | 免费；质量中等，可能被反爬 |
-| — | 三层都不通 | 抛 `SearchError`，她必须如实说「我搜不了」 |
+## 4. 依赖安装
 
-第一层就是 **DSH 里我自己的 `web_search` 用的那条路**（包 `@deepseek-ai/dsh-web-search-deepseek`），
-所以她的搜索质量现在和我一致。关掉它：`data/config/settings.json` 里设
-`"search_tool_backend": "no-native"`；端点/模型可另配 `search_tool_base_url` / `search_tool_model`。
+在运行 Veyra 的 Python 环境执行 `python -m pip install python-docx`。Windows 便携环境可运行 `.\.python\python.exe tools\vendor-docx.py --check` 检查依赖。本机已有可复用的依赖时，去掉 `--check` 即可复制到便携目录。
 
-启动自检会明说走的是哪一层：
+## 5. 格式与长度限制
 
-```
-搜索自检：… → 可用（返回 1 条，走的是 DeepSeek 原生服务端搜索）
-主搜索接口不可用（…），改用自带后端兜底
-兜底搜索命中 1 条（Bing RSS）：今天 新闻
-搜索自检：… → 可用（返回 1 条，走的是自带后端（Bing/DDG））
-```
-
-> 实测方式：把 `search_base_url` 临时改成 `http://127.0.0.1:9/v1`（必然连不上）重启，
-> 日志显示 Bing RSS 命中 1 条 —— 兜底链路真的能出结果，不是"写了没跑"。
-
-**代价**：抓的是公开结果页，Bing/DDG 改版可能要跟着改解析；原生搜索按次收费。
-
----
-
-## 4. 依赖是怎么装进来的
-
-`python-docx` 不在 Veyra 的内嵌 Python 里，而那个 Python **没有 pip**。所以：
-
-```powershell
-D:\Veyra\.python\python.exe D:\Veyra\tools\vendor-docx.py
-```
-
-它从本机已有的 site-packages（默认找 `%USERPROFILE%\.dsh\dsh-runtimes\*\dependencies\python\Lib\site-packages`）
-把 `docx` / `lxml` / `typing_extensions` 拷进 `D:\Veyra\.python\Lib\site-packages`。
-
-- `.python/` 在 `.gitignore` 里，所以这是**每台机器一次**的步骤
-- 换机器 / 重装 Python 后重跑一次即可
-- 只想确认装没装：`... vendor-docx.py --check`
-
-> ⚠️ 往 `.python` 里写文件需要**沙箱外的 shell**（沙箱会拒绝写这个目录）。用 MCP 的 PowerShell 跑。
-
----
-
-## 4. 能力边界（跟用户说清楚，别过度承诺）
-
-**能保证**
+**支持**
 - 标题层级、字体字号、行距、首行缩进、页边距、表格、分页
 - 按文字要求组织内容（章节结构、每章字数、摘要关键词、参考文献条目格式）
 - 单次最多 6 万字；超了会明确拒绝并建议分两次写
@@ -195,7 +141,7 @@ D:\Veyra\.python\python.exe D:\Veyra\tools\vendor-docx.py
 
 ---
 
-## 5. 开发侧的坑
+## 6. 开发注意事项
 
 1. **扩展默认是关闭的**：新的 `data\extensions\<name>` 放进去了，还得启用一次
    （界面「扩展」页，或 `POST /api/extensions/toggle {"name":"docgen","enabled":true}`）。
@@ -203,4 +149,4 @@ D:\Veyra\.python\python.exe D:\Veyra\tools\vendor-docx.py
    `rPr/rFonts` 的 `w:eastAsia`，否则 Word 里显示的是宋体回退、不是你要的字体。
 3. **首行缩进按"字"算**：`first_line_indent = 字号 × 2`（小四 12pt → 24pt），别用固定厘米。
 4. **重名不要覆盖**：`write_doc` 遇到同名文件自动加 `-2`，避免把她刚写好的一版顶掉。
-5. **测试**：`app/tests/test_docgen.py` 六条（标记解析、真写出能读回、各章字数、超长拒绝、回读、缺依赖的人话）。
+5. **测试**：`app/tests/test_docgen.py` （标记解析、真写出能读回、各章字数、超长拒绝、回读、缺依赖的人话）。

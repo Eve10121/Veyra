@@ -121,13 +121,13 @@
 
     function primary(t) {
       const s = current(t);
-      if (terminal(t) || !s || (t.readOnly && t.status !== 'running')) return '';
-      if (t.status === 'paused') return btn('resume');
-      if (t.status === 'running') {
+      if (terminal(t) || !s || (t.readOnly && s.status !== 'running')) return '';
+      if (s.status === 'needs_review') return s.tool === 'kb_read' ? btn('review') : '';
+      if (s.status === 'running') {
         if (s.tool !== 'game_queue_run') return '';
         return t.runs[0]?.stop_requested_at ? text('small', '正在停止') : btn('stop');
       }
-      if (s.status === 'needs_review') return s.tool === 'kb_read' ? btn('review') : '';
+      if (t.status === 'paused') return btn('resume');
       return btn('advance', !s.tool ? '一起继续' : s.tool === 'kb_read' ? '确认分析' : '确认启动游戏', 'task-primary');
     }
 
@@ -142,7 +142,7 @@
     function detail(t, proposal) {
       const at = v => clock(v, t.utc_offset).replace('T', ' ');
       const s = current(t);
-      const locked = t.status === 'running' || s?.status === 'needs_review';
+      const locked = ['running', 'needs_review'].includes(s?.status);
       const times = [t.due_at ? '事项 ' + at(t.due_at) : '',
         t.cadence === 'daily' ? '每天 ' + t.reminder_time : frequencies[t.cadence],
         t.follow_up_at ? '下次 ' + at(t.follow_up_at) : '', t.reminder_until ? '截止 ' + at(t.reminder_until) : ''
@@ -205,8 +205,12 @@
       };
       async function edit() {
         editingRoot = root;
-        const data = await request('/api/tasks/options');
-        choices = data.options;
+        try {
+          choices = (await request('/api/tasks/options')).options;
+        } catch (err) {
+          if (live()) editingRoot = null;
+          throw err;
+        }
         editing = expanded = true;
       }
       function paint() {
@@ -370,6 +374,6 @@
         if (serial === generation) reset();
       }
     }
-    return { mount, show, reset, editing: () => !!editingRoot };
+    return { mount, show, reset, editing: () => !!editingRoot && (editingRoot === dock || panelEl.contains(editingRoot)) };
   };
 })();

@@ -198,11 +198,13 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.error) {
+          pendingLocalUser = '';
           setBusy(false);
           showTyping(false);
           addRow('bot', data.error || `请求失败（${resp.status}）`, { error: true });
         }
       } catch (err) {
+        pendingLocalUser = '';
         setBusy(false);
         showTyping(false);
         addRow('bot', '连不上本地服务：' + err, { error: true });

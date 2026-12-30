@@ -6,8 +6,8 @@ T1 用的是 Chrome / Edge 的 `--app` 应用窗口。T2 换成 WebView2 / pyweb
     open_window(url, profiles_dir) -> str     开窗，返回实际用的方式（给日志用）
     focus_window(title_part) -> bool          按标题把已有窗口叫到最前面
 
-为什么参数集中在这里：这台机器上 Chromium 子进程的沙箱初始化会失败（0x80000003，
-见 HANDOFF-T1 §9），所以 Chrome 和 Edge 都得带 `--no-sandbox`。两条回退分支共用
+部分机器上 Chromium 子进程的沙箱初始化曾失败（0x80000003）。
+Chrome 和 Edge 的回退参数包含 `--no-sandbox`。两条回退分支共用
 `BROWSER_ARGS` 一份定义，实际使用的参数会写进 `data\logs\chat_web.log`。
 """
 

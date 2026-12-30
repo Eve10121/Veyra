@@ -4,8 +4,7 @@
 而 `chat_web._apply_persona()` 每轮都把人设整段换掉，于是这套规则**从没到过模型**。
 现在由 `_apply_persona` 每轮追加；这里钉住「谁该带、谁不该带」。
 
-角色扮演会话（示例助手 / 示例角色）故意不带：那两段人设主导才是对的
-（见 docs/NEW-SESSION-PROMPT.md 的会话用途说明）。
+角色扮演会话（示例助手 / 示例角色）故意不带：那两段人设主导才是对的。
 """
 
 from __future__ import annotations

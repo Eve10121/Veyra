@@ -22,7 +22,7 @@ Veyra 是运行在本机的桌面 AI 伙伴，有独立的人格和记忆，能�
 |---|---|
 | 入口与平台 | Windows：`Veyra.exe`（WebView2 窗口）+ 桌宠小窗；Linux / macOS：`./start.sh` 本地网页服务；三端均支持手机浏览器 / APK |
 | 人格与会话 | 每个会话有独立的人设、会话与记忆，key 形如 `web:<人格名>`，彼此隔离 |
-| 跨天委托与主动跟进 | 在聊天或任务中心确认目标、步骤和资料，查看每步成果，重启后从未完成的步骤继续。支持单次或每日跟进、改期、当天静默和停止提醒，完成或取消后不再催促（[试用指南](docs/PERSONAL-AGENT-TRIAL.md)） |
+| 跨天委托与主动跟进 | 在聊天或任务中心确认目标、步骤和资料，查看每步成果，重启后从未完成的步骤继续。支持单次或每日跟进、改期、当天静默和停止提醒，完成或取消后不再催促（[委托指南](docs/使用说明.md#34-伙伴委托)） |
 | 记忆 | 常驻摘要（≤600 字，专名锚定）→ 批次摘要（每 20 条一句，只追加）→ 归档原文检索（SQLite FTS5 + BM25 增量索引 + 按天时间衰减）；外加精简全量注入的长期慢变量档案与可读可编辑的 Markdown 记忆笔记 |
 | 扩展 | 跨平台：提醒、待办、便签、天气、系统信息、`docgen` 写 Word；仅 Windows：MAA 明日方舟、三月七小助手（星铁）、关程序、桌宠、Windows 控制 |
 | 统一游戏日常队列 | Windows 上的聊天指令、游戏管家和定时任务共用一条队列，支持多游戏按序调度。聊天页上方的实时进度条显示当前游戏和完成进度，可随时停止。任务中心可查看逐款战报、只重试失败项，跑完后可按设置自动收尾 |
@@ -111,10 +111,10 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 | `app\server\routes_*.py` | HTTP 接口（app / backup / chat / config / extensions / game_play / games / kb / mcp / media / memory / onboarding / persona / pet / proactive / schedules / sessions / tasks / theater / tts / ui / versions） |
 | `app\chat_web.py` | 精简 HTTP 服务入口（Handler、日志与启动装配；核心桥接已拆至 `services/chat_bridge.py`） |
 | `app\agent_setup.py` | 把 `Settings` 装配成 Agent（人格、记忆、工具表、扩展装载） |
-| `app\web\` | 前端：`chat.html` + `static\app.js` + `styles/*.css` + `panels/*.js` + `features/*.js` + `static\theater\*`（PC 与手机离线端共用的剧场引擎、兼容壳与 UI），**零构建、无 npm** |
+| `app\web\` | 前端入口为 `chat.html` 和 `static/app.js`。样式、面板和交互分别放在 `static/styles/`、`static/panels/` 和 `static/features/`，桌面与手机离线端共用 `static/theater/` |
 | `data\` | 本地数据，包括会话、记忆、归档、任务库、游戏战报、扩展、配置、日志、图片和版本快照 |
 | `mobile\` | Capacitor 工程（Android APK） |
-| `docs\` | 文档：`使用说明.md`（用户手册）、`ARCHITECTURE.md`、`handoff\`（开发日志）、`archive\`（历史归档） |
+| `docs\` | [文档索引](docs/README.md)、使用说明、接入指南和开发参考 |
 | `tools\` | 统一门禁 `check.py`、构建脚本（图标、启动器、快捷方式）、真对话冒烟、价格表同步（`sync-prices.py`）、版本号统一（`bump-version.py`）、QQ 记忆导入（历史用途） |
 | `examples\extensions\` | 扩展示例（`hello` 工具型、`reminder` 事件型） |
 | `runtime\` | 本地生成（不随仓库）：`asr-venv`（ASR 依赖，装不进便携 Python）、`webview` 宿主运行时 |
@@ -130,10 +130,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 - **内核不认识渠道**：`agent_core` 只处理"一轮对话"；渠道（网页 / 终端 / 手机）只负责收与发。
   `app\chat_local.py` 是最小渠道示例（约 200 行）。
 - **装配集中在一处**：`app\agent_setup.py`。加工具、改记忆策略、换摘要模型都从这里进。
-- **前端零构建**：标准库 `http.server` + SSE，没有打包步骤；静态资源由服务端按内容哈希自动加 `?v=`，改完刷新页面即可（不要手写版本号）。
-- **窗口双宿主**：优先 `host_webview.py`（WebView2，无 `--no-sandbox` 的安全债，支持托盘和桌宠窗）；
-  WebView2 不可用时回退 Chrome/Edge 的 `--app` 应用窗口（这条老路必须带 `--no-sandbox`，
-  原因见 [HANDOFF-T1.md](docs/handoff/HANDOFF-T1.md) §9）。参数集中在 `BROWSER_ARGS`，实际值写进日志。
+- **前端资源**由服务端按内容哈希自动加 `?v=`。修改原生 JS 和 CSS 后刷新页面即可。改动可选组件包时按[组件构建说明](tools/ui-components/README.md)重新生成。
+- **窗口宿主**优先使用 WebView2。回退到 Chrome/Edge 应用窗口时，`app/window_host.py` 的 `BROWSER_ARGS` 包含 `--no-sandbox`，以兼容部分机器的 Chromium 沙箱初始化失败。实际启动参数见本机日志。
 - **进程内扩展**：`data\extensions\<名字>\` 一份 `manifest.json` + 处理函数，见下节。
 
 ## 安全边界
@@ -211,7 +209,7 @@ python3 tools/check.py
 - GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest`、`ubuntu-latest`、`macos-latest` 三端矩阵上自动运行 `tools/check.py`。
 - 发版：打 `v*` tag 触发 `release.yml`。打之前先把 `mobile\version.json` 的 `versionCode` 加一（本地跑 `mobile\build-apk.ps1` 会自动加），
   否则 `android-apk` 任务会以「versionCode 没有递增」失败 —— 装过旧包的手机会因此认不出新版本。
-- 用例数**别在这里抄一份**（数字抄两处就会漂）；当前验收线统一维护在 `docs\NEW-SESSION-PROMPT.md` 铁律 2，由 `app\tests\test_doc_counts.py` 守卫。
+- [文档索引](docs/README.md)记录 Python 测试基线。实际结果以本次运行输出为准。
 
 ### 真对话冒烟
 
@@ -263,16 +261,4 @@ python tools/smoke-chat.py
 
 ## 文档索引
 
-| 文件 | 是什么 |
-|---|---|
-| [docs/使用说明.md](docs/使用说明.md) | 给使用者的完整手册 |
-| [伙伴委托 · 七天试用](docs/PERSONAL-AGENT-TRIAL.md) | 跨天跟进、游戏日常、关闭与恢复、试用记录表 |
-| [docs/MCP.md](docs/MCP.md) | 接入外部 MCP 服务、导入配置、测试连接与管理工具权限 |
-| [docs/DOCGEN.md](docs/DOCGEN.md) | 让她写 Word：标记语法、套模板、保存目录、**来源闸**、搜索三层链 |
-| [docs/UI-CODE-MAP.md](docs/UI-CODE-MAP.md) | 前端改动定位表（含 🔒「不能换的行」） |
-| [docs/UI-BUTTON-BUBBLE.md](docs/UI-BUTTON-BUBBLE.md) | 只改按钮/气泡时的属性对照表 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 分层、契约、扩展点、现行目录与事件说明 |
-| [docs/archive/appplan.md](docs/archive/appplan.md) | 早期阶段规划归档（Phase 划分，仅作追溯） |
-| `docs\handoff\` | 开发交接日志（按日期），从 [docs/handoff/README.md](docs/handoff/README.md) 进；已归档任务单见 [docs/archive/](docs/archive/README.md) |
-| [docs/handoff/HANDOFF-T1.md](docs/handoff/HANDOFF-T1.md) | 桌面宿主阶段（Chrome `--no-sandbox` 的由来） |
-| [docs/NEW-SESSION-PROMPT.md](docs/NEW-SESSION-PROMPT.md) | 开新开发会话时贴给模型的提示词 |
+[全部文档](docs/README.md)按使用场景和开发模块整理。常用入口有[伙伴委托](docs/使用说明.md#34-伙伴委托)、[记忆](docs/使用说明.md#5-记忆)、[架构与接口](docs/ARCHITECTURE.md)和[前端代码定位](docs/UI-CODE-MAP.md)。

@@ -103,7 +103,7 @@
         // 刚发/刚收到的行还没编号：先按服务端历史重建，再按原来的位置找回
         const index = rowsInLog().indexOf(row);
         if (index < 0) return;
-        await loadHistory();
+        if (!await loadHistory()) return;
         row = rowsInLog()[index];
         if (!row || !row.dataset.id) return;
       }
@@ -227,7 +227,7 @@
     async function enterPickMode(targetId = '') {
       if (picking) return;
       anchorScroll(); // 进多选要重建历史，别把人从当前位置拽到底部
-      await loadHistory(); // 保证每一行都带 id
+      if (!await loadHistory()) return; // 只对成功重建、带有消息 ID 的历史开启多选
       picking = true;
       picked.clear();
       log.classList.add('selecting');

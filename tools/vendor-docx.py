@@ -18,8 +18,7 @@ Usage
 
 Exit code 0 means `import docx` works with the embedded interpreter afterwards.
 
-This file is intentionally ASCII-only (see docs/archive/UI-HANDOFF.md: PowerShell and
-the console here mangle non-ASCII source files).
+Keep the script ASCII-only for consoles with legacy Windows encodings.
 """
 
 from __future__ import annotations

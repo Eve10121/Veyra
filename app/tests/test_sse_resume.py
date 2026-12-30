@@ -70,8 +70,11 @@ def _sse_frames(port: int, token: str, query: str = "", headers: dict | None = N
 def _read_frame(resp) -> tuple[str, dict]:
     frame_id = ""
     data = None
+    deadline = time.monotonic() + 5
     while True:
-        line = resp.fp.readline().decode("utf-8").strip()
+        raw = resp.fp.readline()
+        assert raw and time.monotonic() < deadline, "SSE 连接已关闭或仅收到心跳"
+        line = raw.decode("utf-8").strip()
         if line.startswith("id:"):
             frame_id = line.split(":", 1)[1].strip()
         elif line.startswith("data:"):
@@ -118,6 +121,18 @@ def test_http_sse_overflow_emits_resync_required():
         try:
             _frame_id, data = _read_frame(resp)
             assert _frame_id == "" and data["type"] == "resync_required"
+        finally:
+            conn.close()
+
+
+def test_http_sse_restart_accepts_live_events_after_resync():
+    with _live_server() as (port, tok, bridge, _hb):
+        conn, resp = _sse_frames(port, tok, query="since=400")
+        try:
+            assert _read_frame(resp)[1]["type"] == "resync_required"
+            bridge.bus.emit({"type": "reply", "text": "重启后的第一条回复"})
+            frame_id, data = _read_frame(resp)
+            assert frame_id == "1" and data["type"] == "reply"
         finally:
             conn.close()
 

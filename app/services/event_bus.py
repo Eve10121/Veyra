@@ -36,11 +36,6 @@ class EventBus:
         with self._lock:
             return int(self._seq)
 
-    @property
-    def current_seq(self) -> int:
-        with self._lock:
-            return int(self._seq)
-
     def emit(self, event: dict) -> None:
         payload = dict(event) if isinstance(event, dict) else {"type": "message", "data": event}
         with self._lock:
@@ -48,9 +43,9 @@ class EventBus:
             seq = self._seq
             payload["_seq"] = seq
             self._history.append((seq, payload))
-            channels = list(self._listeners)
-        for channel in channels:
-            channel.put(dict(payload))
+            # 无界队列不等待消费者。与编号共用锁，避免并发广播先送达较大的序号。
+            for channel in self._listeners:
+                channel.put_nowait(dict(payload))
 
     def replay_since(self, last_seq: int) -> tuple[list[dict], bool]:
         """返回 (last_seq 之后的有序事件副本, 是否已溢出需要 resync)。"""

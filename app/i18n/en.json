@@ -215,7 +215,6 @@
     "关系": "Bond",
     "关闭": "Close",
     "关闭服务": "Stop Service",
-    "关闭羁绊浮窗": "Close Bond Panel",
     "兴趣应用白名单": "App Interest Whitelist",
     "其他": "Other",
     "内置分件骨骼配置文件": "Built-in modular rig config file",
@@ -502,7 +501,6 @@
     "归档与上下文": "Archiving & Context",
     "当前": "Current",
     "当前为源码开发目录，请使用 git pull 更新，或": "Running from source directory. Update with git pull, or",
-    "当前人格的长期档案": "Current Persona's Long-Term Profile",
     "当前对话": "Current Chat",
     "当前对话独立": "Custom for this chat",
     "当前已在跟随全局默认": "Already using global default",
@@ -651,7 +649,6 @@
     "暂无执行记录": "No run history yet",
     "暂无记录": "No records yet",
     "暂无预设模型，可填 Key 刷新或手动输入": "No preset models; enter API Key to refresh or type manually",
-    "暂时读不到档案": "Unable to load profile right now",
     "暂未连接": "Not connected",
     "更多操作": "More actions",
     "更换头像": "Change Avatar",
@@ -909,8 +906,6 @@
     "网络代理": "Network Proxy",
     "网页抓取": "Web Fetch",
     "置信度阈值（0.1–0.95）": "Confidence Threshold (0.1–0.95)",
-    "羁绊": "Bond",
-    "羁绊档案": "Bond Profile",
     "翻旧账": "Recall History",
     "聊天气泡": "Chat Bubbles",
     "聊天纹理": "Chat Texture",
@@ -1175,10 +1170,6 @@
     [
       "^(.+) · (\\d+) 条$",
       "{1} · {2} items"
-    ],
-    [
-      "^(.+) · 长期档案$",
-      "{1} · Long-Term Profile"
     ],
     [
       "^(.+) 超过 20MB 了$",

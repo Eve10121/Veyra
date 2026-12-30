@@ -1957,6 +1957,19 @@ async function runAllPanelTests() {
     ok(dock.hidden && beforeTheater === backend.calls.length, 'theater does not load companion task cards');
     planner.close();
     ok(dock.hidden && !dock.textContent, 'closing clears prior persona card');
+    const pausedCard = doc.createElement('div');
+    env.panelEl.appendChild(pausedCard);
+    const cardView = P.planCards(ctx, async () => { throw new Error('暂时无法读取'); });
+    const paused = { kind: 'personal', goal: '核对资料', status: 'paused', runs: [], events: [],
+      steps: [{ title: '分析', tool: 'kb_read', status: 'needs_review' }] };
+    await cardView.mount(pausedCard, paused, () => {});
+    ok(pausedCard.querySelector('[data-plan-do="review"]') && !pausedCard.querySelector('[data-plan-do="resume"]'),
+      'a paused interrupted analysis can be reviewed before resuming');
+    paused.steps[0].status = 'pending';
+    await cardView.mount(pausedCard, paused, () => {});
+    pausedCard.querySelector('[data-plan-do="edit"]').click();
+    await flush();
+    ok(!cardView.editing(), 'failed option loading does not block future refreshes');
 
     // The chat bar must handle both queue events and existing worker events.
     vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features', 'message-render.js'), 'utf8'), env.sandbox);
@@ -1970,6 +1983,13 @@ async function runAllPanelTests() {
     ok(!bar.hidden && bar.querySelector('.bg-task-title').textContent === task.title, 'queue start shows chat bar');
     handleBgTaskEvent({ action: 'update', task: { ...task, stage: '正在执行 1/1：游戏甲' } });
     ok(bar.querySelector('.bg-task-stage').textContent === '正在执行 1/1：游戏甲', 'queue updates chat bar stage');
+    const originalFetch = env.sandbox.fetch;
+    env.sandbox.fetch = async () => ({ ok: false, json: async () => ({ error: '暂时不可用' }) });
+    bar.querySelector('.bg-task-stop').click();
+    await flush();
+    ok(!bar.classList.contains('is-leaving') && !bar.querySelector('.bg-task-stop').disabled,
+      'failed stop without a task snapshot leaves the task visible and retryable');
+    env.sandbox.fetch = originalFetch;
     bar.querySelector('.bg-task-stop').click();
     await flush();
     ok(backend.calls.some((c) => c.url === '/api/bg-tasks/42/stop' && c.method === 'POST'), 'chat bar stops queue by id');
@@ -1988,6 +2008,31 @@ async function runAllPanelTests() {
     handleBgTaskEvent({ action: 'finished', task });
     ok(bar.hidden && !bar.classList.contains('is-leaving'), 'reduced motion dismisses the task bar immediately');
     env.win.matchMedia = matchMedia;
+
+    // 服务重启后旧序号已失效，恢复快照期间到达的实时消息也不能被丢弃。
+    vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features', 'sse-client.js'), 'utf8'), env.sandbox);
+    const deltas = [];
+    const noop = () => {};
+    const sse = env.win.VeyraFeatures.sseClient({
+      clearStreamRow: noop, showTyping: noop, setActiveTurnLog: noop, setBusy: noop,
+      refreshTurnActions: noop, appendStreamDelta: chunk => deltas.push(chunk),
+      loadHistory: noop, refreshMeta: noop,
+    });
+    const delta = n => sse.handle({ type: 'delta', text: String(n), _seq: n });
+    env.sandbox.fetch = async () => ({ ok: true, json: async () => ({ latest_seq: 0, busy: false }) });
+    delta(400);
+    await sse.restoreFromTurnState();
+    delta(1);
+    delta(1);
+    ok(deltas.join() === '400,1', 'restart resets the cursor and still deduplicates frames');
+    delta(401);
+    sse.handle({ type: 'resync_required' });
+    delta(2);
+    await flush();
+    delta(2);
+    delta(3);
+    ok(deltas.join() === '400,1,401,2,3', 'a delayed snapshot cannot rewind a live stream');
+    env.sandbox.fetch = originalFetch;
 
     // 8. extensions panel: renders card & toggles enabled state
     const renderExtensions = P.extensions(ctx);
@@ -2052,6 +2097,22 @@ async function runAllPanelTests() {
       getBusy: () => false, getPicking: () => false,
       openNote: note => memoryPanel.render(note),
     });
+    const snapshot = text => ({ ok: true, json: async () => ({ items: [{ role: 'user', text }] }) });
+    let deliver;
+    env.sandbox.fetch = () => new Promise(resolve => { deliver = resolve; });
+    const previousHistory = chat.loadHistory();
+    env.sandbox.fetch = async () => snapshot('当前伙伴');
+    await chat.loadHistory();
+    deliver(snapshot('上个伙伴'));
+    ok(!await previousHistory && log.textContent.includes('当前伙伴') && !log.textContent.includes('上个伙伴'),
+      'late history cannot overwrite a newer conversation');
+    env.sandbox.fetch = async () => ({ ok: false });
+    ok(!await chat.loadHistory() && log.textContent.includes('当前伙伴'), 'failed refresh preserves chat');
+    env.sandbox.fetch = async () => snapshot('旧消息');
+    const staleHistory = chat.loadHistory();
+    chat.emptyState();
+    ok(!await staleHistory && !log.textContent, 'late history cannot undo a reset');
+    env.sandbox.fetch = originalFetch;
     const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
     const timeLabels = () => log.querySelectorAll('.chat-time').map(el => el.textContent);
     chat.renderHistoryItems([

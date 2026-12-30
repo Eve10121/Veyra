@@ -238,12 +238,15 @@ class PersonalTasks(GameTasks):
                          and task["utc_offset"] == offset)
             if unchanged:
                 clock = task["reminder_time"]
+                # 关闭或恢复备份后会保留原约定。编辑其他字段不能替用户重新开启提醒。
+                followup_enabled = task["followup_enabled"]
             else:
+                followup_enabled = int(follow is not None)
                 db.execute("UPDATE tasks SET muted_until=NULL,rebooked=0 WHERE id=?", (tid,))
             db.execute("""UPDATE tasks SET goal=?,criteria=?,due_at=?,follow_up_at=?,cadence=?,reminder_time=?,
                           reminder_until=?,utc_offset=?,followup_enabled=? WHERE id=?""",
                        (plan["goal"], plan["criteria"], due, follow, plan["cadence"], clock, until, offset,
-                        int(follow is not None), tid))
+                        followup_enabled, tid))
             status = "waiting" if not current["tool"] else "pending"
             _event(db, task, self._clock(), "user", "edit" if old else "confirm",
                    status="paused" if task["status"] == "paused" else status)

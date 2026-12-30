@@ -413,7 +413,6 @@ if ('serviceWorker' in navigator) {
   const modeMenu = document.getElementById('modeMenu');
 
   // 纯函数抽到 ui-utils.js（浏览器和 node 共用，node 侧有单测）。
-  // 放在最前面声明：下面的 nearBottom() 等工具函数会用到它，不能等到文件末尾才赋值。
   const UIT = window.UiUtils || {};
 
   let busy = false;
@@ -484,27 +483,20 @@ if ('serviceWorker' in navigator) {
 
   // —— 聊天气泡渲染、流式进度、历史加载与滚动锚定（源码拆分在 static/features/message-render.js） ——
   const {
-    nearBottom,
     toBottom,
     touchLike,
     emptyState,
     addSystemNote,
-    syncTurnStepsBlock,
     addRow,
-    addRowOne,
-    buildRecallStrip,
     appendMemorySavedBadge,
     showTyping,
-    pushTurnProgress,
     pushTurnStep,
     clearStreamRow,
     appendStreamDelta,
     anchorScroll,
-    restoreScroll,
     refreshTurnActions,
     openEditLastUser,
     regenerateLast,
-    renderHistoryItems,
     loadHistory,
     handleBgTaskEvent,
     syncBgTasks,
@@ -512,7 +504,6 @@ if ('serviceWorker' in navigator) {
     syncScrollBottomBtn,
     getActiveTurnLog,
     setActiveTurnLog,
-    clearTypingRow,
   } = window.VeyraFeatures.messageRender({
     log,
     UIT,
@@ -626,12 +617,11 @@ if ('serviceWorker' in navigator) {
   setTimeout(checkPendingAction, 200);
 
   // —— SSE 长连接与服务端事件分发（源码拆分在 static/features/sse-client.js） ——
-  const { handle, dropEvents, connect, reloadIfFrontendChanged, resync } =
+  const { connect, resync } =
     window.VeyraFeatures.sseClient({
       onCallEvent: ev => voiceCall?.handle(ev),
       inCall: () => voiceCall?.active(),
       banner,
-      log,
       input,
       handleHotkey: (action) => handleHotkey(action),
       setPanel: (name) => setPanel(name),
@@ -648,7 +638,6 @@ if ('serviceWorker' in navigator) {
       loadHistory: () => loadHistory(),
       refreshTurnActions: () => refreshTurnActions(),
       appendStreamDelta: (chunk) => appendStreamDelta(chunk),
-      pushTurnProgress: (label) => pushTurnProgress(label),
       pushTurnStep: (step) => pushTurnStep(step),
       speak: (text, bubble, emotion) => speak(text, bubble, emotion),
       touchLike: () => touchLike(),
@@ -662,7 +651,6 @@ if ('serviceWorker' in navigator) {
       getSkipSessionReload,
       setSkipSessionReload,
       getTtsMode: () => ttsMode,
-      clearTypingRow,
       handleBgTask: (ev) => {
         handleBgTaskEvent(ev);
         if (ev.task?.kind === 'game_queue') void tasksPanel.onTask();
@@ -1182,7 +1170,6 @@ if ('serviceWorker' in navigator) {
         }
         setPanel('chat');
       }
-      if (mode === 'companion' && typeof loadBgTasks === 'function') void loadBgTasks();
     }
   }
 

@@ -190,12 +190,14 @@ def _replay_events(bridge, cursor: int) -> tuple[list[dict], bool]:
         return [], False
 
 
-def _sse_frame(event: dict) -> bytes:
-    seq = 0
+def _event_seq(event: dict) -> int:
     try:
-        seq = int(event.get("_seq") or 0)
+        return int(event.get("_seq") or 0)
     except (TypeError, ValueError):
-        seq = 0
+        return 0
+
+
+def _sse_frame(event: dict, seq: int) -> bytes:
     payload = json.dumps(event, ensure_ascii=False)
     prefix = f"id: {seq}\n" if seq > 0 else ""
     return (prefix + f"data: {payload}\n\n").encode("utf-8")
@@ -215,11 +217,21 @@ def events(handler) -> None:
     handler.send_header("Cache-Control", "no-cache")
     handler.send_header("Connection", "close")
     handler.end_headers()
-    last_sent = int(cursor or 0)
+    # 重启后客户端可能带着上一进程的高序号，不能用它过滤新连接的实时事件。
+    last_sent = 0 if overflow else int(cursor or 0)
 
     def _write(chunk: bytes) -> None:
         handler.wfile.write(chunk)
         handler.wfile.flush()
+
+    def _send(event: dict) -> None:
+        nonlocal last_sent
+        seq = _event_seq(event)
+        if 0 < seq <= last_sent:
+            return
+        if not event.get("owner") or event["owner"] == getattr(bridge, "active_key", ""):
+            _write(_sse_frame(event, seq))
+        last_sent = max(last_sent, seq)
 
     try:
         _write(b": hello\n\n")
@@ -227,32 +239,14 @@ def events(handler) -> None:
             _write(b'data: {"type": "resync_required"}\n\n')
         else:
             for event in replay_events:
-                try:
-                    seq = int(event.get("_seq") or 0)
-                except (TypeError, ValueError):
-                    seq = 0
-                if seq > 0 and seq <= last_sent:
-                    continue
-                if not event.get("owner") or event["owner"] == getattr(bridge, "active_key", ""):
-                    _write(_sse_frame(event))
-                if seq > last_sent:
-                    last_sent = seq
+                _send(event)
         while True:
             try:
                 event = channel.get(timeout=3)
             except queue.Empty:
                 _write(b": ping\n\n")
                 continue
-            try:
-                seq = int(event.get("_seq") or 0)
-            except (TypeError, ValueError):
-                seq = 0
-            if seq > 0 and seq <= last_sent:
-                continue
-            if not event.get("owner") or event["owner"] == getattr(bridge, "active_key", ""):
-                _write(_sse_frame(event))
-            if seq > last_sent:
-                last_sent = seq
+            _send(event)
     except (BrokenPipeError, ConnectionResetError, OSError):
         pass
     finally:

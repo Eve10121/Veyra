@@ -4,6 +4,19 @@ __pycache__/
 .acl-recovery/
 .memsearch/
 
+# docs 内默认只在本机保留（含 plans/、交接记录及临时方案）。
+# 公开文档须在这里逐份列出，并添加到 docs/README.md。
+/docs/*
+!/docs/README.md
+!/docs/使用说明.md
+!/docs/ARCHITECTURE.md
+!/docs/DOCGEN.md
+!/docs/MCP.md
+!/docs/UI-CODE-MAP.md
+!/docs/UI-DESIGN-SPEC.md
+!/docs/THEATER-FORMATS.md
+!/docs/THEATER-EXTENSIONS.md
+
 # 测试临时目录兜底（正常会写入系统 TEMP，手动在根目录下跑 pytest 时防止误提交）
 /cache_media_test/
 /cache_sessions_test/
