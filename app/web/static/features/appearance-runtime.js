@@ -17,6 +17,56 @@
 
     let lastUiValues = {};
 
+    // 用户选择的图片只存在当前浏览器，不进入服务端偏好、角色卡或导出数据。
+    let photoUrl;
+    function photoStore(value) {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open('veyra-chat-appearance', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('local');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const read = value === undefined;
+          const tx = db.transaction('local', read ? 'readonly' : 'readwrite');
+          const store = tx.objectStore('local');
+          const op = read ? store.get('photo') : (value ? store.put(value, 'photo') : store.delete('photo'));
+          tx.oncomplete = () => resolve(read ? op.result : value);
+          tx.onabort = () => reject(tx.error);
+          db.close();
+        };
+      });
+    }
+    function showPhoto(blob) {
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = blob ? URL.createObjectURL(blob) : '';
+      const root = document.documentElement;
+      root.toggleAttribute('data-local-photo', !!photoUrl);
+      if (photoUrl) root.style.setProperty('--chat-photo', 'url("' + photoUrl + '")');
+      else root.style.removeProperty('--chat-photo');
+    }
+    const chatPhoto = {
+      get active() { return !!photoUrl; },
+      ready: photoStore().then(showPhoto).catch(() => {}),
+      async set(file) {
+        if (file) {
+          if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 8 * 1024 * 1024) {
+            throw new Error('请选择不超过 8 MB 的 JPG、PNG 或 WebP 图片。');
+          }
+          const img = new Image();
+          img.src = URL.createObjectURL(file);
+          try {
+            await img.decode();
+            if (img.naturalWidth * img.naturalHeight > 24000000) throw new Error();
+          } catch (_) {
+            throw new Error('图片无法读取或超过 2400 万像素，请换一张。');
+          } finally { URL.revokeObjectURL(img.src); }
+        }
+        await this.ready;
+        try { showPhoto(await photoStore(file)); }
+        catch (_) { throw new Error('本机存储不可用或空间不足，未更改图片。'); }
+      },
+    };
+
     function effectiveThemeMode(values) {
       const mode = values.theme_mode || 'light';
       if (mode !== 'system') return mode === 'dark' ? 'dark' : 'light';
@@ -57,12 +107,13 @@
         const b = parseInt(color.slice(5, 7), 16);
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         root.style.setProperty('--accent', color);
+        root.style.setProperty('--accent-fill', color);
         root.style.setProperty('--accent-2', color);
         root.style.setProperty('--accent-bright', color);
         root.style.setProperty('--accent-glow', color + '2e');
         root.style.setProperty('--on-accent', lum > 150 ? '#141821' : '#ffffff');
       } else {
-        ['--accent', '--accent-2', '--accent-bright', '--accent-glow', '--on-accent'].forEach((k) =>
+        ['--accent', '--accent-fill', '--accent-2', '--accent-bright', '--accent-glow', '--on-accent'].forEach((k) =>
           root.style.removeProperty(k)
         );
       }
@@ -107,6 +158,8 @@
       );
       if (chatBg) root.style.setProperty('--chat-bg', chatBg);
       else root.style.removeProperty('--chat-bg');
+      root.toggleAttribute('data-chat-gradient', !!chatBg && values.chat_bg_style === 'gradient');
+      root.dataset.chatCanvas = chatBg ? 'custom' : 'theme';
       lastUiValues = Object.assign({}, values);
       notifyHostTheme(mode, palette);
     }
@@ -192,6 +245,7 @@
 
     return {
       THEMES,
+      chatPhoto,
       applyAppearance,
       applyUi,
       loadUi,

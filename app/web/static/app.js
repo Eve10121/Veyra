@@ -110,7 +110,12 @@ if ('serviceWorker' in navigator) {
     const setOpen = (open) => {
       sheet.classList.toggle('rail-open', open);
       openBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      rail.inert = mobile.matches && !open;
+      if (open) rail.querySelector('.rail-item.active')?.focus();
+      else if (rail.contains(document.activeElement)) (document.getElementById('thRailToggle') || openBtn).focus();
     };
+    openBtn.setAttribute('aria-controls', rail.id);
+    rail.inert = mobile.matches;
     const close = () => setOpen(false);
     // 给返回键逻辑用：手机端抽屉开着时，返回键先关抽屉
     window.__veyraRail = {
@@ -124,14 +129,14 @@ if ('serviceWorker' in navigator) {
       if (event.key === 'Escape') close();
     });
     // 手机上选完面板就把抽屉收起来
-    sheet.querySelectorAll('.rail-item').forEach((item) => {
+    sheet.querySelectorAll('.rail-item, #modeSwitch button').forEach((item) => {
       item.addEventListener('click', () => {
         if (mobile.matches) close();
       });
     });
     const onViewportChange = () => {
       dropMiniOnMobile();
-      if (!mobile.matches) close();
+      close();
     };
     if (mobile.addEventListener) mobile.addEventListener('change', onViewportChange);
   })();
@@ -555,6 +560,7 @@ if ('serviceWorker' in navigator) {
   const {
     setBusy,
     cancelTurn,
+    closeSheet,
     renderAttachments,
     addImageFiles,
     addDocFiles,
@@ -780,7 +786,7 @@ if ('serviceWorker' in navigator) {
   };
 
   // —— 主题预设、外观变量与界面偏好（源码拆分在 static/features/appearance-runtime.js） ——
-  const { THEMES, applyAppearance, applyUi, loadUi, saveUi } =
+  const { THEMES, chatPhoto, applyAppearance, applyUi, loadUi, saveUi } =
     window.VeyraFeatures.appearanceRuntime({
       UIT,
       I18N,
@@ -989,6 +995,7 @@ if ('serviceWorker' in navigator) {
     PROVIDER_META,
     PROVIDER_KEY_URLS,
     THEMES,
+    chatPhoto,
     UIT,
     esc,
     escapeHtml,
@@ -1138,6 +1145,9 @@ if ('serviceWorker' in navigator) {
       const on = btn.dataset.subpanel === panelName;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on && wrap.scrollWidth > wrap.clientWidth) {
+        btn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      }
     });
   }
 
@@ -1207,6 +1217,8 @@ if ('serviceWorker' in navigator) {
     const railTarget = PANEL_PARENT_RAIL[name] || name;
     document.querySelectorAll('.rail-item[data-panel]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.panel === railTarget);
+      if (btn.dataset.panel === railTarget) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
     const chat = name === 'chat';
     if (chat) void tasksPanel.restore();
@@ -1255,6 +1267,19 @@ if ('serviceWorker' in navigator) {
     btn.addEventListener('click', () => setPanel(btn.dataset.panel));
   });
 
+  const quick = window.VeyraInterface?.mount({
+    current: () => panelEl.dataset.panel || 'chat',
+    navigate: (name) => {
+      if (appMode === 'theater' && !isTheaterPanel(name)) theaterCtrl?.destroyRunners?.();
+      return setPanel(name);
+    },
+  });
+  document.getElementById('chatWelcome')?.addEventListener('click', (event) => {
+    const key = event.target.closest('[data-welcome]')?.dataset.welcome;
+    if (key === 'attach') attachBtn.click();
+    if (key === 'tasks' || key === 'sessions') setPanel(key);
+  });
+
   // —— 手机返回键：先关侧边栏，再回上一个面板，别一退就回连接页 ——
   if (typeof F.mobileBack === 'function') {
     mobileBack = F.mobileBack({
@@ -1265,10 +1290,8 @@ if ('serviceWorker' in navigator) {
       getPanel: () => panelEl.dataset.panel || 'chat',
       setPanel: (name) => setPanel(name, { fromBack: true }),
     });
-    window.veyraHandleBack = () => voiceCall.end() || mobileBack.handle();
-  } else {
-    window.veyraHandleBack = () => voiceCall.end();
   }
+  window.veyraHandleBack = () => quick?.close() || closeSheet() || viewer?.closeViewer() || voiceCall.end() || Boolean(mobileBack?.handle());
 
 
   // 启动：先套界面偏好；没接模型就直接停在「开始」
@@ -1304,9 +1327,7 @@ if ('serviceWorker' in navigator) {
   }
 
   // —— 点图片看大图（源码拆分在 static/features/image-viewer.js） ——
-  if (typeof F.imageViewer === 'function') {
-    F.imageViewer({ log, isPicking: () => getPicking() });
-  }
+  const viewer = F.imageViewer?.({ log, isPicking: () => getPicking() });
 
   // —— 生物钟（2026-11-29）：30 分钟没有输入就当她在打盹（样式见 styles/polish-and-motion.css 20.5）——
   // 只切 `body.is-idle` 一个类：呼吸放慢、头像压暗，别的一概不动。

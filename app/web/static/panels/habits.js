@@ -37,7 +37,7 @@
           '</label>' +
         '</div>' +
         '<div class="form-actions">' +
-          '<button id="remoteSaveUrl">保存地址</button>' +
+          '<button id="remoteSaveUrl" data-feedback="save">保存地址</button>' +
           '<button id="remoteAuto">用自动地址</button>' +
           '<button id="remoteCopy">复制地址</button>' +
           '<span class="status" id="remoteStatus"></span>' +
@@ -61,7 +61,7 @@
                 '<label class="span-2">Bearer 令牌<input id="pushRelayToken" type="password" autocomplete="off" placeholder="不需要鉴权可留空；已保存时留空保持不变" /></label>' +
               '</div>' +
               '<div class="form-actions" style="margin-top:10px">' +
-                '<button type="button" id="pushRelaySave">保存推送配置</button>' +
+                '<button type="button" id="pushRelaySave" data-feedback="save">保存推送配置</button>' +
                 '<button type="button" id="pushRelayTest">发送测试推送</button>' +
                 '<span class="status" id="pushRelayStatus"></span>' +
               '</div>' +
@@ -226,7 +226,7 @@
               '<label class="check-inline"><input type="checkbox" id="scWork" /> 允许调用工作工具</label>' +
             '</div>' +
             '<div class="form-actions" style="margin-top:10px">' +
-              '<button type="button" class="primary" id="scSave">保存任务</button>' +
+              '<button type="button" class="primary" id="scSave" data-feedback="save">保存任务</button>' +
               '<button type="button" id="scReset">清空重置</button>' +
               '<span class="status" id="scStatus"></span>' +
             '</div>' +
@@ -242,7 +242,7 @@
         '</div>' +
         '<div class="row hb-save"' + (hbTab === 'remote' || hbTab === 'schedules' ? ' hidden' : '') + '>' +
           '<span class="status" id="hbStatus"></span>' +
-          '<button class="primary" id="hbSave">保存设置</button>' +
+          '<button class="primary" id="hbSave" data-feedback="save">保存设置</button>' +
         '</div>';
 
       // 子标签切换（记住上次停在哪一组）
@@ -392,6 +392,7 @@
               return;
             }
             st.className = 'status good';
+            window.VeyraFeatures.feedback.saved(scSaveBtn);
             st.textContent = '已保存';
             resetScForm();
             renderSchedules(data);
@@ -589,10 +590,12 @@
         if (!r.ok || d.error) throw new Error(d.error || `失败（${r.status}）`);
         return d;
       };
-      document.getElementById('remoteSaveUrl').onclick = async () => {
+      const urlButton = document.getElementById('remoteSaveUrl');
+      urlButton.onclick = async () => {
         remoteStatus.textContent = '保存中…';
         try {
           await postRemote({ url: remoteUrl.value.trim() });
+          window.VeyraFeatures.feedback.saved(urlButton);
           remoteStatus.textContent = '已保存';
           await refreshRemote();
         } catch (err) {
@@ -609,15 +612,12 @@
           remoteStatus.textContent = String(err.message || err);
         }
       };
-      document.getElementById('remoteCopy').onclick = async () => {
+      const remoteCopy = document.getElementById('remoteCopy');
+      remoteCopy.onclick = async () => {
         if (!remoteUrl.value) return;
-        try {
-          await navigator.clipboard.writeText(remoteUrl.value);
-        } catch (_) {
-          remoteUrl.select();
-          document.execCommand('copy');
-        }
-        remoteStatus.textContent = '已复制';
+        const ok = await window.VeyraFeatures.feedback.copy(remoteCopy, remoteUrl.value);
+        remoteStatus.textContent = ok ? '已复制' : '复制失败，请手动复制';
+        if (!ok) remoteUrl.select();
       };
       refreshRemote();
 
@@ -683,6 +683,7 @@
               return;
             }
             pushStatus.className = 'status good';
+            window.VeyraFeatures.feedback.saved(pushSave);
             pushStatus.textContent = '已保存';
             if (pushToken) pushToken.value = '';
             loadPushRelay();
@@ -925,6 +926,7 @@
             (document.getElementById('hbName').value || '').trim() || state.botName;
           if (hbSaveBtn) hbSaveBtn.classList.remove('is-dirty');
           el.className = 'status good';
+          window.VeyraFeatures.feedback.saved(hbSaveBtn);
           el.textContent = '已保存';
         } catch (err) {
           el.className = 'status bad';

@@ -229,7 +229,7 @@ header button {
 .row.user .bubble {
   /* 保持 background: var(--user) 契约；默认跟主题与自选单色/渐变统一为柔和浅色混色 + 浅黑/深白字 */
   background: var(--user);
-  color: var(--on-user, var(--user-ink));
+  color: var(--on-user, var(--on-accent));
   border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
   /* 统一圆角：同 .row.bot，压掉前面单角 4/5px 的规则 */
   border-radius: 16px;
@@ -237,7 +237,7 @@ header button {
 }
 :root[data-mode="dark"] .row.user .bubble {
   background: var(--user);
-  color: var(--on-user, var(--user-ink));
+  color: var(--on-user, var(--on-accent));
   border-color: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.10));
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
 }
@@ -320,8 +320,8 @@ footer {
 
 .send {
   border-radius: 14px;
-  background: linear-gradient(135deg, var(--accent-fill) 0%, color-mix(in srgb, var(--accent-fill) 72%, var(--accent-2)) 100%);
-  color: var(--on-accent);
+  background: var(--user);
+  color: var(--on-user, var(--on-accent));
   box-shadow:
     0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
@@ -351,7 +351,8 @@ footer {
   max-width: 840px;
   margin-left: auto;
   margin-right: auto;
-  padding: 44px 36px 68px;
+  --panel-padding-top: 44px;
+  padding: var(--panel-padding-top) 36px 68px;
 }
 
 /* 大字号页面标题 + 副标题说明 */
@@ -449,7 +450,8 @@ footer {
 /* ── 17.5 响应式兜底（平板与手机 412px） ─────────────────────────── */
 @media (max-width: 820px) {
   #panel[data-panel] {
-    padding: 24px 16px 48px;
+    --panel-padding-top: 24px;
+    padding: var(--panel-padding-top) 16px 48px;
   }
   .panel > label,
   .panel details > label {
@@ -553,12 +555,12 @@ footer {
   animation: veyra-pulse-soft 3s var(--ease-smooth) infinite;
 }
 
-/* 20.2 非线性浮层与对话流（大面积入场用 gentle 弹簧，菜单与滑块用标准弹簧） */
+/* 20.2 浮层与对话流。入场结束后释放 transform 合成层。 */
 #log > .row {
   --enter-x: -10px;
   --enter-y: 8px;
   --enter-scale: 1;
-  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
+  animation: veyra-rise-in var(--duration-normal) var(--ease-out-expo) backwards;
 }
 #log > .row.user {
   --enter-x: 10px;
@@ -575,28 +577,54 @@ footer {
   --enter-x: 0px;
   --enter-y: 10px;
   --enter-scale: 0.97;
-  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
+  animation: veyra-rise-in var(--duration-normal) var(--ease-out-expo) backwards;
 }
 
 .mode-menu,
+.more-menu,
+.game-drawer,
 .msg-menu {
   --enter-x: 0px;
   --enter-y: -6px;
   --enter-scale: 0.98;
-  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+  animation: veyra-rise-in 220ms var(--ease-out-expo) backwards;
 }
 
-/* 20.3 面板切换入场（由 JS classList 切换 .is-entering）与侧栏弹性展开 */
+/* 保留 hidden / open 的同步语义。支持离散过渡的 WebView 会等淡出结束再移除布局。 */
+@supports (transition-behavior: allow-discrete) {
+  body:not(.mode-theater) :is(.modal-mask, .attach-sheet, .mode-menu, .more-menu, .msg-menu, .game-drawer, .quick-dialog) {
+    animation: none;
+    transition: opacity 170ms var(--ease-out-expo), translate 210ms var(--ease-out-expo),
+      display 210ms allow-discrete, overlay 210ms allow-discrete;
+  }
+  body:not(.mode-theater) :is(.modal-mask, .attach-sheet) { --slide: 0px; }
+  body:not(.mode-theater) :is(.mode-menu, .more-menu, .msg-menu) { --slide: -6px; }
+  body:not(.mode-theater) :is(.modal-mask, .attach-sheet, .mode-menu, .more-menu, .msg-menu, .game-drawer)[hidden],
+  body:not(.mode-theater) .quick-dialog:not([open]) {
+    opacity: 0;
+    translate: 0 var(--slide, 8px);
+    pointer-events: none;
+  }
+  @starting-style {
+    body:not(.mode-theater) :is(.modal-mask, .attach-sheet, .mode-menu, .more-menu, .msg-menu, .game-drawer, .quick-dialog) {
+      opacity: 0;
+      translate: 0 var(--slide, 8px);
+    }
+  }
+}
+
+/* 20.3 面板切换入场（由 JS classList 切换 .is-entering）与侧栏平滑展开 */
 #panel.is-entering {
   --enter-x: 0px;
   --enter-y: 8px;
   --enter-scale: 1;
-  animation: veyra-rise-in var(--duration-spring-gentle) var(--ease-spring-gentle) both;
+  animation: veyra-rise-in var(--duration-normal) var(--ease-out-expo) backwards;
 }
 .rail {
   transition:
-    width var(--duration-spring) var(--ease-spring),
-    padding var(--duration-normal) var(--ease-smooth);
+    width var(--duration-normal) var(--ease-out-expo),
+    margin-right var(--duration-normal) var(--ease-out-expo),
+    padding var(--duration-normal) var(--ease-out-expo);
 }
 .rail-item {
   transition:
@@ -606,6 +634,58 @@ footer {
     box-shadow var(--duration-fast) var(--ease-smooth),
     transform var(--duration-fast) var(--ease-spring),
     opacity var(--duration-normal) var(--ease-smooth);
+}
+
+/* 图标共享第一格，文字和点击区域在等待、成功和复原时均不变。 */
+body:not(.mode-theater) button:is(.turn-copy, .md-copy, #remoteCopy, [data-feedback="save"]):not([hidden]) {
+  display: inline-grid;
+  grid-template-columns: 15px auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  vertical-align: middle;
+  --action-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Crect x='8' y='8' width='13' height='13' rx='3'/%3E%3Cpath d='M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1'/%3E%3C/svg%3E");
+}
+body:not(.mode-theater) #msgMenu button.turn-copy:not([hidden]) { justify-content: start; gap: 10px; }
+#msgMenu .turn-copy[hidden] { display: none; }
+body:not(.mode-theater) #panel button[data-feedback="save"] {
+  --action-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 21v-8h10v8M8 3v5h7V3'/%3E%3C/svg%3E");
+}
+body:not(.mode-theater) button:is(.turn-copy, .md-copy, #remoteCopy, [data-feedback="save"])::before,
+body:not(.mode-theater) button:is(.turn-copy, .md-copy, #remoteCopy, [data-feedback="save"])::after {
+  content: "";
+  grid-area: 1 / 1;
+  width: 15px;
+  height: 15px;
+  background-color: currentColor;
+  -webkit-mask: var(--action-icon) center / contain no-repeat;
+  mask: var(--action-icon) center / contain no-repeat;
+  transition: opacity var(--duration-fast) var(--ease-out-expo), transform 240ms var(--ease-spring);
+}
+body:not(.mode-theater) button:is(.turn-copy, .md-copy, #remoteCopy, [data-feedback="save"])::after {
+  --action-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 12 5 5L20 6'/%3E%3C/svg%3E");
+  opacity: 0;
+  transform: scale(.5);
+}
+body:not(.mode-theater) button[data-result]::before { opacity: 0; transform: scale(.5); }
+body:not(.mode-theater) button:is(.turn-copy, .md-copy, #remoteCopy, [data-feedback="save"])[data-result]::after {
+  opacity: 1;
+  transform: scale(1);
+}
+/* 游戏与扩展保存后会重建整张卡片，给新按钮同样的交叉缩放起点。 */
+@starting-style {
+  body:not(.mode-theater) #panel button[data-feedback="save"][data-result="done"]::before {
+    opacity: 1;
+    transform: none;
+  }
+  body:not(.mode-theater) #panel button[data-feedback="save"][data-result="done"]::after {
+    opacity: 0;
+    transform: scale(.5);
+  }
+}
+body:not(.mode-theater) button:is(.turn-copy, .md-copy, #remoteCopy)[data-result="failed"]::after {
+  --action-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M6 18 18 6'/%3E%3C/svg%3E");
+  color: var(--bad);
 }
 
 /* 20.4 触感微反馈（悬停轻浮 + 0.96 物理按压，排除渐变拖点 .grad-stop） */
@@ -619,7 +699,7 @@ header button,
 .bubble-styles button,
 .modal button {
   transition:
-    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    transform var(--duration-spring-snappy) var(--ease-spring),
     box-shadow var(--duration-fast) var(--ease-smooth),
     background var(--duration-fast) var(--ease-smooth),
     border-color var(--duration-fast) var(--ease-smooth),
@@ -756,7 +836,7 @@ header button:active:not(:disabled),
   transform: translateY(-50%) scale(0.65);
   transition:
     opacity var(--duration-fast) var(--ease-smooth),
-    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
+    transform var(--duration-spring-snappy) var(--ease-spring),
     background var(--duration-fast) var(--ease-smooth),
     color var(--duration-fast) var(--ease-smooth);
 }
@@ -805,8 +885,7 @@ body::after {
   opacity: 0;
   transition: opacity 2.4s var(--ease-smooth);
   background:
-    radial-gradient(120% 90% at 50% 0%, rgba(255, 186, 120, 0.05), rgba(255, 150, 70, 0.015) 55%, rgba(0, 0, 0, 0.10) 100%),
-    linear-gradient(180deg, rgba(255, 168, 96, 0.045), rgba(12, 6, 0, 0.05));
+    linear-gradient(180deg, rgba(255, 186, 120, 0.04), rgba(255, 168, 96, 0.016));
 }
 body.is-night::after {
   opacity: 1;
@@ -869,8 +948,8 @@ textarea:focus-visible {
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
   transition:
-    transform var(--duration-spring-snappy) var(--ease-spring-snappy),
-    width var(--duration-spring-snappy) var(--ease-spring-snappy),
+    transform var(--duration-spring-snappy) var(--ease-spring),
+    width var(--duration-spring-snappy) var(--ease-spring),
     background var(--duration-fast) var(--ease-smooth),
     box-shadow var(--duration-fast) var(--ease-smooth);
 }
@@ -1026,7 +1105,7 @@ textarea:focus-visible {
     border-radius: 0 18px 18px 0;
     box-shadow: 0 16px 48px rgba(15, 23, 42, 0.32);
     transform: translateX(-104%);
-    transition: transform var(--duration-normal) var(--ease-spring);
+    transition: transform var(--duration-normal) var(--ease-out-expo);
   }
   .shell.rail-open > .rail {
     transform: translateX(0);
@@ -1162,7 +1241,7 @@ body.rail-resizing .rail {
   border: 1px solid var(--line);
   border-radius: 20px;
   box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
-  animation: veyra-rise-in 220ms var(--ease-spring) both;
+  animation: veyra-rise-in 220ms var(--ease-out-expo) backwards;
 }
 .sheet-item {
   display: flex;

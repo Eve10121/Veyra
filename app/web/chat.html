@@ -22,12 +22,15 @@
 <link rel="stylesheet" href="/static/styles/bond.css" />
 <link rel="stylesheet" href="/static/styles/models-and-combo.css" />
 <link rel="stylesheet" href="/static/theater/theater.css" />
+<link rel="stylesheet" href="/static/theater/interface.css" />
+<link rel="stylesheet" href="/static/styles/workspace.css" />
 </head>
 <body>
 <div class="shell">
-  <nav class="rail">
+  <nav class="rail" aria-label="主导航" id="mainRail">
     <div class="brand">
       <span class="brand-main"><img class="brand-logo" src="/static/icons/veyra-logo.png" alt="" /><span class="brand-name">Veyra</span></span>
+      <button class="quick-open" id="quickOpen" type="button" aria-label="快速查找" aria-haspopup="dialog" hidden></button>
       <button class="rail-toggle" id="railToggle" type="button" title="收起侧边栏" aria-label="收起侧边栏"></button>
     </div>
     <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="应用模式">
@@ -54,6 +57,7 @@
       <button id="railOpen" class="rail-open" type="button" aria-label="打开侧边栏" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
       </button>
+      <button id="phoneQuick" type="button" aria-haspopup="dialog" aria-label="查找功能" hidden></button>
       <div class="avatar-wrap">
         <div class="avatar" id="avatar">🐟</div>
         <span class="avatar-presence" aria-hidden="true"></span>
@@ -88,7 +92,15 @@
     <div class="banner" id="banner">连接断开了，正在重连…</div>
     <div class="bg-task-bar" id="bgTaskBar" role="status" aria-live="polite" hidden></div>
     <aside class="task-center plan-dock" id="planDock" aria-label="伙伴委托" hidden></aside>
-    <main id="log"></main>
+    <main id="log" aria-label="对话记录"></main>
+    <section id="chatWelcome" class="chat-welcome" aria-label="开始对话">
+      <h2>今天想聊点什么？</h2>
+      <div class="welcome-actions">
+        <button type="button" data-welcome="attach">添加附件</button>
+        <button type="button" data-welcome="tasks">查看任务</button>
+        <button type="button" data-welcome="sessions">切换会话</button>
+      </div>
+    </section>
 
     <button class="bond-ball" id="bondBall" type="button" aria-expanded="false" aria-controls="bondPop" aria-label="羁绊" title="羁绊">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
@@ -107,11 +119,13 @@
         <button class="attach" id="attachBtn" title="加附件（图片 / 文档，也可以直接粘贴或拖进来）" aria-label="加附件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8.2v7.6"/><path d="M8.2 12h7.6"/></svg></button>
         <button class="attach" id="micBtn" title="按住说话，松手转文字（本地识别）" aria-label="语音输入" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0v-6a3 3 0 0 0-3-3z"/><path d="M19 10.5v1a7 7 0 0 1-14 0v-1"/><path d="M12 18.5V22"/><path d="M8.5 22h7"/></svg></button>
         <input type="file" id="fileInput" accept="image/*" multiple hidden />
-        <input type="file" id="docInput" accept=".doc,.docx,.docm,.xls,.xlsx,.xlsm,.pdf,.txt,.md,.markdown,.csv,.log,.json,.yaml,.yml" multiple hidden />
-        <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+        <input type="file" id="docInput" accept=".doc,.docx,.docm,.xlsx,.xlsm,.pdf,.txt,.md,.markdown,.csv,.log,.json,.yaml,.yml" multiple hidden />
+        <textarea id="input" rows="1" placeholder="说点什么…" aria-label="消息"></textarea>
         <button class="send" id="send">发送</button>
       </div>
       <div class="attach-preview" id="attachPreview" hidden></div>
+      <div id="attachStatus" role="status" hidden></div>
+      <div id="dropHint" aria-hidden="true">松开添加图片或文档 · 最多 4 个</div>
       <div class="hint" data-i18n><b>Enter</b> 发送 · <b>Shift+Enter</b> 换行</div>
     </footer>
   </div>
@@ -254,6 +268,7 @@
 </aside>
 
 <script src="/static/ui-utils.js"></script>
+<script src="/static/features/action-feedback.js"></script>
 <script src="/static/voice.js"></script>
 <script src="/static/panels/start.js"></script>
 <script src="/static/panels/models.js"></script>
@@ -312,6 +327,8 @@
 <script src="/static/theater/theater-extensions.js"></script>
 <script src="/static/theater/theater-store.js"></script>
 <script src="/static/theater/theater-ui.js"></script>
+<script src="/static/theater/interface.js"></script>
+<script defer src="/static/theater/vendor/veyra-controls.min.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

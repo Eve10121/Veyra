@@ -919,9 +919,6 @@
     align-items: stretch;
   }
   .pv-window {
-    position: sticky;
-    top: 4px;
-    z-index: 20;
     margin: 4px 0 14px;
   }
   .pv-rail {
@@ -958,7 +955,6 @@
     flex-wrap: wrap;
     grid-template-columns: 1fr;
   }
-  .ap-custom-card .bubble-controls,
   .ap-custom-card .accent-row,
   .ap-custom-card .tex-swatches,
   .ap-custom-card .tex-slider {

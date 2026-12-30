@@ -235,23 +235,6 @@
 .form-grid > .span-2 {
   grid-column: span 2;
 }
-/* 开关组：整行堆叠，不与旁边的下拉错位 */
-.form-switches {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-}
-.form-switches > label.check-inline {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-  padding: 0;
-  font-size: 14px;
-  color: var(--text);
-  cursor: pointer;
-}
 .form-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1880,15 +1863,6 @@
 .panel .start-toggle input:checked + .start-toggle-track::after { transform: translateX(16px); }
 .panel .start-toggle input:focus-visible + .start-toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .start-url-input { width: 100%; }
-.start-tip {
-  margin: 8px 0 12px;
-  padding: 9px 12px;
-  border-radius: 9px;
-  font-size: 12.5px;
-  color: var(--text-soft);
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
-}
 .start-hint { margin-top: 2px; font-size: 12px; }
 
 @media (max-width: 760px) {
@@ -1910,6 +1884,7 @@
   flex-wrap: wrap;
 }
 .game-progress-bar {
+  position: relative;
   width: 140px;
   height: 6px;
   border-radius: 999px;
@@ -1919,7 +1894,8 @@
 .game-progress-fill {
   height: 100%;
   background: var(--accent);
-  transition: width 0.25s ease;
+  transform-origin: left;
+  transition: transform var(--duration-normal) var(--ease-out-expo);
 }
 .game-head-actions,
 .game-card-actions {
@@ -1933,11 +1909,20 @@
   color: var(--muted);
   user-select: none;
   font-size: 14px;
-  padding-right: 2px;
+  touch-action: none;
+  padding: 6px;
+  margin: -6px -4px -6px -6px;
+}
+#gameList { position: relative; }
+#gameList .game-card {
+  transition: opacity var(--duration-fast) var(--ease-out-expo);
 }
 .game-card.is-dragging {
-  opacity: 0.55;
-  outline: 1px dashed var(--accent);
+  position: relative;
+  z-index: 1;
+  cursor: grabbing;
+  opacity: 0.9;
+  outline: 1px solid var(--accent);
 }
 .game-queue-toggle {
   display: inline-flex;

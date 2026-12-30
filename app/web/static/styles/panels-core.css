@@ -233,7 +233,7 @@
 
 /* ── 形象面板（详见文末 18. 形象面板重做） ────────────────────── */
 
-/* ── 用量面板（.usage-cards / .usage-bars / .usage-models） ─── */
+/* ── 用量面板（.usage-cards / .usage-models） ─── */
 .usage-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -259,43 +259,6 @@
 }
 .usage-card .muted {
   font-size: 12px;
-}
-
-.usage-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  height: 132px;
-  padding: 16px 16px 10px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  box-shadow: var(--inner-glow);
-}
-.usage-bar {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
-}
-.usage-bar i {
-  display: block;
-  width: 100%;
-  max-width: 44px;
-  border-radius: 6px 6px 2px 2px;
-  background: linear-gradient(180deg, var(--accent-bright), color-mix(in srgb, var(--accent) 28%, transparent));
-  box-shadow: 0 0 14px var(--accent-glow);
-  transition: filter 0.15s ease;
-}
-.usage-bar:hover i {
-  filter: brightness(1.18);
-}
-.usage-bar span {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--muted);
 }
 
 .usage-models {
@@ -584,12 +547,6 @@
   font-weight: 600;
   color: var(--text);
 }
-.sess-key {
-  margin-left: 8px;
-  font-size: 11.5px;
-  font-family: var(--font-mono);
-  color: var(--muted);
-}
 .rename-input {
   max-width: 260px;
   padding: 3px 8px;
@@ -686,6 +643,7 @@
 
 /* 游戏面板卡片 */
 .game-card {
+  container: game-card / inline-size;
   padding: 18px 22px;
   cursor: default;
 }
@@ -759,13 +717,44 @@
 .panel .game-switch input {
   margin: 0;
 }
-@media (max-width: 760px) {
-  .game-features {
+/* 按卡片实际可用宽度重排，也覆盖侧栏展开时的窄窗口。 */
+@container game-card (max-width: 540px) {
+  .game-top {
     flex-direction: column;
-    gap: 2px;
+    align-items: stretch;
+    gap: 12px;
   }
-  .panel .game-switch {
+  .game-text {
     flex: none;
+    overflow-wrap: anywhere;
+  }
+  .game-top .ext-title-row {
+    gap: 4px 6px;
+  }
+  .game-top .game-card-actions {
+    gap: 6px;
+  }
+  .panel .game-top .game-card-actions button {
+    flex: 1 1 76px;
+    min-height: 40px;
+    padding: 5px 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .game-features {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr));
+    gap: 2px 8px;
+  }
+  .panel .game-features .game-switch {
+    min-height: 40px;
+    padding: 4px;
+    overflow-wrap: anywhere;
+  }
+}
+@container game-card (max-width: 280px) {
+  .game-top .ext-name {
+    flex: 1 0 70%;
   }
 }
 
@@ -893,24 +882,6 @@
   word-break: break-word;
   color: var(--text-soft);
 }
-.mem-facts {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 14px;
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
-  border-radius: var(--r-sm);
-}
-.mem-fact {
-  font-size: 12.5px;
-  color: var(--text-soft);
-}
-.mem-fact b {
-  color: var(--accent-bright);
-  font-weight: 600;
-}
-
 /* 版本快照条目 */
 .version-row {
   padding: 12px 16px;
@@ -1235,15 +1206,6 @@ body.rail-mini .rail-toggle::before {
   gap: 8px;
   flex: 0 1 260px;
   padding: 0;
-}
-
-/* 行里只有按钮、没有标签时：贴到输入框那一行的底边。
-   否则它会被 align-items:center 居中到「标签+输入框」整列的高度上，看着比输入框高半截。 */
-.panel .row > button.tts-inline {
-  align-self: flex-end;
-  min-height: 40px;
-  padding: 0 16px;
-  white-space: nowrap;
 }
 
 /* —— 输入控件 —— */

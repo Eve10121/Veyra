@@ -1547,42 +1547,58 @@
 
     // ── 视图 1：剧场对话 ────────────────────────────────────────────────────
 
+    // 查找、侧栏和手机底栏都能在读取期间切页，旧请求不能覆盖新页面。
+    function watchLoadingView() {
+      const marker = panelEl.firstElementChild;
+      const panel = panelEl.dataset?.panel;
+      return () => panelEl.firstElementChild === marker && panelEl.dataset?.panel === panel;
+    }
+
     async function renderTheaterChat() {
       panelEl.classList.add('panel-theater-stage');
       panelEl.innerHTML = '<div class="th-loading">正在进入剧场…</div>';
+      const current = watchLoadingView();
 
       try {
         await ensureLoaded();
       } catch (err) {
+        if (!current()) return;
         panelEl.innerHTML = `<div class="th-empty"><p>读取剧场数据失败：${esc(err.message)}</p></div>`;
         return;
       }
 
+      if (!current()) return;
       if (!state.cards.length) {
         renderEmptyTheater();
         return;
       }
 
-      let card = findCard(state.activeCardId) || state.cards[0];
+      const card = findCard(state.activeCardId) || state.cards[0];
       rememberCard(card.id);
-      state.sessions = await storage().listSessions(card.id);
+      let sessions = await storage().listSessions(card.id);
+      if (!current()) return;
 
-      if (!state.activeSession || state.activeSession.card_id !== card.id) {
-        if (state.sessions.length > 0) {
+      let session = state.activeSession;
+      if (!session || session.card_id !== card.id) {
+        if (sessions.length > 0) {
           const savedId = getSavedSessionId();
-          const pick = state.sessions.find((s) => s.id === savedId) || state.sessions[0];
-          state.activeSession = await storage().getSession(pick.id);
+          const pick = sessions.find((s) => s.id === savedId) || sessions[0];
+          session = await storage().getSession(pick.id);
         } else {
-          state.activeSession = await storage().saveSession(
+          session = await storage().saveSession(
             createInitialSessionPayload(card, `${card.data.name} · 剧场 1`)
           );
-          state.sessions = await storage().listSessions(card.id);
+          sessions = await storage().listSessions(card.id);
         }
-        rememberSession(state.activeSession.id);
+        if (!current()) return;
+        rememberSession(session.id);
       }
 
       // 进剧场时检查空开局和能复现旧版解析截断的存档，保留已有进度。
-      state.activeSession = await applyInitVarFallback(card, state.activeSession);
+      session = await applyInitVarFallback(card, session);
+      if (!current()) return;
+      state.sessions = sessions;
+      state.activeSession = session;
 
       // 严格顺序：st-compat-shim（静态脚本，早已挂载）→ 本地 jQuery → 第三方剧场扩展。
       // 必须在画消息之前挂好：状态栏 iframe 要用加载器缓存的那份源码做内联注入。
@@ -1590,6 +1606,7 @@
       // 状态栏 / MVU 脚本可能在任何位置用到 Vue / YAML / Lodash：每次进剧场并行预缓存（只读一次）
       await Promise.all([ensureTheaterVue(), ensureTheaterYaml(), ensureTheaterLodash(),
         regexRenderer?.loadZodSource?.().catch(err => pushHelperLog('warn', 'Zod', err.message))]);
+      if (!current()) return;
       paintTheaterStage(card, state.activeSession);
       syncStContext(card, state.activeSession, true);
       if (extLoader) {
@@ -1602,15 +1619,15 @@
       panelEl.innerHTML =
         '<div class="th-empty">' +
           '<div class="th-empty-card">' +
-            '<div class="th-empty-icon">🎭</div>' +
-            '<h2>欢迎来到剧场模式</h2>' +
-            '<p>纯粹的虚拟角色扮演空间。零现实工具注入、零桌宠打扰，与伙伴主记忆完全隔离。</p>' +
+            '<h2>开启你的第一幕</h2>' +
+            '<p>导入或创建一位角色，开始新的故事。<br>剧场与伙伴记忆、桌宠和现实工具相互独立。</p>' +
             '<div class="th-empty-actions">' +
-              '<button type="button" class="primary" id="thQuickImport">导入酒馆 PNG / JSON 角色卡</button>' +
-              '<button type="button" id="thGoCards">前往角色卡库 / 新建角色</button>' +
+              '<button type="button" class="primary" id="thQuickImport">导入角色卡</button>' +
+              '<button type="button" id="thGoCards">前往角色卡库</button>' +
             '</div>' +
             '<input type="file" id="thQuickFile" accept=".png,.json,.charx,image/png,application/json,application/zip" multiple hidden />' +
-            '<p class="status" id="thEmptyStatus"></p>' +
+            '<small>支持 PNG、JSON 和 CHARX</small>' +
+            '<p class="status" role="status" id="thEmptyStatus"></p>' +
           '</div>' +
         '</div>';
 
@@ -5904,13 +5921,16 @@
       disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
       panelEl.innerHTML = '<h2>角色卡库</h2><p class="muted">读取中…</p>';
+      const current = watchLoadingView();
       try {
         await ensureLoaded();
       } catch (err) {
+        if (!current()) return;
         panelEl.innerHTML = `<h2>角色卡库</h2><p class="status err">读取失败：${esc(err.message)}</p>`;
         return;
       }
 
+      if (!current()) return;
       if (state.editingCard) {
         paintCardEditor(state.editingCard);
         return;
@@ -5943,7 +5963,7 @@
               rxCount ? `<span class="th-badge is-good">${rxCount} 条正则</span>` : '',
             ].filter(Boolean).join('');
             const thumb = card.avatar_data_url
-              ? `<img src="${card.avatar_data_url}" alt="${esc(d.name)}" />`
+              ? `<img src="${esc(card.avatar_data_url)}" loading="lazy" decoding="async" alt="${esc(d.name)}" />`
               : `<div class="th-card-placeholder">${esc((d.name || '?').slice(0, 1))}</div>`;
             const rawPreview = [
               d.description,
@@ -5975,26 +5995,46 @@
               '</article>'
             );
           }).join('')
-        : '<div class="th-cards-empty">还没有角色卡。把 SillyTavern PNG 角色卡拖进上方区域，或点击「新建角色卡」。</div>';
+        : '<div class="th-cards-empty">还没有角色卡。导入已有角色，或新建一位角色。</div>';
 
       panelEl.innerHTML =
         '<div class="th-head-row">' +
-          '<div><h2>角色卡库</h2><p class="muted">兼容 SillyTavern Character Card V1 / V2 / V3，无损保留世界书与扩展字段。</p></div>' +
+          '<div><h2>角色卡库</h2><p class="muted">支持酒馆角色卡 V1–V3，保留世界书与扩展字段。</p></div>' +
           '<div class="th-head-actions">' +
-            '<button type="button" id="thImportBtn">导入 PNG / JSON</button>' +
+            '<button type="button" id="thImportBtn">导入角色卡</button>' +
             '<button type="button" class="primary" id="thCreateBtn">新建角色卡</button>' +
           '</div>' +
         '</div>' +
-        '<div class="th-dropzone" id="thDropzone">' +
-          '<span>拖拽 SillyTavern PNG 或 JSON 角色卡到这里导入</span>' +
-          '<input type="file" id="thCardFile" accept=".png,.json,.charx,image/png,application/json,application/zip" multiple hidden />' +
-        '</div>' +
-        '<div class="status" id="thCardsStatus"></div>' +
+        '<button type="button" class="th-dropzone" id="thDropzone">' +
+          '<svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 14v5q0 2 2 2h14q2 0 2-2v-5"/></svg>' +
+          '<span>选择或拖入角色卡<small>PNG · JSON · CHARX</small></span>' +
+        '</button>' +
+        '<input type="file" id="thCardFile" accept=".png,.json,.charx,image/png,application/json,application/zip" multiple hidden />' +
+        '<div class="status" id="thCardsStatus" role="status"></div>' +
+        (state.cards.length ? '<div class="th-library-search"><input id="thCardQuery" type="search" autocomplete="off" aria-label="搜索角色" placeholder="搜索角色名或简介" /><span id="thCardCount" role="status"></span></div><p id="thCardNone" class="muted" hidden>没有匹配的角色，试试其他关键词。</p>' : '') +
         `<div class="th-card-grid" id="thCardGrid">${cardsHtml}</div>`;
 
       const fileIn = document.getElementById('thCardFile');
       const drop = document.getElementById('thDropzone');
       const statusEl = document.getElementById('thCardsStatus');
+      const search = document.getElementById('thCardQuery');
+      if (search) {
+        const entries = Array.from(panelEl.querySelectorAll('.th-card-item')).map(el => ({
+          el,
+          text: ['.th-card-title', '.th-card-desc'].map(s => el.querySelector(s).textContent).join(' ').toLowerCase(),
+        }));
+        search.oninput = () => {
+          const query = search.value.trim().toLowerCase();
+          let count = 0;
+          entries.forEach(({ el, text }) => {
+            el.hidden = !text.includes(query);
+            if (!el.hidden) ++count;
+          });
+          document.getElementById('thCardCount').textContent = (query ? count + ' / ' : '') + entries.length + ' 位角色';
+          document.getElementById('thCardNone').hidden = count > 0;
+        };
+        search.oninput();
+      }
 
       const setStatus = (msg, isErr) => {
         statusEl.textContent = msg;
@@ -6341,14 +6381,17 @@
       disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
       panelEl.innerHTML = '<h2>世界书</h2><p class="muted">读取中…</p>';
+      const current = watchLoadingView();
 
       try {
         await ensureLoaded();
       } catch (err) {
+        if (!current()) return;
         panelEl.innerHTML = `<h2>世界书</h2><p class="status err">读取失败：${esc(err.message)}</p>`;
         return;
       }
 
+      if (!current()) return;
       const lbEngine = T.lorebook || null;
       if (!state.lorebookEntryOpen) state.lorebookEntryOpen = new Set();
       const openEntries = state.lorebookEntryOpen;
@@ -6370,7 +6413,7 @@
         '</div>' +
         '<div class="th-lb-toolbar">' +
           `<select class="th-lb-select" id="thLbSelect" aria-label="切换世界书"${bookList.length ? '' : ' disabled'}></select>` +
-          '<button type="button" class="primary" id="thLbImport">导入酒馆世界书 .json</button>' +
+          '<button type="button" class="primary" id="thLbImport" title="导入酒馆世界书 .json">导入世界书</button>' +
           '<input type="file" id="thLbFile" accept=".json,application/json" multiple hidden />' +
         '</div>' +
         '<div class="status" id="thLbStatus"></div>' +
@@ -6808,11 +6851,14 @@
       disposeTheaterSheet();
       panelEl.classList.remove('panel-theater-stage');
       panelEl.innerHTML = '<h2>剧场设置</h2><p class="muted">读取中…</p>';
+      const current = watchLoadingView();
       let cfg = {};
       try {
         cfg = await storage().getConfig();
+        if (!current()) return;
         state.config = cfg;
       } catch (err) {
+        if (!current()) return;
         panelEl.innerHTML = `<h2>剧场设置</h2><p class="status err">读取失败：${esc(err.message)}</p>`;
         return;
       }
@@ -6871,6 +6917,7 @@
       const savedPcUrl = (offlineMode && T.offline && T.offline.getSavedPcServerUrl)
         ? await T.offline.getSavedPcServerUrl()
         : '';
+      if (!current()) return;
       const androidNet = (typeof window !== 'undefined' && window.VeyraAndroidNet) ? window.VeyraAndroidNet : null;
       const canCheckAppUpdate = Boolean(androidNet && typeof androidNet.checkUpdateNow === 'function');
       const syncCardHtml = offlineMode
@@ -6900,9 +6947,10 @@
       // Android App 注入的 VeyraAndroidNet：电脑在线时也能一键横跳到本地离线剧场
       const canGoOfflineTheater = Boolean(!offlineMode && androidNet
         && typeof androidNet.openOfflineTheater === 'function');
-      const activeTab = ['api', 'preset', 'lorebook', 'extensions', 'user'].includes(state.settingsTab)
-        ? state.settingsTab
-        : 'api';
+      const localAppearance = offlineMode && typeof ctx.bindOfflineAppearance === 'function';
+      const settingsTabs = ['api', 'preset', 'lorebook', 'extensions', 'user'];
+      if (localAppearance) settingsTabs.push('appearance');
+      const activeTab = settingsTabs.includes(state.settingsTab) ? state.settingsTab : 'api';
       const hOpts = state.helperOpts || { enabled: true, renderDepth: 0, streamRender: false, disableMacros: false };
       const activeHelperTab = ['render', 'scripts', 'tools'].includes(state.helperTab) ? state.helperTab : 'render';
       const activeCardObj = (state.cards || []).find((c) => c && c.id === state.activeCardId) || null;
@@ -7005,13 +7053,20 @@
           '<h2>剧场设置</h2>' +
           '<div class="th-set-tabs" id="thSetTabs" role="tablist">' +
             `<button type="button" class="th-set-tab${activeTab === 'api' ? ' active' : ''}" data-tab="api">模型连接</button>` +
+            (localAppearance ? `<button type="button" class="th-set-tab${activeTab === 'appearance' ? ' active' : ''}" data-tab="appearance">外观</button>` : '') +
             `<button type="button" class="th-set-tab${activeTab === 'preset' ? ' active' : ''}" data-tab="preset">预设</button>` +
             `<button type="button" class="th-set-tab${activeTab === 'lorebook' ? ' active' : ''}" data-tab="lorebook">世界书</button>` +
             `<button type="button" class="th-set-tab${activeTab === 'extensions' ? ' active' : ''}" data-tab="extensions">扩展</button>` +
-            `<button type="button" class="th-set-tab${activeTab === 'user' ? ' active' : ''}" data-tab="user">User</button>` +
+            `<button type="button" class="th-set-tab${activeTab === 'user' ? ' active' : ''}" data-tab="user">用户形象</button>` +
           '</div>' +
         '</div>' +
 
+        (localAppearance ?
+          '<div class="th-set-pane" data-pane="appearance" id="offlineAppearance"' + (activeTab === 'appearance' ? '' : ' hidden') + '>' +
+            '<div class="form-card"><h3>外观</h3><p class="muted">应用到本机离线剧场的所有页面。</p>' +
+              '<div role="group" aria-label="明暗模式" class="appearance-mode">' +
+                '<button type="button" data-choice="light">浅色</button><button type="button" data-choice="dark">深色</button><button type="button" data-choice="system">跟随系统</button>' +
+              '</div></div></div>' : '') +
         // ── 页签 1：模型连接 ──
         `<div class="th-set-pane" data-pane="api"${activeTab === 'api' ? '' : ' hidden'}>` +
           (canGoOfflineTheater
@@ -7244,6 +7299,7 @@
           '</div>' +
         '</div>';
 
+      if (localAppearance) ctx.bindOfflineAppearance(document.getElementById('offlineAppearance'));
       // 顶部分类胶囊页签切换
       const setTabsEl = document.getElementById('thSetTabs');
       if (setTabsEl) {
@@ -7253,6 +7309,11 @@
         glider.setAttribute('aria-hidden', 'true');
         setTabsEl.prepend(glider);
         const tabs = setTabsEl.querySelectorAll('button[data-tab]');
+        const markTabs = () => tabs.forEach(tab => {
+          tab.setAttribute('role', 'tab');
+          tab.setAttribute('aria-selected', String(tab.classList.contains('active')));
+        });
+        markTabs();
         const placeGlider = () => {
           const active = setTabsEl.querySelector('button.active');
           if (!active || !active.offsetWidth) return;
@@ -7275,6 +7336,8 @@
           const nextTab = String(btn.dataset.tab || 'api');
           state.settingsTab = nextTab;
           tabs.forEach((b) => b.classList.toggle('active', b === btn));
+          markTabs();
+          btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
           placeGlider();
           panelEl.querySelectorAll('.th-set-pane[data-pane]').forEach((pane) => {
             if (pane.hidden && pane.dataset.pane === nextTab) pane.classList.add('is-entering');

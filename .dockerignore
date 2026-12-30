@@ -6,6 +6,10 @@
 .memsearch
 .acl-recovery
 .preview
+_preview
+tools/ui-components/node_modules
+tools/ui-components/.cache
+app/web/static/theater/vendor/veyra-controls.*
 _removed
 dist
 mobile

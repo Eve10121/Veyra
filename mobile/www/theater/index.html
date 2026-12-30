@@ -130,8 +130,7 @@
     width: 19px;
     transform: translateX(11px);
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
+    :root[data-mode="dark"] {
       --rail-bg: #12161e;
       --canvas-bg: #0f131a;
       --card-bg: #171c26;
@@ -151,7 +150,6 @@
       --warn: #fbbf24;
       --bot-bg: #1b2230;
     }
-  }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; margin: 0; overflow: hidden; }
   body {
@@ -325,14 +323,19 @@
   .th-composer-wrap { padding: 8px 10px 10px; }
 </style>
 <link rel="stylesheet" href="./theater.css" />
+<link rel="stylesheet" href="./interface.css" />
+<script src="./interface.js"></script>
+<script defer src="./vendor/veyra-controls.min.js"></script>
+<script>const bindOfflineAppearance = window.VeyraInterface.installLocalTheme();</script>
 </head>
 <body class="mode-theater">
 <header class="m-header">
-  <div class="m-mode-pill" role="tablist" aria-label="模式切换">
+  <div class="m-mode-pill" role="group" aria-label="模式切换">
     <button type="button" class="is-offline" id="btnCompanion" title="电脑离线，点击前往连接页">伙伴 · 离线</button>
-    <button type="button" class="active" aria-selected="true">剧场</button>
+    <button type="button" class="active" aria-current="page" id="mTheater">剧场</button>
   </div>
-  <span class="m-badge">离线独立模式</span>
+  <span class="m-badge">本机</span>
+  <button type="button" class="quick-open" id="quickOpen" aria-label="快速查找" aria-haspopup="dialog" hidden></button>
 </header>
 
 <section class="m-panel panel" id="panel"></section>
@@ -385,14 +388,6 @@
 <script src="./theater-ui.js"></script>
 <script>
 (() => {
-  // 同步系统深浅色到 data-theme，便于 iframe 状态栏正确识别暗色主题
-  const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
-  const syncTheme = () => {
-    document.documentElement.dataset.theme = (mq && mq.matches) ? 'dark' : 'light';
-  };
-  syncTheme();
-  if (mq && mq.addEventListener) mq.addEventListener('change', syncTheme);
-
   const panelEl = document.getElementById('panel');
   const navBtns = Array.from(document.querySelectorAll('.m-nav button[data-tab]'));
 
@@ -404,8 +399,15 @@
   T.store.setTransport(offlineTransport);
 
   let ctrl = null;
+  let quick;
   function setPanel(name) {
-    navBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    panelEl.dataset.panel = name;
+    quick?.setActive(name);
+    navBtns.forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === name);
+      if (b.dataset.tab === name) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
     if (name !== 'theater-chat') panelEl.classList.remove('panel-theater-stage');
     if (name === 'theater-chat') return ctrl.renderTheaterChat();
     if (name === 'theater-cards') return ctrl.renderTheaterCards();
@@ -417,11 +419,21 @@
     panelEl,
     setPanel,
     offlineMode: true,
+    bindOfflineAppearance,
     confirmDialog: (msg) => Promise.resolve(window.confirm(msg)),
   });
 
   navBtns.forEach((b) => {
     b.addEventListener('click', () => setPanel(b.dataset.tab));
+  });
+  document.getElementById('mTheater').onclick = () => setPanel('theater-chat');
+  const originalBack = window.veyraHandleBack;
+  quick = window.VeyraInterface.mount({
+    offline: true,
+    current: () => panelEl.dataset.panel,
+    navigate: setPanel,
+    // 保留原生 WebView 的返回历史，仅在查找窗口打开时截获一次返回。
+    onOpenChange(open) { window.veyraHandleBack = open ? quick.close : originalBack; },
   });
 
   // 软键盘弹起时收起底部导航（打字视野优先）

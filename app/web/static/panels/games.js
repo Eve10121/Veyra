@@ -5,11 +5,6 @@
     const { panelEl, escapeHtml } = ctx;
 
     let gamesTimer = null;
-    let isDragging = false;
-    let addDrawerOpen = false;
-    let reportsDrawerOpen = false;
-    let reportsFilterGame = '';
-    let lastData = null;
     let autoScanTriggered = false;
 
     function stopGamesPoll() {
@@ -48,10 +43,6 @@
     };
 
     async function renderGames() {
-      addDrawerOpen = false;
-      reportsDrawerOpen = false;
-      reportsFilterGame = '';
-
       panelEl.innerHTML =
         '<div class="game-head">' +
           '<div>' +
@@ -78,19 +69,137 @@
       const reportsDrawer = document.getElementById('gameReportsDrawer');
       const liveBox = document.getElementById('gameLiveBox');
 
+      let dragging = null;
+      let orderRevision = 0;
+      let savingOrder = false;
+      const shifts = new WeakMap();
+      const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+      const ease = getComputedStyle(list).getPropertyValue('--ease-out-expo').trim() || 'ease-out';
+
+      function slide(card, dy) {
+        if (!dy || motion?.matches || !card.animate) return;
+        shifts.set(card, card.animate([
+          { transform: 'translateY(' + dy + 'px)' },
+          { transform: 'none' },
+        ], { duration: 230, easing: ease }));
+      }
+
+      // 只在跨过卡片中线时换序。按实际卡高做 FLIP，连续拖动从当前画面续上。
+      function moveBefore(before) {
+        const card = dragging.card;
+        if (before === card || before === card.nextElementSibling) return;
+        const animate = !motion?.matches && card.animate;
+        const peers = animate ? Array.from(list.children).filter(el => el !== card) : [];
+        const from = peers.map(el => el.getBoundingClientRect().top);
+        peers.forEach(el => shifts.get(el)?.cancel());
+        list.insertBefore(card, before);
+        const deltas = peers.map((el, i) => from[i] - el.getBoundingClientRect().top);
+        peers.forEach((el, i) => slide(el, deltas[i]));
+      }
+
+      // 捕获放在不会被移位的列表上。手机仅手柄接管手势，卡片正文仍可滚动。
+      list.addEventListener('pointerdown', event => {
+        if (dragging || savingOrder || !event.isPrimary || event.button !== 0) return;
+        const card = event.target.closest('.game-card');
+        if (!card || event.target.closest('button,input,select,textarea,label,a,details')) return;
+        if (event.pointerType !== 'mouse' && !event.target.closest('.game-drag-handle')) return;
+        event.preventDefault();
+        list.setPointerCapture(event.pointerId);
+        orderRevision++;
+        const grabY = event.clientY - card.getBoundingClientRect().top;
+        dragging = { card, next: card.nextElementSibling, id: event.pointerId, grabY, start: event.clientY };
+        document.addEventListener('keydown', cancelOnEscape);
+      });
+
+      function cancelOnEscape(event) {
+        if (event.key === 'Escape') finishDrag(false);
+      }
+
+      function positionCard() {
+        const { card, y, grabY } = dragging;
+        // 用指针越过邻卡中线来换位，手机上长卡片拖到短卡片前也不用越出列表。
+        const pointer = y - list.getBoundingClientRect().top;
+        const before = Array.from(list.children).find(el =>
+          el !== card && pointer < el.offsetTop + el.offsetHeight / 2);
+        moveBefore(before || null);
+        card.style.transform = 'translateY(' + (pointer - grabY - card.offsetTop) + 'px)';
+      }
+
+      function dragFrame() {
+        if (!dragging?.active) return;
+        dragging.frame = null;
+        const { top, bottom } = panelEl.getBoundingClientRect();
+        const y = dragging.y;
+        const step = Math.max(-12, Math.min(12, Math.min(0, y - top - 36) + Math.max(0, y - bottom + 36)));
+        const scroll = panelEl.scrollTop;
+        if (step) panelEl.scrollTop += step;
+        positionCard();
+        if (scroll !== panelEl.scrollTop) dragging.frame = window.requestAnimationFrame(dragFrame);
+      }
+
+      list.addEventListener('pointermove', event => {
+        if (event.pointerId !== dragging?.id) return;
+        if (!dragging.active) {
+          if (Math.abs(event.clientY - dragging.start) < 4) return;
+          dragging.active = true;
+          shifts.get(dragging.card)?.cancel();
+          dragging.card.classList.add('is-dragging');
+        }
+        dragging.y = event.clientY;
+        if (dragging.frame == null) dragging.frame = window.requestAnimationFrame(dragFrame);
+      });
+
+      async function finishDrag(commit) {
+        if (!dragging) return;
+        const { card, next, id, active, frame } = dragging;
+        if (frame != null) window.cancelAnimationFrame(frame);
+        document.removeEventListener('keydown', cancelOnEscape);
+        if (list.hasPointerCapture(id)) list.releasePointerCapture(id);
+        if (active) {
+          const y = card.getBoundingClientRect().top;
+          if (!commit) moveBefore(next);
+          card.style.transform = '';
+          card.classList.remove('is-dragging');
+          slide(card, y - card.getBoundingClientRect().top);
+        }
+        dragging = null;
+        if (!commit || next === card.nextElementSibling) return;
+        savingOrder = true;
+        try {
+          await saveCurrentOrder();
+        } catch (err) {
+          list.insertBefore(card, next);
+          setMeta('队列顺序未保存：' + String(err));
+        } finally {
+          savingOrder = false;
+        }
+      }
+
+      list.addEventListener('pointerup', event => {
+        if (event.pointerId !== dragging?.id) return;
+        const rect = list.getBoundingClientRect();
+        const inside = event.clientX >= rect.left && event.clientX <= rect.right &&
+          event.clientY >= rect.top && event.clientY <= rect.bottom;
+        if (inside && dragging.active) {
+          dragging.y = event.clientY;
+          positionCard();
+        }
+        finishDrag(inside);
+      });
+      for (const type of ['pointercancel', 'lostpointercapture']) {
+        list.addEventListener(type, event => {
+          if (event.pointerId === dragging?.id) finishDrag(false);
+        });
+      }
+
       function setMeta(msg) {
         if (meta && msg) meta.textContent = msg;
       }
 
       async function openAddDrawer() {
-        reportsDrawerOpen = false;
-        if (reportsDrawer) reportsDrawer.hidden = true;
-        addDrawerOpen = !addDrawerOpen;
-        if (!addDrawerOpen) {
-          addDrawer.hidden = true;
-          return;
-        }
-        addDrawer.hidden = false;
+        reportsDrawer.hidden = true;
+        addDrawer.hidden = !addDrawer.hidden;
+        if (addDrawer.hidden) return;
         addDrawer.innerHTML = '<p class="muted">正在加载游戏清单…</p>';
         let catalog = [];
         let mcInfo = { configured: false, masked: '' };
@@ -170,7 +279,7 @@
               '<summary>可选：Mirror酱高速源 CDK（' + (mcInfo.configured ? '已配置 ' + escapeHtml(mcInfo.masked) : '未配置，默认走 GitHub Releases') + '）</summary>' +
               '<div class="game-mc-row">' +
                 '<input type="password" id="gameMcCdk" placeholder="填入 Mirror酱 CDK，留空保存可清除" />' +
-                '<button type="button" id="gameMcSave">保存 CDK</button>' +
+                '<button type="button" id="gameMcSave" data-feedback="save">保存 CDK</button>' +
               '</div>' +
               '<div class="game-drawer-hint" id="gameMcHint">CDK 单独存放在本机 secret.json，不会进入备份。</div>' +
             '</details>' +
@@ -288,6 +397,8 @@
           mcSave.disabled = true;
           try {
             const res = await gamesRequest('/api/games/mirrorchyan', { cdk: mcInput.value.trim() });
+            if (!res?.ok || res.error) throw new Error(res?.error || res?.message || '未能保存 CDK');
+            window.VeyraFeatures.feedback.saved(mcSave);
             mcHint.textContent = (res && res.message) || '已保存';
             mcInput.value = '';
           } catch (err) {
@@ -298,7 +409,6 @@
         };
 
         closeBtn.onclick = () => {
-          addDrawerOpen = false;
           addDrawer.hidden = true;
         };
 
@@ -332,7 +442,6 @@
               return;
             }
             setMeta(res.message || '操作已开始');
-            addDrawerOpen = false;
             addDrawer.hidden = true;
             await paint();
           } catch (err) {
@@ -343,30 +452,32 @@
         };
       }
 
-      async function openReportsDrawer(gameId) {
-        addDrawerOpen = false;
-        if (addDrawer) addDrawer.hidden = true;
-        if (reportsDrawerOpen && reportsFilterGame === (gameId || '')) {
-          reportsDrawerOpen = false;
+      async function openReportsDrawer(id = '') {
+        const gameId = String(id);
+        addDrawer.hidden = true;
+        if (!reportsDrawer.hidden && reportsDrawer.dataset.game === gameId) {
           reportsDrawer.hidden = true;
           return;
         }
-        reportsDrawerOpen = true;
-        reportsFilterGame = gameId || '';
+        reportsDrawer.dataset.game = gameId;
         reportsDrawer.hidden = false;
         reportsDrawer.innerHTML = '<p class="muted">正在加载最近 7 天战报…</p>';
 
-        let items = [];
+        const isCurrent = () => !reportsDrawer.hidden && reportsDrawer.dataset.game === gameId &&
+          panelEl.contains(reportsDrawer);
+        let items;
         try {
-          const q = reportsFilterGame ? '?game_id=' + encodeURIComponent(reportsFilterGame) : '';
+          const q = gameId ? '?game_id=' + encodeURIComponent(gameId) : '';
           const res = await gamesRequest('/api/games/reports' + q);
+          if (!isCurrent()) return;
           items = res.items || [];
         } catch (err) {
+          if (!isCurrent()) return;
           reportsDrawer.innerHTML = '<p class="muted">加载战报失败：' + escapeHtml(String(err)) + '</p>';
           return;
         }
 
-        const title = reportsFilterGame ? ('运行战报：' + reportsFilterGame) : '最近 7 天运行战报';
+        const title = gameId ? ('运行战报：' + gameId) : '最近 7 天运行战报';
         reportsDrawer.innerHTML =
           '<div class="game-drawer-head">' +
             '<strong>' + escapeHtml(title) + '</strong>' +
@@ -375,7 +486,6 @@
           '<div id="gameReportsBody"></div>';
 
         document.getElementById('gameReportsClose').onclick = () => {
-          reportsDrawerOpen = false;
           reportsDrawer.hidden = true;
         };
 
@@ -414,18 +524,21 @@
           };
         });
         const res = await gamesRequest('/api/games/queue/order', { items: payload });
-        if (res && res.ok) setMeta('队列顺序已保存');
+        if (!res?.ok) throw new Error(res?.error || res?.message || '保存失败');
+        setMeta('队列顺序已保存');
       }
 
-      async function paint() {
+      async function paint(savedId) {
+        const revision = orderRevision;
         let data;
         try {
           data = await gamesRequest('/api/games');
         } catch (err) {
+          if (dragging || revision !== orderRevision) return;
           list.innerHTML = '<p class="muted">读不到游戏列表：' + escapeHtml(String(err)) + '</p>';
           return;
         }
-        lastData = data;
+        if (dragging || revision !== orderRevision) return;
         const queue = data.queue || {};
         const managerItems = Array.isArray(data.manager)
           ? data.manager
@@ -462,17 +575,28 @@
         const pct = totalQueue > 0 ? Math.round((doneToday * 100) / totalQueue) : 0;
 
         const autoCleanup = queue.auto_cleanup !== false;
-        progressRow.innerHTML =
-          '<span class="muted">今日日常 ' + doneToday + '/' + totalQueue +
-          ' · 业务日 ' + escapeHtml(queue.business_date || '') +
-          '（' + String(queue.reset_hour ?? 5).padStart(2, '0') + ':00 刷新）</span>' +
-          '<label class="game-queue-toggle" title="每款日常跑完、失败或超时后自动关闭脚本界面、对应游戏进程，队列末尾按需关闭模拟器">' +
-            '<input type="checkbox" id="gameAutoCleanup"' + (autoCleanup ? ' checked' : '') + ' />' +
-            '<span>跑完自动关脚本和游戏</span>' +
-          '</label>' +
-          '<div class="game-progress-bar"><div class="game-progress-fill" style="width:' + pct + '%"></div></div>';
+        // 轮询只更新内容，保留拨杆焦点、进度过渡和流光的播放位置。
+        if (!progressRow.querySelector('.game-progress-bar')) {
+          progressRow.innerHTML =
+            '<span class="muted"></span>' +
+            '<label class="game-queue-toggle" title="每款日常跑完、失败或超时后自动关闭脚本界面、对应游戏进程，队列末尾按需关闭模拟器">' +
+              '<input type="checkbox" id="gameAutoCleanup" />' +
+              '<span>跑完自动关脚本和游戏</span>' +
+            '</label>' +
+            '<div class="game-progress-bar" role="progressbar" aria-label="今日日常">' +
+              '<div class="game-progress-fill"></div></div>';
+        }
+        progressRow.querySelector('.muted').textContent = '今日日常 ' + doneToday + '/' + totalQueue +
+          ' · 业务日 ' + (queue.business_date || '') +
+          '（' + String(queue.reset_hour ?? 5).padStart(2, '0') + ':00 刷新）';
+        const progress = progressRow.querySelector('.game-progress-bar');
+        const percent = Math.min(100, Math.max(0, pct));
+        progress.classList.toggle('is-running', Boolean(queue.running || data.running));
+        progress.setAttribute('aria-valuenow', String(percent));
+        progress.querySelector('.game-progress-fill').style.transform = 'scaleX(' + percent / 100 + ')';
         const autoCleanupBox = progressRow.querySelector('#gameAutoCleanup');
         if (autoCleanupBox) {
+          if (!autoCleanupBox.disabled) autoCleanupBox.checked = autoCleanup;
           autoCleanupBox.onchange = async () => {
             autoCleanupBox.disabled = true;
             try {
@@ -591,7 +715,7 @@
         const repBtn = document.createElement('button');
         repBtn.type = 'button';
         repBtn.textContent = '战报';
-        repBtn.onclick = () => openReportsDrawer('');
+        repBtn.onclick = () => openReportsDrawer();
 
         headActions.append(addBtn, scanBtn, checkUpdBtn, repBtn);
 
@@ -661,34 +785,12 @@
         );
 
         list.innerHTML = '';
-        let draggedCard = null;
 
         managerItems.forEach((item) => {
           const card = document.createElement('div');
           card.className = 'form-card game-card';
           card.dataset.id = item.id;
           card.dataset.name = item.ext_name || item.id;
-          card.draggable = true;
-
-          card.addEventListener('dragstart', (ev) => {
-            isDragging = true;
-            draggedCard = card;
-            card.classList.add('is-dragging');
-            if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
-          });
-          card.addEventListener('dragover', (ev) => {
-            ev.preventDefault();
-            if (!draggedCard || draggedCard === card) return;
-            const rect = card.getBoundingClientRect();
-            const after = (ev.clientY - rect.top) > rect.height / 2;
-            list.insertBefore(draggedCard, after ? card.nextSibling : card);
-          });
-          card.addEventListener('dragend', async () => {
-            card.classList.remove('is-dragging');
-            draggedCard = null;
-            isDragging = false;
-            await saveCurrentOrder();
-          });
 
           const stMeta = STATUS_LABELS[item.status] || { text: item.status || '未知', cls: 'idle' };
           const modeLabel = MODE_LABELS[item.mode] || item.mode;
@@ -719,8 +821,13 @@
           qChk.className = 'game-queue-chk';
           qChk.checked = !!item.in_queue;
           qChk.onchange = async () => {
-            await saveCurrentOrder();
-            await paint();
+            try {
+              await saveCurrentOrder();
+              await paint();
+            } catch (err) {
+              qChk.checked = !qChk.checked;
+              setMeta('队列设置未保存：' + String(err));
+            }
           };
           qLabel.append(qChk);
 
@@ -955,6 +1062,7 @@
             const save = document.createElement('button');
             save.type = 'button';
             save.className = 'primary';
+            save.dataset.feedback = 'save';
             save.textContent = '保存参数';
             save.onclick = async () => {
               const values = {};
@@ -973,7 +1081,7 @@
                   throw new Error(rdata.error || ('保存失败（' + resp.status + '）'));
                 }
                 setMeta('参数已保存');
-                await paint();
+                await paint(item.id);
               } catch (err) {
                 setMeta('没存上：' + String(err));
                 save.disabled = false;
@@ -985,13 +1093,14 @@
           }
 
           list.append(card);
+          if (savedId === item.id) window.VeyraFeatures.feedback.saved(card.querySelector('[data-feedback="save"]'));
         });
       }
 
       await paint();
       stopGamesPoll();
       gamesTimer = setInterval(() => {
-        if (isDragging || addDrawerOpen || reportsDrawerOpen) return;
+        if (dragging || savingOrder || !addDrawer.hidden || !reportsDrawer.hidden) return;
         if (list.querySelector('.game-config[open]')) return;
         paint();
       }, 2000);

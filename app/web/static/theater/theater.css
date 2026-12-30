@@ -177,8 +177,8 @@
     background: var(--panel-hover);
   }
 
-  /* 剧场对话页（panel 带 panel-theater-stage）时藏掉外层 header，避免双层顶栏 */
-  .app:has(> #panel.panel-theater-stage) > header {
+  /* 仅舞台已经提供抽屉按钮时隐藏外层顶栏，空舞台和加载失败时保留导航。 */
+  .app:has(> #panel.panel-theater-stage .th-rail-toggle) > header {
     display: none !important;
   }
 }
@@ -328,11 +328,6 @@ body.mode-theater .app > header {
   border-radius: var(--r-lg);
   padding: 32px 28px;
   box-shadow: var(--shadow-card);
-}
-
-.th-empty-icon {
-  font-size: 36px;
-  margin-bottom: 10px;
 }
 
 .th-empty-card h2 {

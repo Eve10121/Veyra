@@ -8,7 +8,7 @@
     // 「扩展」页每张卡片里设置区的展开状态（重绘后要保住，见 renderExtensions）
     const openExtConfig = new Set();
 
-    async function renderExtensions() {
+    async function renderExtensions(savedName) {
       panelEl.innerHTML =
         '<h2>扩展</h2>' +
         '<div class="ext-tabs">' +
@@ -46,7 +46,7 @@
               '<label class="mcp-wide">环境变量 JSON<textarea id="mcpEnv" rows="2" placeholder="{&quot;TOKEN&quot;: &quot;${MCP_TOKEN}&quot;}" ></textarea></label>' +
               '<label class="mcp-wide">Headers JSON<textarea id="mcpHeaders" rows="2" placeholder="{&quot;Authorization&quot;: &quot;Bearer ${MCP_TOKEN}&quot;}" ></textarea></label>' +
             '</div>' +
-            '<div class="row mcp-actions"><button type="button" class="primary" id="mcpSave">保存服务</button><span class="status" id="mcpStatus"></span></div>' +
+            '<div class="row mcp-actions"><button type="button" class="primary" id="mcpSave" data-feedback="save">保存服务</button><span class="status" id="mcpStatus"></span></div>' +
             '<details class="mcp-import"><summary>从 mcpServers JSON 导入</summary>' +
               '<textarea id="mcpJson" rows="6" placeholder=\'{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/Notes"]}}}\'></textarea>' +
               '<div class="row"><button type="button" id="mcpImport">导入 JSON</button></div>' +
@@ -72,20 +72,24 @@
         btn.onclick = () => fillMcpTemplate(btn.dataset.mcpTemplate);
       });
 
+      const list = document.getElementById('extList');
       let data = null;
       try {
-        data = await (await fetch('/api/extensions')).json();
+        const response = await fetch('/api/extensions');
+        data = await response.json();
+        if (!response.ok || !Array.isArray(data?.items)) {
+          throw new Error(data?.error || '扩展列表暂时不可用，请稍后重试');
+        }
       } catch (err) {
-        document.getElementById('extList').innerHTML =
-          '<p class="muted">读不到扩展：' + escapeHtml(String(err)) + '</p>';
+        list.innerHTML = '<p class="status bad" role="alert">读不到扩展：' + escapeHtml(err.message || String(err)) + '</p>';
         return;
       }
-      document.getElementById('extDir').textContent = '扩展目录：' + data.dir;
+      if (list !== document.getElementById('extList')) return;
+      document.getElementById('extDir').textContent = data.dir ? '扩展目录：' + data.dir : '';
       const example = document.getElementById('extExample');
       if (example && data.manifest_example) {
         example.textContent = JSON.stringify(data.manifest_example, null, 2);
       }
-      const list = document.getElementById('extList');
       if (!data.items.length) {
         list.innerHTML = '<p class="muted">还没有扩展。把 examples\\extensions\\hello 复制到 data\\extensions\\ 试试。</p>';
         return;
@@ -225,6 +229,7 @@
           const save = document.createElement('button');
           save.type = 'button';
           save.className = 'primary';
+          save.dataset.feedback = 'save';
           save.textContent = '保存配置';
           save.onclick = async () => {
             const values = {};
@@ -240,7 +245,7 @@
               });
               const result = await resp.json().catch(() => ({}));
               if (!resp.ok || result.error) throw new Error(result.error || `失败（${resp.status}）`);
-              renderExtensions();
+              await renderExtensions(item.name);
             } catch (err) {
               save.disabled = false;
               const tip = document.createElement('div');
@@ -255,6 +260,7 @@
         }
 
         list.append(card);
+        if (savedName === item.name) window.VeyraFeatures.feedback.saved(card.querySelector('[data-feedback="save"]'));
       });
     }
 
@@ -379,6 +385,7 @@
         if (!resp.ok || !result.ok) throw new Error(result.error || ('HTTP ' + resp.status));
         if (status) {
           status.className = 'status good';
+          window.VeyraFeatures.feedback.saved(btn);
           status.textContent = '已保存。点卡片上的「测试连接」拉取工具。';
         }
         await renderMcp();

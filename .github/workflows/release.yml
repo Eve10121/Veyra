@@ -31,6 +31,12 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
+      - name: Build bundled UI components
+        working-directory: tools/ui-components
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build
+
       - name: Sync shared theater assets into mobile/www/theater
         run: python -c "import shutil; shutil.copytree('app/web/static/theater', 'mobile/www/theater', dirs_exist_ok=True)"
 
@@ -113,6 +119,12 @@ jobs:
         with:
           distribution: "temurin"
           java-version: "21"
+
+      - name: Build bundled UI components
+        working-directory: tools/ui-components
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build
 
       - name: Sync shared theater assets into mobile/www/theater
         run: |

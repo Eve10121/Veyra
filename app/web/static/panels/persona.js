@@ -59,7 +59,7 @@
             '<textarea id="pText" spellcheck="false" placeholder="这里是她的系统提示 / 人设……"></textarea>' +
             '<div class="ps-actions">' +
               '<div class="ps-actions-left">' +
-                '<button type="button" class="primary" id="pSave">保存并生效</button>' +
+                '<button type="button" class="primary" id="pSave" data-feedback="save">保存并生效</button>' +
                 '<button type="button" id="pGlobal">设为全局默认</button>' +
                 '<button type="button" id="pReset">恢复全局默认</button>' +
               '</div>' +
@@ -492,6 +492,7 @@
           hasOwn = true;
           syncEditorState();
           refreshMeta();
+          window.VeyraFeatures.feedback.saved(pSave);
           pStatus('已保存并生效', 'good');
         } catch (err) {
           pStatus('保存失败：' + err, 'bad');

@@ -881,6 +881,7 @@ function createMiniEnv(fetchHandler) {
   sandbox.UiUtils = UiUtils;
 
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features/action-feedback.js'), 'utf8'), sandbox);
   const panelFiles = fs.readdirSync(PANELS_DIR).filter((f) => f.endsWith('.js')).sort();
   for (const file of panelFiles) {
     vm.runInContext(
@@ -1134,6 +1135,8 @@ function makeMockBackend() {
     ] } });
     if (['/api/tasks/a/runs/r/retry', '/api/tasks/b/runs/s/stop', '/api/tasks/c/runs/t/review'].includes(u)) return reply({ ok: true });
     if (u === '/api/games') return reply(state.games);
+    if (u.startsWith('/api/games/reports')) return reply({ items: [] });
+    if (u === '/api/games/queue/order') return reply({ ok: true });
     if (u === '/api/games/stop') {
       state.games.running = false;
       state.games.items[0].running = false;
@@ -1256,6 +1259,104 @@ function buildCtx(env, backend) {
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function testAttachments(ok) {
+  const pending = [];
+  const env = createMiniEnv(() => { throw new Error('must not send while reading'); });
+  const { doc, win, sandbox } = env;
+  try {
+    env.panelEl.innerHTML = '<div class="app"><footer><textarea></textarea><button></button>' +
+      '<div id="attachPreview"></div><div id="attachStatus"></div></footer></div>' +
+      '<div id="attachSheet" hidden><button class="sheet-item">照片</button><button id="attachCancel">取消</button></div>';
+    sandbox.FileReader = class {
+      readAsDataURL(file) { pending.push([this, file]); }
+    };
+    vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features/composer.js'), 'utf8'), sandbox);
+    const footer = doc.querySelector('footer');
+    const input = doc.querySelector('textarea');
+    const status = doc.getElementById('attachStatus');
+    const attachSheet = doc.getElementById('attachSheet');
+    const attachBtn = footer.querySelector('button');
+    const fileInput = doc.createElement('input');
+    const docInput = doc.createElement('input');
+    const picked = [];
+    fileInput.addEventListener('click', () => picked.push('image'));
+    docInput.addEventListener('click', () => picked.push('doc'));
+    const composer = win.VeyraFeatures.composer({ footer, input, attachBtn, attachSheet, fileInput, docInput, sendBtn: footer.querySelector('button'), getBusy: () => false });
+    attachBtn.click();
+    ok(!attachSheet.hidden && composer.closeSheet() && attachSheet.hidden, 'back closes the attachment sheet');
+    ok(!composer.closeSheet(), 'closed sheet does not consume the next back action');
+    let picker;
+    win.VeyraControls = {
+      openAttachments(origin, choose) { picker = { origin, choose }; },
+      closeAttachments() { const open = !!picker; picker = null; return open; },
+    };
+    attachBtn.click();
+    ok(attachSheet.hidden && picker.origin === attachBtn, 'enhanced picker receives the trigger without opening a second sheet');
+    picker.choose('image');
+    ok(composer.closeSheet() && !composer.closeSheet(), 'enhanced picker only consumes one back action');
+    attachBtn.click();
+    picker.choose('doc');
+    composer.closeSheet();
+    ok(picked.join() === 'image,doc', 'enhanced choices click only the matching native file input');
+    delete win.VeyraControls;
+    const photo = { name: 'photo.png', type: 'image/png', size: 300 };
+    const file = { name: 'Notes.PDF', type: 'application/pdf', size: 400 };
+    const drop = new sandbox.Event('drop', { bubbles: true, cancelable: true });
+    drop.dataTransfer = { types: ['Files'], files: [photo, file] };
+    footer.dispatchEvent(drop);
+    ok(pending.length === 2, 'mixed drop reads both files');
+    composer.addImageFiles([photo, photo, photo]);
+    ok(pending.length === 4 && status.textContent.includes('4'), 'reservations cap parallel reads');
+    input.value = '草稿';
+    await composer.send();
+    ok(input.value === '草稿', 'send during reads preserves draft');
+    pending.forEach(([reader, data], i) => {
+      reader.result = i === 3 ? null : 'data:' + data.type + ';base64,QQ==';
+      reader.onloadend();
+    });
+    ok(doc.querySelectorAll('.attach-item').length === 2 && doc.querySelector('.attach-doc-name').textContent === file.name,
+      'ready attachments render correct previews');
+    ok(status.textContent.includes('失败'), 'reader failure is visible');
+    composer.addDocFiles([{ ...file, size: 21 * 1024 ** 2 }]);
+    ok(status.textContent.includes('20 MB'), 'oversize doc rejected');
+    composer.addImageFiles([{ ...photo, size: 6 * 1024 ** 2 }]);
+    ok(status.textContent.includes('5 MB'), 'oversize image rejected');
+    const paste = new sandbox.Event('paste', { cancelable: true });
+    paste.clipboardData = { files: [file] };
+    input.dispatchEvent(paste);
+    ok(pending.length === 5, 'failed reads release quota for pasted document');
+  } finally { env.cleanupTimers(); }
+}
+
+function testQuickSearch(ok) {
+  const env = createMiniEnv();
+  const { win, doc, sandbox } = env;
+  try {
+    const html = fs.readFileSync(path.join(STATIC_DIR, '..', 'chat.html'), 'utf8');
+    env.panelEl.innerHTML = html.match(/<div class="brand">[\s\S]*?<\/div>/)[0];
+    const trigger = doc.getElementById('quickOpen');
+    trigger.isConnected = true;
+    win.navigator.platform = 'Win32';
+    vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'theater/interface.js'), 'utf8'), sandbox);
+    let shown;
+    const search = win.VeyraInterface.mount({ current: () => 'chat', navigate() {} });
+    ok(!html.includes('sceneToggle'), 'theme selection stays in appearance');
+    const dialog = doc.querySelector('.quick-dialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    ok(trigger.querySelector('svg') && !trigger.textContent.trim(), 'brand search uses only an icon');
+    ok(trigger.getAttribute('aria-label') === '快速查找' && trigger.getAttribute('aria-keyshortcuts') === 'Control+K',
+      'compact search exposes its label and shortcut');
+    trigger.focus();
+    trigger.onclick();
+    ok(dialog.open && doc.activeElement === dialog.querySelector('input'), 'search works without the optional bundle');
+    ok(search.close() && doc.activeElement === trigger, 'closing search returns focus to the icon');
+    win.VeyraControls = { revealSearch(el) { shown = el; } };
+    trigger.onclick();
+    ok(shown === dialog && dialog.open, 'enhancement receives the open dialog');
+  } finally { env.cleanupTimers(); }
+}
 
 async function testVoiceCall(ok) {
   const sent = [], played = [];
@@ -1405,6 +1506,45 @@ async function testVoiceCall(ok) {
   }
 }
 
+async function testCompanionFeedback(ok) {
+  const env = createMiniEnv();
+  const { doc, win, sandbox } = env;
+  const timers = new Map();
+  let nextTimer = 0;
+  sandbox.setTimeout = (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; };
+  sandbox.clearTimeout = id => timers.delete(id);
+  vm.runInContext(fs.readFileSync(path.join(STATIC_DIR, 'features/msg-actions.js'), 'utf8'), sandbox);
+  const log = doc.createElement('div');
+  doc.body.appendChild(log);
+  log.innerHTML = '<div class="row bot"><button class="turn-copy">复制</button>' +
+    '<div class="md-code-wrap"><button class="md-copy">复制</button>' +
+    '<pre class="md-code"><code>let n = 3</code></pre></div></div>';
+  const { feedback, msgActions } = win.VeyraFeatures;
+  msgActions({ log });
+  feedback.messageText.set(log.firstElementChild, '**消息原文**');
+  const message = log.querySelector('.turn-copy');
+  const code = log.querySelector('.md-copy');
+  const writes = [];
+  win.navigator.clipboard.writeText = async value => writes.push(value);
+  message.click();
+  await flush();
+  ok(writes[0] === '**消息原文**' && message.dataset.result === 'done', 'message copy uses the original text');
+  message.click();
+  await flush();
+  ok(timers.size === 1 && timers.get(nextTimer).ms === 1400, 'repeated clicks restart the single feedback timer');
+  timers.get(nextTimer).fn();
+  ok(!message.dataset.result && message.textContent === '复制' && !message.getAttribute('aria-label'),
+    'feedback restores the original accessible name after 1.4 seconds');
+  code.click();
+  await flush();
+  ok(writes.at(-1) === 'let n = 3' && code.dataset.result === 'done', 'code copy excludes headings and button labels');
+  win.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  code.click();
+  await flush();
+  ok(code.dataset.result === 'failed' && code.getAttribute('aria-label') === '复制失败', 'denied clipboard never shows success');
+  env.cleanupTimers();
+}
+
 async function runAllPanelTests() {
   let checks = 0;
   const ok = (cond, msg) => {
@@ -1418,6 +1558,9 @@ async function runAllPanelTests() {
   const P = env.win.VeyraPanels;
 
   try {
+    await testAttachments(ok);
+    await testCompanionFeedback(ok);
+    testQuickSearch(ok);
     await testVoiceCall(ok);
     // 1. start panel: render providers, toggle manual URL, switch proxy mode, save config
     const renderStart = P.start(ctx);
@@ -1460,6 +1603,7 @@ async function runAllPanelTests() {
     doc.getElementById('hbSave').click();
     await flush();
     ok(events.some((e) => e.type === 'saveUi' && e.patch.bot_nickname === '小维'), 'habits save persists bot_nickname');
+    ok(doc.getElementById('hbSave').dataset.result === 'done', 'successful preferences save shows a checkmark');
     doc.querySelector('[data-hbtab="schedules"]').click();
     await flush();
     const schedules = doc.getElementById('scList').textContent;
@@ -1477,9 +1621,63 @@ async function runAllPanelTests() {
     await flush();
     const themeCards = doc.querySelectorAll('#themeSectionLight .theme-card');
     ok(themeCards.length === 2, 'appearance renders theme cards');
+    ok(doc.querySelectorAll('.pv-window').length === 1 && doc.querySelector('.ap-preview .pv-window'),
+      'appearance shares one pinned preview across theme, bubble and background controls');
+    const bubbleField = doc.querySelector('.bubble-field');
+    const bubbleModes = doc.getElementById('bubbleStyles');
+    for (const mode of ['solid', 'gradient', 'accent']) {
+      const button = bubbleModes.querySelector('[data-style="' + mode + '"]');
+      button.click();
+      await flush();
+      ok(button.getAttribute('aria-pressed') === 'true' &&
+        bubbleField.classList.contains('solid') === (mode === 'solid') &&
+        bubbleField.classList.contains('gradient') === (mode === 'gradient'),
+        'bubble editor switches in place for ' + mode);
+    }
+    const setField = (id, value, type = 'change') => {
+      const input = doc.getElementById(id);
+      input.value = value;
+      input.dispatchEvent(new env.sandbox.Event(type, { bubbles: true }));
+    };
+    const saves = () => events.filter(e => e.type === 'saveUi');
+    const beforePreview = saves().length;
+    setField('appearanceAccent', '#5489ac', 'input');
+    ok(doc.getElementById('appearanceAccentHex').value === '#5489ac' && saves().length === beforePreview,
+      'color drag previews without saving');
+    setField('appearanceAccent', '#5489ac');
+    ok(saves().at(-1).patch.theme_accent === '#5489ac', 'accent commits at change');
+    bubbleModes.querySelector('[data-style="solid"]').click();
+    setField('bubbleColorHex', '#ABC');
+    ok(saves().at(-1).patch.bubble_color === '#aabbcc' && saves().at(-1).patch.bubble_style === 'solid',
+      'bubble hex input commits only bubble preferences');
+    const prevCount = saves().length;
+    setField('bgColorHex', 'invalid');
+    ok(saves().length === prevCount && doc.getElementById('appearanceStatus').textContent.includes('色号'),
+      'invalid background color is not saved');
+    setField('bgColorHex', '#fe4321');
+    ok(saves().at(-1).patch.chat_bg_color === '#fe4321' && !('bubble_color' in saves().at(-1).patch),
+      'background uses its own color key');
+    bubbleModes.querySelector('[data-style="gradient"]').click();
+    doc.getElementById('bgStyles').querySelector('[data-bg="gradient"]').click();
+    const handles = doc.querySelectorAll('.grad-stop');
+    for (const [id, key, value] of [['gradAngle', 'bubble_angle', '225'], ['bgAngle', 'chat_bg_angle', '95']]) {
+      setField(id, value, 'input');
+      setField(id, value);
+      ok(saves().at(-1).patch[key] === Number(value) && doc.getElementById(id + 'Out').textContent === value + '°',
+        'angle change updates its own editor ' + key);
+    }
+    ok(handles.length >= 4 && handles.every(handle => env.panelEl.contains(handle)),
+      'changing angles preserves the color stops of both gradients');
+    ok(doc.querySelectorAll('#themeSectionLight .theme-card')[1] === themeCards[1],
+      'appearance repaints preserve theme button identity');
     themeCards[1].click();
     await flush();
     ok(events.some((e) => e.type === 'saveUi' && e.patch.theme_light === 'canopy'), 'appearance theme click saves theme_light');
+    doc.getElementById('resetChatBg').click();
+    await flush();
+    const cleared = events.filter(e => e.type === 'saveUi').pop().patch;
+    ok(cleared.chat_bg_style === '' && cleared.chat_texture === '', 'reset clears chat background and texture');
+    ok(!('theme_light' in cleared) && !('bubble_style' in cleared), 'background reset preserves palette and bubbles');
 
     // 5. voice panel: switch voice subtab & toggle autoSend
     const renderVoice = P.voice(ctx);
@@ -1527,20 +1725,98 @@ async function runAllPanelTests() {
     await flush();
     const usageRow = doc.querySelector('.usage-model');
     ok(Boolean(usageRow), 'usage renders model breakdown row');
-    usageRow.click();
+    const point = doc.querySelector('.usage-point');
+    ok(point && point.getAttribute('aria-label').includes('2026-12-02'), 'daily usage is accessible without hovering');
+    point.click();
+    ok(doc.querySelector('.usage-day').textContent.includes('1600 tokens'), 'daily detail combines input and output');
+    doc.querySelector('[data-metric="tokens"]').click();
+    ok(doc.querySelector('[data-metric="tokens"]').getAttribute('aria-pressed') === 'true', 'token trend selected');
+    doc.querySelector('.usage-model').click();
+    ok(doc.querySelector('.usage-scope').textContent === 'deepseek-flash', 'usage chart follows selected model');
     ok(env.panelEl.textContent.includes('deepseek-flash'), 'usage model click keeps model visible');
+    const oldRequest = renderUsage();
+    env.panelEl.innerHTML = '<h2>其他页面</h2>';
+    await oldRequest;
+    ok(env.panelEl.textContent === '其他页面', 'late usage response cannot replace another page');
 
     // 7. games panel: renders game card, clicks stop all button, stops polling cleanly
     const gamesPanel = P.games(ctx);
     await gamesPanel.render();
     await flush();
     ok(doc.querySelectorAll('.game-card').length === 1, 'games renders game card');
+    const reports = doc.getElementById('gameReportsDrawer');
+    const allReports = doc.getElementById('gameHeadActions').querySelectorAll('button').find(b => b.textContent === '战报');
+    const cardReports = doc.querySelector('.game-card-actions').querySelectorAll('button').find(b => b.textContent === '战报');
+    allReports.click();
+    cardReports.click();
+    await flush();
+    ok(!reports.hidden && reports.textContent.includes('运行战报：maa'), 'switching report scope keeps the selected game');
+    cardReports.click();
+    ok(reports.hidden, 'repeating same report scope closes the drawer');
+    allReports.click();
+    await flush();
+    ok(!reports.hidden && reports.textContent.includes('最近 7 天运行战报'), 'global reports reopen after per-card reports');
+    doc.getElementById('gameReportsClose').click();
+    const queueProgress = doc.querySelector('.game-progress-bar');
+    ok(queueProgress.classList.contains('is-running'), 'queue shimmer starts while a game runs at zero percent');
     const stopAll = doc.getElementById('gameStopAll');
     ok(Boolean(stopAll), 'games renders stop-all button when running');
     stopAll.click();
     await flush();
     ok(backend.calls.some((c) => c.url === '/api/games/stop' && c.method === 'POST'), 'games stop-all posts /api/games/stop');
+    ok(doc.querySelector('.game-progress-bar') === queueProgress && !queueProgress.classList.contains('is-running'),
+      'progress element survives repaint and stops shimmering while idle');
     gamesPanel.stopPoll();
+    backend.state.games.items.push({ name: 'm7a', running: false });
+    backend.state.games.queue = { done_today: 1, total_in_queue: 2, running: true };
+    await gamesPanel.render();
+    gamesPanel.stopPoll();
+    const list = doc.getElementById('gameList');
+    const [firstGame, secondGame] = list.children;
+    const moves = [];
+    for (const card of list.children) {
+      card.offsetHeight = 120;
+      Object.defineProperty(card, 'offsetTop', { get: () => list.children.indexOf(card) * 120 });
+      card.getBoundingClientRect = () => ({ top: card.offsetTop, height: 120 });
+      card.animate = frames => { moves.push([card.dataset.id, frames]); return { cancel() {} }; };
+    }
+    let capture = null;
+    list.setPointerCapture = id => { capture = id; };
+    list.hasPointerCapture = id => capture === id;
+    list.releasePointerCapture = () => { capture = null; };
+    list.getBoundingClientRect = () => ({ left: 0, right: 360, top: 0, bottom: 240 });
+    env.panelEl.getBoundingClientRect = () => ({ top: 0, bottom: 600 });
+    const handle = firstGame.querySelector('.game-drag-handle');
+    const drag = (type, clientY, pointerId = 1) => (type === 'pointerdown' ? handle : list).dispatchEvent(Object.assign(
+      new env.sandbox.Event(type, { bubbles: true, cancelable: true }),
+      { clientY, clientX: 18, pointerType: 'touch', pointerId, isPrimary: true, button: 0 }));
+    const orders = () => backend.calls.filter(c => c.url === '/api/games/queue/order');
+    drag('pointerdown', 15);
+    drag('pointermove', 222, 2);
+    ok(capture === 1 && list.firstElementChild === firstGame, 'only the captured pointer can move cards');
+    drag('pointermove', 222);
+    ok(list.firstElementChild === secondGame && moves[0][0] === 'm7a' &&
+      moves[0][1][0].transform === 'translateY(120px)', 'neighbor slides from the previous position');
+    drag('pointercancel', 0);
+    ok(capture === null && list.firstElementChild === firstGame && !orders().length, 'cancelled sort restores original order without saving');
+    drag('pointerdown', 15);
+    drag('pointermove', 212);
+    drag('pointerup', 255);
+    ok(list.firstElementChild === firstGame && !orders().length, 'release outside the queue cancels sorting');
+    drag('pointerdown', 15);
+    drag('pointermove', 212);
+    drag('pointerup', 198);
+    await flush();
+    ok(orders().length === 1 && orders()[0].body.items.map(item => item.id).join() === 'm7a,maa',
+      'accepted drop commits the visible queue order once');
+    firstGame.offsetHeight = 210;
+    drag('pointerdown', 135);
+    drag('pointermove', 42);
+    ok(list.firstElementChild === firstGame, 'a tall card can move above a shorter first card without leaving the list');
+    drag('lostpointercapture', 42);
+    ok(list.firstElementChild === secondGame && orders().length === 1, 'lost capture restores the saved order');
+    ok(doc.querySelector('.game-progress-bar').getAttribute('aria-valuenow') === '50',
+      'game progress reflects the new completed count');
 
     const tasks = P.tasks(ctx);
     await tasks.render();
@@ -1707,6 +1983,12 @@ async function runAllPanelTests() {
     ok(bar.dataset.taskId === '43' && bar.querySelector('.bg-task-stage').textContent === '执行中', 'worker progress still renders');
     handleBgTaskEvent({ action: 'finished', task: { task_id: '43' } });
     ok(bar.classList.contains('is-leaving'), 'finished task leaves chat bar');
+    const matchMedia = env.win.matchMedia;
+    env.win.matchMedia = query => ({ matches: query.includes('reduced-motion') });
+    handleBgTaskEvent({ action: 'started', task });
+    handleBgTaskEvent({ action: 'finished', task });
+    ok(bar.hidden && !bar.classList.contains('is-leaving'), 'reduced motion dismisses the task bar immediately');
+    env.win.matchMedia = matchMedia;
 
     // 8. extensions panel: renders card & toggles enabled state
     const renderExtensions = P.extensions(ctx);
@@ -1717,6 +1999,11 @@ async function runAllPanelTests() {
     toggleBtn.click();
     await flush();
     ok(backend.calls.some((c) => c.url === '/api/extensions/toggle' && c.method === 'POST'), 'extensions click posts toggle');
+    const savedExtensions = backend.state.extensions;
+    backend.state.extensions = null;
+    await renderExtensions();
+    ok(doc.getElementById('extList').textContent.includes('暂时不可用'), 'malformed extension list reports a recoverable error');
+    backend.state.extensions = savedExtensions;
 
     // 9. settings panel: renders cache stats & clears image cache
     const renderSettings = P.settings(ctx);
@@ -1828,6 +2115,11 @@ async function runAllPanelTests() {
 
     // 12. sessions panel: opens new session form & submits /api/sessions/new
     const renderSessions = P.sessions(ctx);
+    const savedSessions = backend.state.sessions;
+    backend.state.sessions = [];
+    await renderSessions();
+    ok(doc.getElementById('sList').textContent.includes('新建会话'), 'empty sessions explain the next step');
+    backend.state.sessions = savedSessions;
     await renderSessions();
     await flush();
     doc.getElementById('sNew').click();

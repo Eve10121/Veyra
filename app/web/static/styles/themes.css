@@ -3,91 +3,6 @@
    —— 预设只改「主色系」，背景/文字仍是浅色板；自定义主色直接压上去
    ════════════════════════════════════════════════════════════════ */
 
-:root[data-theme="sea"] {
-  --accent: #3b6ef6;
-  --accent-bright: #5583ff;
-  --accent-2: #6366f1;
-  --accent-glow: rgba(59, 110, 246, 0.18);
-}
-
-:root[data-theme="mint"] {
-  --accent: #10b981;
-  --accent-bright: #34d399;
-  --accent-2: #0ea5e9;
-  --accent-glow: rgba(16, 185, 129, 0.18);
-}
-
-:root[data-theme="amber"] {
-  --accent: #d97706;
-  --accent-bright: #f59e0b;
-  --accent-2: #ef4444;
-  --accent-glow: rgba(217, 119, 6, 0.18);
-}
-
-:root[data-theme="violet"] {
-  --accent: #8b5cf6;
-  --accent-bright: #a78bfa;
-  --accent-2: #6366f1;
-  --accent-glow: rgba(139, 92, 246, 0.18);
-}
-
-:root[data-theme="mono"] {
-  --accent: #111827;
-  --accent-bright: #374151;
-  --accent-2: #4b5563;
-  --accent-glow: rgba(17, 24, 39, 0.14);
-}
-
-/* 配色卡片 */
-.theme-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 2px 0 12px;
-}
-
-.panel .theme-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 154px;
-  min-height: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  text-align: left;
-}
-
-.panel .theme-card:hover {
-  border-color: rgba(17, 24, 39, 0.18);
-  background: var(--panel);
-}
-
-.panel .theme-card.on {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-glow);
-}
-
-.theme-card .name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.theme-card .sw {
-  display: flex;
-  height: 14px;
-  border-radius: 6px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-}
-
-.theme-card .sw i {
-  flex: 1;
-  display: block;
-}
-
 /* 取色器 */
 .panel input[type="color"] {
   appearance: none;
@@ -146,9 +61,6 @@
 
 /* 外观页顶部的迷你聊天窗预览（2026-11-28）：全部用主题变量画，改哪个都实时跟着变 */
 .pv-window {
-  position: sticky;
-  top: 0;
-  z-index: 20;
   display: flex;
   /* 面板是 flex 列，不写 flex:none 会被当成可压缩项压成 0 高（2026-11-28 踩到） */
   flex: none;
@@ -231,7 +143,7 @@
 }
 .pv-row.user .pv-bubble {
   background: var(--user);
-  color: var(--on-user, var(--user-ink));
+  color: var(--on-user, var(--on-accent));
   border-bottom-right-radius: 4px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
 }
@@ -260,12 +172,15 @@
   gap: 10px;
   margin: 2px 0 16px;
 }
+/* 标签和模式选择占第一行，两个编辑器共用第二行，切换时不挤动首行。 */
 .bubble-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  display: contents;
+}
+.bubble-controls > * {
+  justify-self: end;
+}
+.bubble-controls > :is(.accent-row, .grad-editor) {
+  grid-column: 1 / -1;
 }
 .bubble-styles {
   display: inline-flex;
@@ -289,11 +204,6 @@
   color: var(--text);
   box-shadow: var(--shadow-sm);
 }
-/* 「跟主题」时颜色控件不生效，视觉上压暗 */
-.bubble-field.muted .accent-row {
-  opacity: 0.45;
-  pointer-events: none;
-}
 /* 气泡控件按样式切换：跟主题什么都不显示、单色只显示颜色、渐变显示编辑器 */
 .bubble-field .accent-row {
   display: none;
@@ -306,13 +216,11 @@
 }
 .bubble-field.gradient .grad-editor {
   display: block;
-  flex-basis: 100%;
 }
 .grad-editor {
   position: relative;
   width: 100%;
   max-width: 420px;
-  margin-top: 8px;
 }
 .grad-bar {
   height: 26px;
@@ -354,15 +262,6 @@
   cursor: grabbing;
   transform: scale(1.06);
 }
-.grad-color-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-  border: 0;
-  padding: 0;
-}
 /* —— 聊天纹理（2026-11-28，第二版）——
    第一版画在 #log::before 上，结果 **滚动后看不见**：绝对定位的伪元素高度只有「视口高」，
    又钉在内容顶端，聊到 100 多条时早就滚出屏幕了。
@@ -380,10 +279,11 @@
 }
 .tex-grid,
 :root[data-texture="grid"] {
+  --grid-ink: color-mix(in srgb, currentColor calc(var(--tex-alpha, 0.3) * 100%), transparent);
   --tex-image:
-    linear-gradient(to right, color-mix(in srgb, currentColor calc(var(--tex-alpha, 0.3) * 100%), transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, currentColor calc(var(--tex-alpha, 0.3) * 100%), transparent) 1px, transparent 1px);
-  --tex-size: 20px 20px;
+    repeating-linear-gradient(to right, var(--grid-ink) 0 1px, transparent 1px 20px),
+    repeating-linear-gradient(to bottom, var(--grid-ink) 0 1px, transparent 1px 20px);
+  --tex-size: 20px 20px, 20px 20px;
 }
 .tex-diagonal,
 :root[data-texture="diagonal"] {
@@ -471,10 +371,6 @@
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--muted);
-}
-.tex-slider.muted {
-  opacity: 0.45;
-  pointer-events: none;
 }
 .grad-popover {
   position: absolute;
@@ -778,6 +674,8 @@
 }
 .panel .theme-grid .theme-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: auto;
   min-height: 0;
   padding: 8px;
@@ -935,7 +833,6 @@
   color: var(--accent-bright);
 }
 :root[data-mode="dark"] .modal,
-:root[data-mode="dark"] .session-item,
 :root[data-mode="dark"] .ext-card,
 :root[data-mode="dark"] .theme-card {
   background: var(--panel);
@@ -964,7 +861,7 @@
 :root[data-mode="dark"] .panel input[type="color"]::-moz-color-swatch {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
-:root[data-mode="dark"] .send { color: var(--on-accent); }
+
 :root[data-mode="dark"] .hint { color: var(--muted); }
 :root[data-mode="dark"] .banner {
   background: rgba(251, 113, 133, 0.16);

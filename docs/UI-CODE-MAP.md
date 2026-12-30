@@ -1,6 +1,6 @@
 # Veyra 前端改动定位表（外观 / 视觉）
 
-> 更新时间：2026-12-02。想改某个视觉细节或交互逻辑时，**先在这张表里查归属模块**，按选择器或函数名检索。
+> 更新于 2026-12-30。修改视觉细节或交互逻辑时，先在表里查归属模块，再按选择器或函数名检索。
 >
 > 配套：[UI-DESIGN-SPEC.md](UI-DESIGN-SPEC.md)（视觉色阶、尺寸档位、动效参数与禁止事项规范）、
 > [UI-BUTTON-BUBBLE.md](UI-BUTTON-BUBBLE.md)（按钮与气泡属性对照）、
@@ -9,21 +9,29 @@
 
 ---
 
-## 1. 文件清单（零构建原生模块化结构）
+## 1. 文件清单（原生页面和可选组件包）
 
 | 文件 | 管什么 | 说明 |
 |---|---|---|
+| `app/web/static/styles/workspace.css` | 聊天宽度和侧栏顶部搜索 | `--chat-gutter` 同步消息与输入区边距，`--chat-avatar` 控制头像直径，`rail-brand` 容器按可用空间隐藏品牌文字 |
+| `app/web/static/features/appearance-runtime.js` | 对话背景和图片 | 颜色、纹理由偏好保存。本机图片单独保存在 IndexedDB，运行时使用临时对象 URL，角色自选背景仍由剧场管理 |
+| [tools/ui-components](../tools/ui-components/README.md) | Magic UI Dock、Magic Card 和 Radix Toolbar、Tooltip、Dialog | 改 `controls.jsx` 后重新构建。共享样式在 `interface.css` 的 `.vd-*` 规则中 |
+| `app/web/static/theater/interface.js` | 接入欢迎页、离线导航和快速查找 | `mountDock` 绑定已有入口，`setActive` 同步剧场当前页。附件由 `features/composer.js` 交给原文件输入框 |
 | `app/web/chat.html` | DOM 骨架 + CSS/JS 加载顺序 | **不写 `?v=`**：服务端按内容哈希自动注入，手写会被测试拒绝 |
-| `app/tests/css_manifest.py` | 9 层样式的加载顺序（唯一声明） | 改顺序要同时改 `chat.html`，测试会盯着两边一致 |
+| `app/tests/css_manifest.py` | 联网端样式的加载顺序 | 改顺序要同时改 `chat.html`，测试会盯着两边一致 |
 | `app/web/static/styles/base.css` | 全局 `:root` 设计令牌、字体、圆角、基础排版 | — |
 | `app/web/static/styles/chat.css` | 对话舞台、气泡形态、Markdown、流式进度、气泡记忆提示 `.mem-strip`、行内编辑 | — |
 | `app/web/static/styles/panels-core.css` | 面板容器、通用按钮、表单开关、布局网格 | — |
-| `app/web/static/styles/themes.css` | 七套主题预设、亮暗令牌、`#log` 背景与纹理契约 | 后加载覆写令牌 |
+| `app/web/static/styles/themes.css` | 七套基础配色、亮暗令牌、`#log` 背景与纹理契约 | 后加载覆写令牌 |
 | `app/web/static/styles/panels-views.css` | 各面板专属卡片（设置缓存、记忆折叠 `.mm-fold`、开始按钮 `.start-submit`） | — |
 | `app/web/static/styles/chat-overlays.css` | 弹窗、头像裁剪/大图查看器、模式菜单、快捷键浮条 | — |
+| `app/web/static/styles/voice-call.css` | 伙伴通话、字幕与频谱 | — |
 | `app/web/static/styles/polish-and-motion.css` | 视觉精修覆写、打盹 `body.is-idle`、夜间 `body.is-night`、手机抽屉、侧栏拖宽、附件面板 | 后加载视觉覆写 |
 | `app/web/static/styles/bond.css` | 羁绊悬浮球 `#bondBall`、浮窗 `.bond-pop` 与详情卡 | — |
 | `app/web/static/styles/models-and-combo.css` | 形象页、模型预设与组合控件样式 | — |
+| `app/web/static/theater/theater.css` 和 `theater-ui.js` | 剧场、角色卡、世界书、剧场设置 | 与手机离线版共用 |
+| `app/web/static/theater/interface.css`、`interface.js` | 快速查找、剧场控件和离线外观 | 构建 APK 时复制到 `mobile/www/theater/`，离线入口单独维护 |
+| `app/web/static/styles/workspace.css` | 伙伴页面、用量趋势、手机联网导航 | 排在共用样式后 |
 | `app/web/static/app.js` | 对话主流程、SSE 事件循环、`applyAppearance()`、面板装配 | 约 2 935 行 |
 | `app/web/static/panels/*.js` | 12 个独立设置/功能面板 | `start / models / habits / voice / usage / games / extensions / appearance / settings / persona / memory / sessions` |
 | `app/web/static/features/*.js` | 独立交互子模块 | `avatar-crop.js`、`bond-drawer.js`、`image-viewer.js` |
@@ -53,7 +61,7 @@
 ### 3.1 全局令牌与主题
 
 - 基础色板、边框三档 `--line*`、阴影 `--shadow*`、圆角 `--r-*`、字体 `--font-*`、动效 `--duration-*` / `--ease-*`：`styles/base.css`（`:root`）。
-- 七套主题定义 `:root[data-theme="..."]`、亮色 `:root[data-mode="light"]`、暗色 `:root[data-mode="dark"]` 与 `#log` 背景覆盖规则：`styles/themes.css`。
+- 七套主题定义 `:root[data-theme="..."]`、亮色 `:root[data-mode="light"]`、暗色 `:root[data-mode="dark"]` 由 `styles/themes.css` 管理。聊天背景与预览共用 `styles/workspace.css` 的图层。
 - 主题 id 保存在 `data/config/ui.json`，不要改名。
 
 ### 3.2 按部件查模块
@@ -63,6 +71,8 @@
 | 气泡与 Markdown 正文 | `.bubble`、`.row.bot .bubble`、`.row.user .bubble`、`.bubble.is-md` | `styles/chat.css`、`styles/polish-and-motion.css`、`styles/themes.css` | `app.js`（`addRowOne`）、`ui-utils.js`（`renderMarkdown`） |
 | 记忆召回与写入提示 | `.mem-strip`、`.mem-badge`、`.mem-undo` | `styles/chat.css` | `app.js`（`buildRecallStrip`、`appendMemorySavedBadge`） |
 | 工具进度折叠与操作条 | `.live-progress`、`.turn-actions`、`.inline-edit` | `styles/chat.css` | `app.js`（`syncTurnStepsBlock`、`refreshTurnActions`） |
+| 复制与保存反馈 | `.turn-copy`、`.md-copy`、`[data-feedback="save"]` | `styles/polish-and-motion.css` | `features/action-feedback.js`（`copy` / `saved`），`features/msg-actions.js` |
+| 后台任务条、游戏进度与排序 | `#bgTaskBar`、`.game-progress-bar`、`.game-drag-handle` | `styles/chat.css`、`styles/panels-views.css`、`styles/workspace.css` | `features/message-render.js`、`panels/games.js` |
 | 面板与按钮 | `.panel`、`.panel button`、`.panel button.primary`、`.panel .start-submit` | `styles/panels-core.css`、`styles/panels-views.css`、`styles/themes.css` | `panels/*.js` |
 | 记忆面板折叠与预览 | `.mm-fold`、`.mm-fold-body`、`.mm-prev-out` | `styles/panels-views.css` | `panels/memory.js` |
 | 渐变编辑器 / 纹理 / 预览 | `.grad-editor`、`.tex-swatch`、`.pv-window` | `styles/panels-core.css`、`styles/themes.css` | `panels/appearance.js` |
@@ -77,7 +87,7 @@
 | 文件 | 函数 / 常量 | 它写什么 |
 |---|---|---|
 | `app.js` | `applyAppearance()` | 内联写 `--accent`、`--accent-bright`、`--accent-2`、`--accent-glow`、`--on-accent`、`--user`、`--on-user`、`--chat-bg`、`--tex-alpha` 及 `data-theme` / `data-mode` / `data-texture` |
-| `panels/appearance.js` | 主题与渐变编辑器渲染 | 外观面板 HTML、七套预设卡片、渐变与纹理控件事件 |
+| `panels/appearance.js` | 主题卡和独立对话背景编辑器 | 外观面板 HTML、七套预设卡片、渐变与纹理控件事件 |
 | `ui-utils.js` | `bubblePaint` / `bgPaint` / `readableInk` / `gradientCss` | 运行时计算渐变背景、聊天底图与可读文字色 |
 | `features/bond-drawer.js` | `placeBall` / 浮窗刷新逻辑 | 悬浮球贴底位置计算、按 `avatarKey` 拉取并分组渲染四槽长期档案 |
 | `services/doc_turn.py` | `display_for()` | 历史记录里把附件正文折叠为简要文档标签 |

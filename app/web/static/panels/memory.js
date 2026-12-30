@@ -32,7 +32,7 @@
               '<div class="mm-card-title"><h3>长期档案</h3><span class="mm-pill" id="mProfHint"></span></div>' +
               '<div class="mm-card-actions">' +
                 '<button type="button" id="mProfAdd">新增一条</button>' +
-                '<button type="button" class="primary" id="mProfSave">保存</button>' +
+                '<button type="button" class="primary" id="mProfSave" data-feedback="save">保存</button>' +
               '</div>' +
             '</div>' +
             '<div class="mm-status-line"><span class="status" id="mProfStatus"></span></div>' +
@@ -45,7 +45,7 @@
             '</div>' +
             '<textarea id="mSumEditText" class="note-editor mm-sum-editor" spellcheck="false" placeholder="读取中…"></textarea>' +
             '<div class="mm-card-foot">' +
-              '<button type="button" class="primary" id="mSumEditSave">保存摘要</button>' +
+              '<button type="button" class="primary" id="mSumEditSave" data-feedback="save">保存摘要</button>' +
               '<span class="status" id="mSumEditStatus"></span>' +
             '</div>' +
             '<p class="mm-note">摘要会在下一次归档压缩时作为底稿重写；想长期留住的内容请写入上面的长期档案。</p>' +
@@ -107,7 +107,7 @@
             '<div class="mem-list mm-note-list" id="mNotes"></div>' +
             '<div class="mm-note-bar">' +
               '<input type="text" id="mNoteName" class="mm-note-name" placeholder="文件名（新建或选中上方文件）" />' +
-              '<button type="button" class="primary" id="mNoteSave">保存</button>' +
+              '<button type="button" class="primary" id="mNoteSave" data-feedback="save">保存</button>' +
               '<button type="button" class="danger" id="mNoteDelete">删除</button>' +
               '<span class="status" id="mNoteStatus"></span>' +
             '</div>' +
@@ -150,7 +150,7 @@
                   '<label>摘要字数上限（字）<input type="number" id="mSummaryChars" min="80" max="8000" step="50" /></label>' +
                 '</div>' +
                 '<div class="mm-card-foot">' +
-                  '<button type="button" class="primary" id="mEverySave">保存归档设置</button>' +
+                  '<button type="button" class="primary" id="mEverySave" data-feedback="save">保存归档设置</button>' +
                   '<span class="status" id="mEveryStatus"></span>' +
                 '</div>' +
                 '<p class="mm-note">攒够指定条数后把旧消息压成摘要并保留最近一半，修改后立即生效。</p>' +
@@ -161,7 +161,7 @@
                     '<label>历史字数上限<input type="number" id="mChars" min="0" max="1000000" step="1000" /></label>' +
                   '</div>' +
                   '<div class="mm-card-foot">' +
-                    '<button type="button" id="mFuseSave">保存保险丝</button>' +
+                    '<button type="button" id="mFuseSave" data-feedback="save">保存保险丝</button>' +
                     '<span class="status" id="mFuseStatus"></span>' +
                   '</div>' +
                 '</div>' +
@@ -175,7 +175,7 @@
                     '<label class="span-2">API Key<input type="password" id="mSumKey" placeholder="sk-..." autocomplete="off" /></label>' +
                   '</div>' +
                   '<div class="mm-card-foot">' +
-                    '<button type="button" class="primary" id="mSumSave">保存</button>' +
+                    '<button type="button" class="primary" id="mSumSave" data-feedback="save">保存</button>' +
                     '<button type="button" id="mSumTest">测试摘要 API</button>' +
                     '<span class="status" id="mSumStatus"></span>' +
                   '</div>' +
@@ -514,7 +514,8 @@
         if (archHint) archHint.textContent = `每 ${mcfg.memory_summary_every || 20} 条`;
       } catch (_) { /* 读不到就手填 */ }
 
-      document.getElementById('mEverySave').onclick = async () => {
+      const everyButton = document.getElementById('mEverySave');
+      everyButton.onclick = async () => {
         const el = everyStatus;
         const value = Math.min(1000, Math.max(2, Number(everyEl.value) || 20));
         const chars = Math.min(8000, Math.max(80, Number(charsEl.value) || 400));
@@ -538,6 +539,7 @@
           everyEl.value = value;
           charsEl.value = chars;
           el.className = 'status good';
+          window.VeyraFeatures.feedback.saved(everyButton);
           el.textContent = `已保存：每 ${value} 条压一次，摘要 ≤ ${chars} 字`;
           const archHint = document.getElementById('mArchHint');
           if (archHint) archHint.textContent = `每 ${value} 条`;
@@ -547,7 +549,8 @@
         }
       };
 
-      document.getElementById('mFuseSave').onclick = async () => {
+      const fuseButton = document.getElementById('mFuseSave');
+      fuseButton.onclick = async () => {
         const el = document.getElementById('mFuseStatus');
         el.className = 'status';
         el.textContent = '保存中…';
@@ -567,6 +570,7 @@
             return;
           }
           el.className = 'status good';
+          window.VeyraFeatures.feedback.saved(fuseButton);
           el.textContent = '已保存';
         } catch (err) {
           el.className = 'status bad';
@@ -574,7 +578,8 @@
         }
       };
 
-      document.getElementById('mSumSave').onclick = async () => {
+      const sumButton = document.getElementById('mSumSave');
+      sumButton.onclick = async () => {
         sumStatus.className = 'status';
         sumStatus.textContent = '保存中…';
         const payload = {
@@ -595,6 +600,7 @@
             sumStatus.textContent = data.error || '保存失败';
             return;
           }
+          window.VeyraFeatures.feedback.saved(sumButton);
           sumKey.value = '';
           paintSumKey(data.config || {});
           sumStatus.className = 'status good';
@@ -649,7 +655,8 @@
         }
       };
 
-      document.getElementById('mNoteSave').onclick = async () => {
+      const noteButton = document.getElementById('mNoteSave');
+      noteButton.onclick = async () => {
         const status = document.getElementById('mNoteStatus');
         const name = document.getElementById('mNoteName').value.trim();
         if (!name) { status.className = 'status bad'; status.textContent = '先填个文件名'; return; }
@@ -662,6 +669,7 @@
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || data.error) { status.className = 'status bad'; status.textContent = data.error || '保存失败'; return; }
+          window.VeyraFeatures.feedback.saved(noteButton);
           status.className = 'status good'; status.textContent = '已保存';
           loadNotes();
         } catch (err) { status.className = 'status bad'; status.textContent = '保存失败：' + err; }
@@ -792,12 +800,14 @@
         status.className = 'status';
         status.textContent = '有新条目（未保存）';
       };
-      document.getElementById('mProfSave').onclick = () => saveProfileItems();
+      const profileButton = document.getElementById('mProfSave');
+      profileButton.onclick = () => saveProfileItems(profileButton);
 
       const mSumArea = document.getElementById('mSumEditText');
       if (mSumArea) mSumArea.addEventListener('input', () => fitSummaryEditor(mSumArea));
       // —— 改摘要（会被下次压缩重写，所以只算"可改"）——
-      document.getElementById('mSumEditSave').onclick = async () => {
+      const summaryButton = document.getElementById('mSumEditSave');
+      summaryButton.onclick = async () => {
         const status = document.getElementById('mSumEditStatus');
         const area = document.getElementById('mSumEditText');
         status.className = 'status';
@@ -811,6 +821,7 @@
           const data = await resp.json();
           if (data.error) throw new Error(data.error);
           status.className = 'status good';
+          window.VeyraFeatures.feedback.saved(summaryButton);
           status.textContent = `已保存 ${data.chars} 字`;
           if (area.dataset.key) loadMemory(area.dataset.key, null);
         } catch (err) {
@@ -921,7 +932,7 @@
 
     // 保存档案（「保存」按钮和「删除」都用它——删除必须立刻落盘，
     // 2026-11-19 用户点了删除以为删了，其实还得再点保存，错数据就留在档案里了）
-    async function saveProfileItems() {
+    async function saveProfileItems(profileButton) {
       const status = document.getElementById('mProfStatus');
       if (!status) return;
       if (profileBusy) {
@@ -940,6 +951,7 @@
         const data = await resp.json();
         if (data.error) throw new Error(data.error);
         status.className = 'status good';
+        window.VeyraFeatures.feedback.saved(profileButton);
         status.textContent = `已保存 ${data.items.length} 条`;
         profileKey = data.key || profileKey;
         loadProfile(profileKey);

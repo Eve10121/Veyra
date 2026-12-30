@@ -1,0 +1,408 @@
+/* 页面布局在既有配色和字体令牌之上，聊天背景与气泡仍由外观设置管理。 */
+body .shell .app { background-color: var(--canvas-bg); }
+body .shell .app:has(#log:not([hidden])) { background-image: none; }
+.shell .rail .brand { container: rail-brand / inline-size; border-bottom: 0; letter-spacing: -.02em; margin-bottom: 0; }
+.shell .rail .brand-logo { width: 28px; height: 28px; }
+.shell .rail .brand-name { font-size: 18px; }
+.shell .rail .mode-switch { margin-bottom: 9px; }
+.rail .brand .quick-open {
+  margin-inline-start: auto;
+  justify-content: center;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.rail .brand .quick-open svg { width: 17px; height: 17px; }
+.rail .brand .quick-open:is(:hover,:focus-visible) { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+@container rail-brand (max-width: 148px) {
+  .shell .rail .brand-name { display: none; }
+}
+@container rail-brand (max-width: 56px) {
+  .rail .brand .quick-open { margin-inline: auto; }
+}
+.shell .rail .rail-item { min-height: 40px; flex-shrink: 0; }
+.shell .rail .rail-item.active { background: var(--card-bg); box-shadow: var(--ui-shadow); color: var(--ui-ink); }
+.shell .rail .rail-item.active::before { background-color: currentColor; }
+.shell .rail .rail-item::before { transition: transform var(--duration-spring-snappy) var(--ease-spring-snappy); }
+.rail.mini:is(:not(:hover),.just-collapsed) .brand { flex-direction: column; }
+.app > header :is(#sessionsBtn, #moreBtn, #modeBtn, #voiceCallBtn) { border-radius: 12px; box-shadow: var(--shadow-xs); }
+.app > header :is(#moreBtn, #modeBtn)[aria-expanded="true"] { color: var(--ui-ink); background: var(--ui-tint); border-color: var(--ui-border); }
+body :is(.mode-menu, .more-menu, .modal, .attach-sheet-panel, .bond-detail) { border-color: var(--line); }
+body :is(.mode-menu, .more-menu) button { border-radius: 10px; min-height: 46px; }
+body .mode-menu button.on { background: var(--ui-tint); color: var(--ui-ink); }
+.app > header #phoneQuick { display: none; }
+.app .vp-subtabs-bar .vp-subtabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.app .vp-subtabs button { flex: none; }
+.app .vp-subtabs button.active { color: var(--ui-ink); }
+#panel:not(.panel-theater-stage) { scroll-padding-block: 24px 90px; }
+#panel :is(.status, .mm-path, .ext-desc, .game-report-summary, .sess-head) { overflow-wrap: anywhere; }
+#panel :is(.mm-note, .mm-card-head, .game-head, .sess-head, .form-actions, .game-drawer-btns) { gap: 8px; }
+#panel :is(.mm-search-row, .mm-note-bar, .game-head-actions, .game-drawer-btns, .form-actions) { flex-wrap: wrap; }
+#panel :is(.mm-search-row, .mm-note-bar, .game-head-actions, .form-actions) > :is(input, select, label) { min-width: 0; max-width: 100%; }
+#panel :is(.mm-fold, .mm-card-title, .game-head, .sess-head, .form-card > h3) { color: var(--text); }
+#panel :is(.game-progress-bar, .um-share) { border-radius: 999px; }
+#panel :is(.game-live-pre, .game-report-logs, .mem-body, .note-editor) { overscroll-behavior: contain; line-height: 1.7; }
+#panel .form-card > .form-grid { row-gap: 16px; }
+#panel .form-card > .form-actions { align-items: center; }
+#panel .appearance-mode button { display: inline-flex; justify-content: center; align-items: center; gap: 6px; }
+#panel :is(.hb-tabs, .ext-tabs, .appearance-mode, .bubble-styles) button:is(.active, .on) { color: var(--ui-ink); }
+#panel .appearance-mode button.on svg { animation: veyra-rise-in 240ms var(--ease-smooth); }
+#panel .theme-card.on { border-color: var(--ui-ring); box-shadow: 0 0 0 2px var(--ui-tint); }
+#panel .theme-card { min-width: 0; }
+#panel .theme-card .theme-name { white-space: nowrap; }
+#panel .theme-card:focus-visible { outline-offset: 3px; }
+#panel .ap-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: none;
+}
+#panel .ap-heading h3, #panel .ap-custom-card > h3 { margin: 0; font-size: 16px; color: var(--text); }
+#panel .ap-heading .appearance-mode { margin: 0; }
+#panel .ap-heading .appearance-mode button { background: transparent; color: var(--muted); }
+#panel .ap-heading .appearance-mode button.on { background: var(--card-bg); color: var(--ui-ink); }
+#panel .theme-section { flex: none; }
+#panel .theme-section .sub { border: 0; margin: 0 0 12px; padding: 0; font-size: 14px; color: var(--text-soft); }
+#panel .theme-section .theme-grid { margin-bottom: 6px; }
+/* 预览只在外观面板中吸顶。底色挡住圆角背后滚过的内容，给键盘聚焦留出空间。 */
+#panel:has(> .ap-preview) { scroll-padding-block-start: 196px; }
+#panel > .ap-preview {
+  position: sticky;
+  /* flex 滚动区的吸顶起点包含内边距，抵消它，让预览紧贴页签。 */
+  top: calc(0px - var(--panel-padding-top, 0px));
+  z-index: 5;
+  flex: none;
+  padding-block: 10px 12px;
+  background: var(--canvas-bg);
+}
+#panel .pv-window { margin: 0; box-shadow: var(--ui-shadow); }
+#panel .pv-composer { margin: 0; border: none; border-radius: 0; border-top: 1px solid var(--line); }
+#panel .pv-composer::after { content: ""; width: 30px; height: 12px; border-radius: 9px; margin-left: auto; background: var(--accent-fill); }
+#panel .ap-custom-card .ap-row { flex-direction: row; align-items: center; flex-wrap: wrap; }
+#panel .ap-custom-card .bubble-field { min-width: 0; grid-template-columns: minmax(0, 1fr) auto; }
+#panel .ap-custom-card .bubble-field[hidden], #panel .ap-custom-card [hidden] { display: none; }
+#panel .ap-photo-controls { display: flex; gap: 6px; flex-wrap: wrap; }
+#panel .ap-tip { display: block; font-size: 12px; color: var(--ui-sub); line-height: 1.6; margin: 6px 0; }
+#panel .ap-background .ap-row:has(#chatPhotoFile) { border: none; padding-bottom: 0; }
+#panel #resetChatBg { color: var(--ui-ink); background: var(--ui-faint); border-color: var(--ui-border); }
+/* 纹理随内容滚动。网格有两层，底图或渐变保持在视口内。 */
+.app > #log, .app > .chat-welcome, .app .pv-log {
+  --texture-scroll: local;
+  --texture-position: 0 0;
+  --texture-repeat: repeat;
+  background-color: var(--chat-bg, var(--canvas-bg));
+  background-image: var(--tex-image, none);
+  background-size: var(--tex-size, auto);
+  background-attachment: local;
+}
+:root[data-texture="grid"] .app :is(#log,.chat-welcome,.pv-log) {
+  --texture-scroll: local, local;
+  --texture-position: 0 0, 0 0;
+  --texture-repeat: repeat, repeat;
+}
+:root[data-chat-gradient] .app :is(#log,.chat-welcome,.pv-log) {
+  background-color: var(--canvas-bg);
+  background-image: var(--tex-image, none), var(--chat-bg);
+  background-size: var(--tex-size, auto), cover;
+  background-attachment: var(--texture-scroll), scroll;
+}
+:root[data-local-photo] .app :is(#log,.chat-welcome,.pv-log) {
+  --photo-veil: color-mix(in srgb, var(--canvas-bg) 32%, transparent);
+  background-color: var(--canvas-bg);
+  background-image: var(--tex-image, none), linear-gradient(var(--photo-veil), var(--photo-veil)), var(--chat-photo);
+  background-size: var(--tex-size, auto), auto, cover;
+  background-position: var(--texture-position), center, center;
+  background-repeat: var(--texture-repeat), no-repeat, no-repeat;
+  background-attachment: var(--texture-scroll), scroll, scroll;
+}
+:root:is([data-local-photo],[data-chat-canvas="custom"]) .app :is(.chat-welcome h2, .steps > summary, .meta-line:not(:empty), .turn-actions, .sysnote) {
+  background: var(--card-bg);
+  border-radius: 14px;
+  color: var(--text-soft);
+  padding: 4px 10px;
+}
+.app > .chat-welcome h2 { font-size: clamp(23px, 2.6vw, 36px); }
+#panel .game-card, #panel .usage-card { box-shadow: var(--ui-shadow); border-color: var(--line); }
+#voiceCall small { opacity: .74; }
+#voiceCall :is(.call-top, .call-actions) button:focus-visible { outline: 2px solid currentColor; }
+#callTranscript { overflow-wrap: anywhere; }
+dialog.img-viewer { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; overflow: hidden; }
+.img-viewer button:is(.viewer-prev, .viewer-next) { top: 50%; margin-top: -22px; width: 44px; height: 44px; background: #0e182999; font: 32px/1 system-ui; }
+.img-viewer button.viewer-prev { left: max(12px, env(safe-area-inset-left)); }
+.img-viewer button.viewer-next { right: max(12px, env(safe-area-inset-right)); }
+.viewer-count { position: absolute; bottom: max(18px, env(safe-area-inset-bottom)); padding: 6px 16px; background: #0e1829a8; color: white; border-radius: 999px; font-variant-numeric: tabular-nums; }
+.img-viewer.single :is(.viewer-count, .viewer-prev, .viewer-next) { display: none; }
+
+/* 欢迎区是日志的邻居，不向历史或流式行插入任何内容。 */
+.app > .chat-welcome { display: none; }
+.app > #log:not([hidden]):empty + .chat-welcome {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+  padding: 0 14px;
+  overflow-y: auto;
+}
+.app > #log:not([hidden]):empty { flex: 0; padding-block: 0; }
+.chat-welcome h2 { margin: 0; font-size: calc(clamp(21px, 2.2vw, 28px) * var(--font-scale, 1)); font-weight: 650; letter-spacing: -.02em; }
+.welcome-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.welcome-actions button {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 14px;
+  font: 500 13.5px var(--font-sans);
+  color: var(--text-soft);
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  transition: border-color 150ms, transform var(--duration-spring-snappy) var(--ease-spring-snappy);
+}
+.welcome-actions svg { color: var(--ui-ink); width: 17px; height: 17px; }
+.welcome-actions button:active { transform: scale(.96); }
+.app #log > .chat-time { color: var(--ui-sub); }
+/* 图片和自定义底色上仅衬托字形，避免时间分隔线遮住整行背景。 */
+:root:is([data-local-photo],[data-chat-canvas="custom"]) .app #log > .chat-time {
+  color: var(--text);
+  text-shadow: 0 0 2px var(--card-bg), 0 0 4px var(--card-bg);
+}
+.app #log .row .bubble { box-shadow: var(--ui-shadow); overflow-wrap: anywhere; }
+.app #log .row.bot .bubble { border-color: color-mix(in srgb, var(--line) 72%, transparent); }
+.app #log :is(.turn-actions, .meta-line) { color: var(--ui-sub); }
+.app #log .row:focus-within .turn-actions { opacity: 1; pointer-events: auto; }
+.app footer .composer { border-color: var(--line-strong); }
+.app footer .composer:focus-within { border-color: var(--ui-border); }
+.app footer .composer textarea { caret-color: var(--ui-ring); }
+.app footer .composer .attach { color: var(--ui-ink); }
+.app footer .composer .attach.recording { color: var(--bad); }
+.app footer .composer .send:not(.is-stop)::after {
+  content: '';
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  margin-left: 6px;
+  vertical-align: -2px;
+  clip-path: polygon(0% 5%, 100% 50%, 0 95%, 14% 57%, 58% 50%, 14% 43%);
+}
+#attachStatus { max-width: 860px; margin: 6px auto; font-size: 13px; color: var(--ui-ink); overflow-wrap: anywhere; }
+#attachStatus.is-error { color: var(--bad); }
+#dropHint { display: none; }
+.app footer.drop-target #dropHint {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 14px;
+  pointer-events: none;
+  background: var(--ui-faint);
+  border: 2px dashed var(--ui-border);
+  color: var(--ui-ink);
+  border-radius: 16px;
+  font-weight: 600;
+  z-index: 1;
+}
+.app footer.drop-target { position: relative; }
+
+#panel .task-center :is(.task-card, .task-empty), #panel .usage-chart {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background-color: var(--card-bg);
+  box-shadow: var(--ui-shadow);
+  padding: 20px;
+}
+#panel .task-center .task-card:has(.task-state[data-state="running"]) { border-color: var(--ui-border); }
+#panel .task-center .task-title { font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+#panel .task-center .task-row { gap: 8px; flex-wrap: wrap; }
+#panel .task-center .task-empty { text-align: center; color: var(--ui-sub); padding-block: 36px; }
+#panel .task-center .task-feedback:empty { display: none; }
+#panel .task-center .task-reference { display: block; overflow-wrap: anywhere; }
+#panel .usage-cards { width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr)); }
+#panel .usage-card b { color: var(--text); font-family: var(--font-sans); font-variant-numeric: tabular-nums; }
+#panel .usage-card:first-child b { color: var(--ui-ink); }
+#panel .usage-model { height: auto; min-height: 48px; align-items: center; flex-wrap: wrap; padding: 12px 16px; gap: 8px 14px; }
+#panel .usage-model b { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+#panel .usage-model.on { border-color: var(--ui-border); background: var(--ui-faint); }
+.usage-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+#panel .usage-heading h3 { margin: 0; }
+.usage-heading [role="group"] { display: flex; gap: 4px; }
+#panel .usage-heading button { border: 0; padding-inline: 10px; min-height: 32px; height: auto; font-size: 13px; background: transparent; box-shadow: none; color: var(--ui-sub); }
+#panel .usage-heading [aria-pressed="true"] { background: var(--ui-tint); color: var(--ui-ink); }
+.usage-chart .usage-scope { color: var(--ui-sub); margin: 6px 0 14px; font-size: 13px; overflow-wrap: anywhere; }
+.usage-plot {
+  position: relative;
+  display: flex;
+  background: repeating-linear-gradient(to top, var(--line-subtle) 0 1px, transparent 1px 31px) top / 100% 124px no-repeat;
+}
+.usage-plot svg { position: absolute; inset: 0; width: 100%; height: 124px; color: var(--ui-ring); }
+#panel .usage-plot .usage-point {
+  position: relative;
+  flex: 1;
+  height: 152px;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  transform: none;
+  border: 0;
+  color: var(--ui-sub);
+  box-shadow: none;
+}
+.usage-point i, .usage-point span { position: absolute; left: 50%; transform: translate(-50%, -50%); }
+.usage-point span { top: 140px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-point i { top: var(--y); width: 9px; height: 9px; border: 2px solid var(--ui-ring); background: var(--card-bg); border-radius: 50%; }
+.usage-point[aria-pressed="true"] i { background: var(--ui-ink); border-color: var(--card-bg); box-shadow: 0 0 0 4px var(--ui-border); width: 13px; height: 13px; }
+.usage-point[aria-pressed="true"]::before { content: ""; position: absolute; left: 50%; top: 0; height: 124px; border-left: 1px dashed var(--ui-ring); }
+.usage-point[aria-pressed="true"] span { color: var(--ui-ink); font-weight: 700; }
+.usage-day { display: block; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-soft); border-top: 1px solid var(--line-subtle); padding-top: 12px; margin-top: 14px; }
+@media (hover: hover) {
+  .shell .rail .rail-item:hover::before { transform: scale(1.12); }
+  .welcome-actions button:hover:not(:active) { transform: translateY(-1px); border-color: var(--ui-border); }
+}
+/* 头像、气泡和输入区使用聊天面板的可用宽度，侧栏拖动时同步重排。 */
+@media (min-width: 601px) {
+  .app { --chat-gutter: max(24px, 5%, 22% - 320px); }
+  .app > #log:not(:empty), .app > footer { padding-inline: var(--chat-gutter); }
+  .app > footer :is(.composer, .attach-preview, #attachStatus, .hint) { max-width: none; }
+  .app > #log {
+    container-type: inline-size;
+    --chat-avatar: clamp(40px, 32px + 1.25cqi, 52px);
+  }
+  .app > #log > .row { gap: clamp(10px, 1.2cqi, 16px); }
+  .app > #log > .row > .mini {
+    --avatar-size: var(--chat-avatar);
+    margin-top: max(0px, 24px - var(--avatar-size) / 2);
+  }
+  .app > #log > .row > .box { max-width: min(70%, 34em + 25%); }
+  .app > #log > .row .bubble { padding-inline: clamp(14px, 8px + .85cqi, 22px); }
+  .app > #log .box > .steps[open] { min-width: min(420px, 65cqi); }
+}
+/* 只模糊小块表面。遮罩不叠加全屏模糊，颜色由当前主题决定。 */
+body:not(.mode-theater) :is(.modal-mask, .attach-sheet),
+body:not(.mode-theater) .quick-dialog::backdrop { backdrop-filter: none; }
+body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .modal,
+  .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop, .bond-pop:not(.is-ring), .bond-detail, #bgTaskBar) {
+  background: var(--card-bg);
+  box-shadow: var(--glass-shadow);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .modal,
+    .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop, .bond-pop:not(.is-ring), .bond-detail, #bgTaskBar) {
+    background-color: color-mix(in srgb, var(--glass-base, var(--card-bg)) 84%, transparent);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+  .app > header { --glass-base: var(--canvas-bg); }
+  .app > header :is(.mode-menu, .more-menu) { --glass-base: var(--card-bg); }
+}
+body:not(.mode-theater) .app footer .composer:focus-within {
+  outline: 3px solid var(--ui-tint);
+}
+body:not(.mode-theater) :is(#turns, .bg-task-time, #gameProgressRow, #panel[data-panel="usage"]) {
+  font-variant-numeric: tabular-nums;
+}
+/* 让折叠前后的侧栏都留在 flex 流中，悬停临时展开时抵消额外宽度。 */
+@media (min-width: 821px) {
+  body.rail-mini:not(.mode-theater) .shell { padding-left: 0; }
+  body:not(.mode-theater) .shell > .rail.mini { position: relative; }
+  body:not(.mode-theater) .rail.mini:not(.just-collapsed):hover {
+    margin-right: calc(58px - var(--rail-w, 192px));
+  }
+}
+@media (min-width: 1060px) {
+  .shell > .rail:not(.mini) { width: var(--rail-w, 210px); padding-inline: 14px; }
+}
+@media (max-width: 820px) {
+  #panel .form-card > .form-grid { row-gap: 12px; }
+}
+@media (min-width: 601px) and (max-width: 820px) {
+  .shell .rail .mode-switch { grid-template-columns: minmax(0,1fr); padding: 3px; border-radius: 12px; }
+  .shell .rail .mode-switch button { font-size: 11px; padding: 0; min-width: 0; }
+  .rail:not(:hover) .brand { flex-direction: column; }
+}
+@media (max-width: 600px) {
+  #panel .task-center :is(.task-card,.task-empty), #panel .usage-chart { padding: 14px; }
+  #panel .usage-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  #panel .usage-card { padding: 12px; min-width: 0; overflow-wrap: anywhere; }
+  #panel .usage-card b { font-size: 20px; }
+  #panel .usage-card:last-child:nth-child(odd) { grid-column: 1/-1; }
+  #panel .usage-model b { flex-basis: 100%; }
+  #panel .usage-model .um-cost { margin-left: auto; }
+  #panel .usage-heading button { min-height: 36px; padding-inline: 7px; }
+  .usage-point span { font-size: 11px; }
+  .shell .rail .brand .quick-open { min-height: 44px; width: 44px; }
+  .shell:not(.rail-open) > .rail { box-shadow: none; }
+  .app:has(> #panel:not([hidden])) > header #phoneQuick:not([hidden]) {
+    display: inline-flex !important;
+    align-items: center;
+    margin-left: auto;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 13px;
+    background: var(--ui-faint);
+    color: var(--ui-ink);
+    border: 0;
+    border-radius: 12px;
+  }
+  .app > header :is(#sessionsBtn, #moreBtn, #modeBtn, #voiceCallBtn) { min-height: 36px; }
+  .app .vp-subtabs-bar { padding-inline: 12px; }
+  .app .vp-subtabs button { min-height: 36px; }
+  .app .welcome-actions { gap: 6px; }
+  .welcome-actions button { padding-inline: 9px; gap: 5px; min-height: 44px; font-size: 12.5px; }
+  .app footer .composer #input { font-size: max(16px, calc(14.5px * var(--font-scale, 1))); min-width: 0; }
+  .app footer .composer .send:not(.is-stop)::after { display: none; }
+  .app footer .attach-preview { max-height: 22dvh; overflow-y: auto; }
+  .app footer .attach-preview .attach-doc { max-width: 100%; }
+  .app footer #attachStatus { padding-inline: 6px; }
+  #panel .theme-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #panel .ap-custom-card .bubble-field { column-gap: 6px; }
+  #panel .ap-heading .appearance-mode button { padding-inline: 10px; min-height: 36px; }
+  #panel .ap-heading .appearance-mode { max-width: 100%; }
+  #panel .theme-preview { height: 62px; }
+  #panel .ap-custom-card .tex-swatches { gap: 5px; flex-wrap: wrap; }
+  #panel .ap-custom-card .bubble-styles button { padding-inline: 9px; }
+  #panel .theme-grid .theme-card { width: 100%; }
+  #panel :is(.form-card, .mm-card, .game-card) { max-width: 100%; min-width: 0; }
+}
+@media (max-width: 365px) {
+  .app > header:has(#voiceCallBtn:not([hidden])) { padding-inline: 6px; gap: 4px; }
+  .app > header .who h1 { font-size: 14px; }
+  .app > header :is(#modeBtn,#sessionsBtn) { padding-inline: 6px; }
+  .app > header .avatar-wrap .avatar { width: 30px; height: 30px; }
+  .usage-day { font-size: 12px; }
+  .usage-point span { font-size: 10px; }
+  .welcome-actions button { padding-inline: 7px; font-size: 12px; }
+  .welcome-actions button svg { display: none; }
+}
+@media (max-height: 660px) {
+  #panel:has(> .ap-preview) { scroll-padding-block-start: 104px; }
+  #panel > .ap-preview { padding-block: 6px 8px; }
+  #panel .pv-window :is(.pv-rail, .pv-head, .pv-composer) { display: none; }
+  #panel .pv-log { padding: 7px 10px; gap: 4px; }
+  #panel .pv-bubble { padding-block: 5px; }
+}
+@media (max-height: 520px) {
+  .shell .rail { overflow-y: auto; }
+  .app .chat-welcome h2 { font-size: 18px; }
+}
+@media (max-width: 600px) and (min-height: 661px) {
+  #panel:has(> .ap-preview) { scroll-padding-block-start: 162px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell .rail .rail-item:hover::before, .welcome-actions button:hover { transform: none; }
+  #panel .appearance-mode button.on svg, .shell .rail .rail-item::before, .welcome-actions button, #panel .game-progress-fill { transition: none; animation: none; }
+  body:not(.mode-theater) :is(.modal-mask, .attach-sheet, .mode-menu, .more-menu, .msg-menu, .game-drawer, .quick-dialog) {
+    transition: none;
+  }
+}

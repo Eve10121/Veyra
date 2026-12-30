@@ -331,6 +331,10 @@ def load() -> dict:
         # 老配置只有 theme_palette；第一次读时映射成新的浅色/深色 id
         raw.setdefault("theme_light", OLD_THEME_MAP.get(legacy, DEFAULTS["theme_light"]))
         raw.setdefault("theme_dark", OLD_THEME_MAP.get(legacy, DEFAULTS["theme_dark"]))
+    # 第五轮短暂用过的 sky（原浅蓝配色）已并回 studio；旧配置照常按 studio 读取。
+    for key in ("theme_light", "theme_dark"):
+        if raw.get(key) == "sky":
+            raw[key] = "studio"
     legacy_width = raw.get("pet_width")
     if legacy_width is not None:
         try:

@@ -46,11 +46,12 @@ html, body {
   max-width: 92%;
   padding: 8px 12px;
   border-radius: 12px;
-  background: rgba(17, 23, 33, .97);
-  border: 1px solid #2b4a66;
-  color: #e8eef8;
+  background: rgba(24, 36, 54, .97);
+  border: 1px solid #435979;
+  color: #f2f7ff;
   font: 13px/1.55 "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, .45);
+  box-shadow: 0 4px 14px rgba(8, 20, 38, .24);
+  text-wrap: pretty;
   white-space: pre-wrap;
   word-break: break-word;
   pointer-events: none;

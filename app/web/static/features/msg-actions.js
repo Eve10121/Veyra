@@ -18,6 +18,8 @@
     let picking = false;
     let suppressClick = false;
     let pressTimer = null;
+    const feedback = window.VeyraFeatures.feedback;
+    let menuText = '';
     // 删完服务端会推 session 事件；我们自己在删完时已经重建过一次，
     // 再重建一次等于把滚动位置又演一遍，所以跳过那一次。
     let skipSessionReload = false;
@@ -49,6 +51,7 @@
       menu.className = 'msg-menu';
       menu.hidden = true;
       menu.innerHTML =
+        '<button type="button" class="turn-copy" data-act="copy">复制消息</button>' +
         '<button type="button" data-act="pick">' +
           `<span class="mi" aria-hidden="true">${ICON_PICK}</span>多选` +
         '</button>' +
@@ -59,6 +62,10 @@
       menu.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-act]');
         if (!btn) return;
+        if (btn.dataset.act === 'copy') {
+          void feedback.copy(btn, menuText);
+          return;
+        }
         const id = menu.dataset.target || '';
         hideMsgMenu();
         if (btn.dataset.act === 'pick') void enterPickMode(id);
@@ -71,6 +78,7 @@
     function hideMsgMenu() {
       const menu = document.getElementById('msgMenu');
       if (menu) menu.hidden = true;
+      menuText = '';
     }
 
     function rowsInLog() {
@@ -100,6 +108,10 @@
         if (!row || !row.dataset.id) return;
       }
       const menu = ensureMsgMenu();
+      menuText = feedback.messageText.get(row) || '';
+      const copy = menu.querySelector('.turn-copy');
+      feedback.clear(copy);
+      copy.hidden = !menuText;
       menu.dataset.target = row.dataset.id;
       menu.hidden = false;
       const box = menu.getBoundingClientRect();
@@ -331,18 +343,14 @@
     }, true);
 
     log.addEventListener('click', (e) => {
-      const copyBtn = e.target.closest('.md-copy');
+      const copyBtn = e.target.closest('.md-copy, .turn-copy');
       if (copyBtn) {
         e.preventDefault();
         e.stopPropagation();
-        const wrap = copyBtn.closest('.md-code-wrap');
-        const codeEl = wrap ? wrap.querySelector('.md-code code') : null;
-        const raw = codeEl ? codeEl.textContent : '';
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(raw).catch(() => {});
-        }
-        copyBtn.textContent = '已复制';
-        setTimeout(() => { copyBtn.textContent = '复制'; }, 1400);
+        const raw = copyBtn.classList.contains('md-copy')
+          ? copyBtn.closest('.md-code-wrap')?.querySelector('.md-code code')?.textContent
+          : feedback.messageText.get(copyBtn.closest('.row'));
+        void feedback.copy(copyBtn, raw);
         return;
       }
       const actBtn = e.target.closest('.turn-act');

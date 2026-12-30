@@ -7,12 +7,14 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f6f7f9;
+    --bg: #f1f4fa;
     --card: #ffffff;
     --text: #1c2430;
     --muted: #6b7686;
     --line: #e3e7ee;
-    --accent: #61bee7;
+    --accent: #265e98;
+    --ink: #fff;
+    --tint: #ebf5fc;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -21,11 +23,13 @@
       --text: #e8edf5;
       --muted: #8b97a8;
       --line: #2a323d;
-      --accent: #61bee7;
+      --accent: #9acef7;
+      --ink: #112238;
+      --tint: #1d3046;
     }
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; margin: 0; }
+  html, body { min-height: 100%; margin: 0; }
   body {
     background: var(--bg);
     color: var(--text);
@@ -33,17 +37,20 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px max(20px, env(safe-area-inset-left)) 24px max(20px, env(safe-area-inset-right));
+    min-height: 100dvh;
+    padding: max(18px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-right));
   }
   .card {
     width: 100%;
     max-width: 460px;
-    background: var(--card);
+    background: color-mix(in srgb, var(--card) 92%, transparent);
+    backdrop-filter: blur(24px);
     border: 1px solid var(--line);
-    border-radius: 18px;
-    padding: 26px 22px 22px;
+    border-radius: 26px;
+    padding: 24px clamp(16px, 5vw, 28px) 16px;
+    box-shadow: 0 14px 42px -18px #13274533;
   }
-  h1 { margin: 0 0 6px; font-size: 21px; letter-spacing: .5px; }
+  h1 { margin: 0 0 6px; font-size: 25px; letter-spacing: -.6px; }
   p.sub { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
   label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 8px; }
   input {
@@ -57,7 +64,11 @@
     border-radius: 11px;
     outline: none;
   }
-  input:focus { border-color: var(--accent); }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #tsGo { color: var(--accent); background: var(--card); border-color: var(--line); }
+  #clear { margin: auto; color: var(--muted); font-size: 13px; border: none; }
+  .row { flex-wrap: wrap; }
   .slot { margin-bottom: 20px; }
   .slot .row { margin-top: 10px; }
   .row { display: flex; gap: 10px; margin-top: 16px; }
@@ -69,7 +80,8 @@
     border-radius: 11px;
     border: 1px solid transparent;
     background: var(--accent);
-    color: #fff;
+    color: var(--ink);
+    min-height: 44px;
     cursor: pointer;
   }
   button.ghost { background: transparent; border-color: var(--line); color: var(--muted); flex: 0 0 auto; }
@@ -89,20 +101,22 @@
     justify-content: space-between;
     gap: 12px;
   }
+  .offline-box { background: var(--tint); flex-wrap: wrap; }
+  .offline-box > div { flex: 1 1 128px; }
   .offline-box .offline-title { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
   .offline-box .offline-desc { font-size: 12px; color: var(--muted); margin: 0; }
-  .offline-box button { flex: 0 0 auto; padding: 9px 14px; font-size: 13.5px; }
+  .offline-box button { flex: 0 0 auto; padding: 9px 12px; font-size: 13.5px; background: var(--card); color: var(--accent); }
 </style>
 </head>
 <body>
 <main class="card">
   <h1>Veyra</h1>
-  <p class="sub">连到电脑进入伙伴模式；电脑离线时，可直接进入手机本地离线剧场。</p>
+  <p class="sub">连接电脑使用伙伴，或在本机进入剧场。</p>
 
   <div class="offline-box">
     <div>
-      <p class="offline-title">离线剧场模式</p>
-      <p class="offline-desc">无需电脑开机，本地导入酒馆角色卡直连大模型聊天</p>
+      <p class="offline-title">离线剧场</p>
+      <p class="offline-desc">本机存档，手机直连模型</p>
     </div>
     <button id="openOfflineTheater" type="button">进入剧场</button>
   </div>
@@ -126,7 +140,7 @@
     </div>
   </div>
 
-  <div class="err" id="err" hidden></div>
+  <div class="err" id="err" role="alert" hidden></div>
 
   <p class="hint">
     在电脑的 Veyra 里打开「习惯 → 手机访问」，把地址整条粘进来（末尾 <code>?t=…</code> 是访问令牌，别外传）。

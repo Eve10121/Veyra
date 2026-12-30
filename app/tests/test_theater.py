@@ -1244,7 +1244,9 @@ def test_offline_theater_page_ships_local_jquery_for_apk():
     assert "Window.prototype" in rr_src
     assert "[theater-card-iframe-err]" in rr_src
     assert ".th-topbar .th-rail-toggle" in css
-    assert ".app:has(> #panel.panel-theater-stage) > header" in css
+    # 手机空舞台与加载失败也会带 panel-theater-stage，此时顶栏是唯一的返回入口。
+    assert ".app:has(> #panel.panel-theater-stage .th-rail-toggle) > header" in css
+    assert ".app:has(> #panel.panel-theater-stage) > header" not in css
     assert "@media (max-width: 768px)" in css
     ui_js = (root / "app" / "web" / "static" / "theater" / "theater-ui.js").read_text(encoding="utf-8")
     assert "thRailToggle" in ui_js

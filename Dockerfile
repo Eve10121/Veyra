@@ -1,3 +1,10 @@
+FROM node:22-slim AS controls
+WORKDIR /build/tools/ui-components
+COPY tools/ui-components/package*.json ./
+RUN npm ci --ignore-scripts --no-fund --no-audit
+COPY tools/ui-components/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -12,6 +19,7 @@ RUN pip install --no-cache-dir "httpx>=0.27" "python-docx>=1.1"
 
 COPY pyproject.toml start.sh ./
 COPY app ./app
+COPY --from=controls /build/app/web/static/theater/vendor/ ./app/web/static/theater/vendor/
 COPY assets ./assets
 COPY data/extensions ./defaults/extensions
 COPY tools/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

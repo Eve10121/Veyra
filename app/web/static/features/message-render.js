@@ -123,16 +123,19 @@
       if (!bgTaskBar) return;
       const task = activeBgTask();
       if (!task) {
-        if (!bgTaskBar.hidden) {
-          if (bgTaskLeaveTimer) clearTimeout(bgTaskLeaveTimer);
-          bgTaskBar.classList.add('is-leaving');
-          bgTaskLeaveTimer = setTimeout(() => {
+        if (!bgTaskBar.hidden && !bgTaskLeaveTimer) {
+          const finish = () => {
             bgTaskLeaveTimer = 0;
             bgTaskBar.hidden = true;
             bgTaskBar.classList.remove('is-leaving');
             bgTaskBar.innerHTML = '';
             delete bgTaskBar.dataset.taskId;
-          }, 160);
+          };
+          if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) finish();
+          else {
+            bgTaskBar.classList.add('is-leaving');
+            bgTaskLeaveTimer = setTimeout(finish, 160);
+          }
         }
         return;
       }
@@ -654,6 +657,7 @@
       const wrap = document.createElement('div');
       wrap.className = 'row ' + (role === 'user' ? 'user' : 'bot');
       if (role === 'user' && text) wrap.dataset.rawText = String(text);
+      if (text) window.VeyraFeatures.feedback.messageText.set(wrap, String(text));
 
       const mini = miniNode(role);
 
@@ -699,6 +703,9 @@
       if (opts.image) {
         const img = document.createElement('img');
         img.className = 'shot';
+        img.alt = '查看对话图片';
+        img.tabIndex = 0;
+        img.setAttribute('role', 'button');
         img.src = opts.image;
         img.onload = () => toBottom();
         box.appendChild(img);
@@ -710,7 +717,9 @@
           const img = document.createElement('img');
           img.className = 'attach-thumb';
           img.src = src;
-          img.alt = '';
+          img.alt = '查看附件图片';
+          img.tabIndex = 0;
+          img.setAttribute('role', 'button');
           img.onload = () => toBottom();
           strip.appendChild(img);
         });
@@ -741,7 +750,8 @@
         meta.className = 'meta-line cancelled';
         meta.textContent = '已停止';
         box.appendChild(meta);
-      } else if (opts.elapsed) {
+      } else if (opts.elapsed && !(opts.steps && opts.steps.length)) {
+        // 过程块已经显示本轮耗时，气泡下方不再重复同一时长。
         const meta = document.createElement('div');
         meta.className = 'meta-line';
         meta.textContent = `${opts.elapsed}s`;
@@ -1079,6 +1089,7 @@
     function refreshTurnActions() {
       log.querySelectorAll('.turn-actions').forEach((el) => el.remove());
       if (getBusy() || getPicking()) return;
+      const copy = '<button type="button" class="turn-act turn-copy" title="复制消息">复制</button>';
       const botRows = Array.from(log.querySelectorAll('#log > .row.bot')).filter(
         (el) => !el.classList.contains('typing') && !el.classList.contains('streaming')
       );
@@ -1088,7 +1099,8 @@
         if (box) {
           const bar = document.createElement('div');
           bar.className = 'turn-actions';
-          bar.innerHTML = '<button type="button" class="turn-act" data-act="regen" title="重新生成上一轮回复">↻ 重新生成</button>';
+          bar.innerHTML = (window.VeyraFeatures.feedback.messageText.has(lastBot) ? copy : '') +
+            '<button type="button" class="turn-act" data-act="regen" title="重新生成上一轮回复">↻ 重新生成</button>';
           box.appendChild(bar);
         }
       }
@@ -1099,7 +1111,7 @@
         if (box) {
           const bar = document.createElement('div');
           bar.className = 'turn-actions mine';
-          bar.innerHTML = '<button type="button" class="turn-act" data-act="edit" title="编辑这句话并重新发送">✎ 编辑重发</button>';
+          bar.innerHTML = copy + '<button type="button" class="turn-act" data-act="edit" title="编辑这句话并重新发送">✎ 编辑重发</button>';
           box.appendChild(bar);
         }
       }

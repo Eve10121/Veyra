@@ -649,22 +649,24 @@ main::-webkit-scrollbar-thumb:hover,
   border-left: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
-/* 2026-12-08：桌面端平时隐藏，悬停整行或键盘聚焦时再显现；触屏端保持常驻 */
+/* 2026-12-30：桌面端平时隐藏，悬停消息气泡 / 媒体 / 操作按钮或键盘聚焦时再显现；触屏端保持常驻 */
 .turn-actions {
   display: flex;
   gap: 6px;
   margin: 5px 4px 0;
   opacity: 0;
-  pointer-events: none;
+  pointer-events: auto;
   transition: opacity 0.15s ease;
 }
 .turn-actions.mine {
   justify-content: flex-end;
 }
-.row:hover .turn-actions,
+.box > .bubble:hover ~ .turn-actions,
+.box > .shot:hover ~ .turn-actions,
+.box > .attach-strip:hover ~ .turn-actions,
+.turn-actions:hover,
 .turn-actions:focus-within {
   opacity: 1;
-  pointer-events: auto;
 }
 @media (hover: none) {
   .turn-actions {
@@ -1093,8 +1095,8 @@ textarea::placeholder {
   font-size: 13.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  color: var(--on-accent);
-  background: linear-gradient(135deg, var(--accent-fill) 0%, color-mix(in srgb, var(--accent-fill) 78%, #000) 100%);
+  color: var(--on-user, var(--on-accent));
+  background: var(--user);
   box-shadow: 0 4px 14px var(--accent-glow), inset 0 1px 0 rgba(17, 24, 39, 0.30);
   cursor: pointer;
   transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
@@ -1401,6 +1403,9 @@ footer.drop-target .composer {
 
 /* ── 伙伴模式：后台任务顶部运行条（2026-12-18）────────────────── */
 .bg-task-bar {
+  position: relative;
+  flex: none;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1415,16 +1420,45 @@ footer.drop-target .composer {
   box-shadow: var(--shadow-sm);
   color: var(--text-soft);
   font-size: 12.5px;
-  --enter-y: -8px;
-  animation: veyra-rise-in var(--duration-spring) var(--ease-spring) both;
+  animation: task-bar-in 260ms var(--ease-out-expo) backwards;
   z-index: 8;
 }
 .bg-task-bar[hidden] {
   display: none !important;
 }
 .bg-task-bar.is-leaving {
-  animation: veyra-fade-in var(--duration-fast) var(--ease-smooth) reverse both;
+  animation: task-bar-out var(--duration-fast) var(--ease-out-expo) forwards;
   pointer-events: none;
+}
+/* 收放实际占位，避免任务结束时整列消息突然上跳。 */
+@keyframes task-bar-in {
+  from { max-height: 0; padding-block: 0; margin-top: 0; opacity: 0; transform: translateY(-6px); }
+  to { max-height: 56px; opacity: 1; transform: none; }
+}
+@keyframes task-bar-out {
+  from { max-height: 56px; opacity: 1; transform: none; }
+  to { max-height: 0; padding-block: 0; margin-top: 0; opacity: 0; transform: translateY(-6px); }
+}
+/* 仅运行时创建流光，只移动窄条，不重绘模糊或整条渐变。 */
+@media (prefers-reduced-motion: no-preference) {
+  .bg-task-bar:not([hidden], .is-leaving)::before,
+  .game-progress-bar.is-running::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 44%;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent, color-mix(in srgb, var(--accent) 14%, transparent), transparent);
+    animation: task-sheen 2.6s linear infinite;
+  }
+  .game-progress-bar.is-running::before {
+    background: linear-gradient(105deg, transparent, rgba(255,255,255,.36), transparent);
+    z-index: 1;
+  }
+}
+@keyframes task-sheen {
+  from { transform: translateX(-105%); }
+  to { transform: translateX(235%); }
 }
 .app:has(#log[hidden]) .bg-task-bar,
 .app:has(#log[hidden]) .chat-scroll-bottom {

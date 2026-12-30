@@ -66,7 +66,7 @@
             '</label>' +
           '</div>' +
           '<div class="form-actions">' +
-            '<button type="button" class="primary start-submit" id="stSave">保存并开始</button>' +
+            '<button type="button" class="primary start-submit" id="stSave" data-feedback="save">保存并开始</button>' +
             '<button type="button" class="start-test" id="stTest">测试连接</button>' +
             '<span class="status" id="stStatus"></span>' +
           '</div>' +
@@ -121,7 +121,7 @@
             '</label>' +
           '</div>' +
           '<div class="form-actions">' +
-            '<button type="button" id="stDecisionSave">保存决策设置</button>' +
+            '<button type="button" id="stDecisionSave" data-feedback="save">保存决策设置</button>' +
             '<button type="button" class="start-test" id="stDecisionTest">测试决策</button>' +
             '<span class="status" id="stDecisionStatus"></span>' +
           '</div>' +
@@ -842,7 +842,8 @@
           testBtn.disabled = false;
         }
       };
-      document.getElementById('stSave').onclick = async () => {
+      const startButton = document.getElementById('stSave');
+      startButton.onclick = async () => {
         const model = modelInput.value.trim();
         const base = baseInput.value.trim();
         const key = keyInput.value.trim();
@@ -897,6 +898,7 @@
             status(data.error || `保存失败（${resp.status}）`, 'bad');
             return;
           }
+          window.VeyraFeatures.feedback.saved(startButton);
           status('已保存，正在开始…', 'good');
           if (selected === 'custom') {
             customDraft = { base, model };
@@ -974,6 +976,7 @@
           if (cfg.has_decision_key && cfg.decision_api_key) {
             decKey.placeholder = `已保存（${cfg.decision_api_key}），留空保持不变`;
           }
+          window.VeyraFeatures.feedback.saved(decSave);
           decStatus(enabled ? '已启用并热重载' : '已关闭并热重载', 'good');
         } catch (err) {
           decStatus('保存失败：' + err, 'bad');

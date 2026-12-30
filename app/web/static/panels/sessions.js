@@ -110,8 +110,14 @@
       const EDIT_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
       const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
 
+      const list = document.getElementById('sList');
       try {
         const d = await (await fetch('/api/sessions')).json();
+        if (!Array.isArray(d?.items)) throw new Error(d?.error || '会话列表暂时不可用，请稍后重试');
+        if (!d.items.length) {
+          list.innerHTML = '<p class="muted">还没有会话。点「新建会话」选择人格，开始第一段对话。</p>';
+          return;
+        }
         let pro = null;
         try { pro = await (await fetch('/api/proactive')).json(); } catch (_) { pro = null; }
         const proactiveOn = (key) => {
@@ -120,7 +126,7 @@
           // 没单独打开过的会话算关：打开一个 ≠ 全开
           return !!map[key];
         };
-        const list = document.getElementById('sList');
+        if (list !== document.getElementById('sList')) return;
         list.innerHTML = '';
         d.items.forEach((item) => {
           const row = document.createElement('div');
@@ -271,7 +277,7 @@
           list.appendChild(row);
         });
       } catch (err) {
-        document.getElementById('sList').innerHTML =
+        list.innerHTML =
           '<p class="muted">读不到会话：' + escapeHtml(String(err)) + '</p>';
       }
     }

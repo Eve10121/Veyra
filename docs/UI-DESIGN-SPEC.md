@@ -116,7 +116,7 @@ Veyra 采用**三层明度阶梯**，不允许在卡片内再套深色或灰色�
 
 ## 5. 动效物理参数与组件动作
 
-零第三方动效库，纯 CSS 驱动（`transition` + `@keyframes`），JS 仅负责切换类名。
+常规界面使用 CSS 过渡和关键帧。欢迎页快捷栏、离线底栏和附件选择卡使用本地打包的 Magic UI。Radix 管理工具栏焦点、提示和附件弹窗。保持触控区与文字位置固定，只对支持悬停、精确指针且未要求减少动态效果的设备放大图标。欢迎页提示朝下，离线底栏提示朝上。组件包不可用时保留原生操作。
 
 ### 5.1 时长与缓动令牌（`styles/base.css`）
 
@@ -125,10 +125,11 @@ Veyra 采用**三层明度阶梯**，不允许在卡片内再套深色或灰色�
 | `--duration-fast` | `150ms` | 透明度、颜色、边框、阴影、焦点环过渡 |
 | `--duration-normal` | `300ms` | 常规平滑过渡 |
 | `--duration-breath` | `4s`（打盹 `11s`） | 对话顶栏头像呼吸光晕 |
-| `--duration-spring-snappy` / `--ease-spring-snappy` | `320ms` · `linear()`（`ω=22, ζ=0.72`） | 按钮按压回弹、开关拨杆拉长与翻转 |
-| `--duration-spring` / `--ease-spring` | `400ms` · `linear()`（`ω=18, ζ=0.68`） | 选项卡滑动胶囊、菜单展开、侧栏宽窄过渡 |
-| `--duration-spring-gentle` / `--ease-spring-gentle` | `420ms` · `linear()`（`ω=15, ζ=0.84`） | 面板入场、弹窗、对话消息滑入（克制不弹跳） |
-| `--ease-smooth` | `cubic-bezier(0.22, 1, 0.36, 1)` | 透明度、颜色、阴影、背景过渡 |
+| `--ease-out-expo` | `cubic-bezier(0.22, 1, 0.36, 1)` | 伙伴模式消息、菜单、弹窗、侧栏、后台任务条与游戏排序让位 |
+| `--ease-spring` | `cubic-bezier(0.34, 1.32, 0.64, 1)` | 按钮、开关拨杆与选项卡滑动胶囊 |
+| `--duration-spring-snappy` / `--duration-spring` / `--duration-spring-gentle` | `320ms` / `400ms` / `420ms` | 保留三档时长。伙伴模式的 `--ease-spring-snappy` 指向弹性曲线，`--ease-spring-gentle` 和 `--ease-smooth` 指向入场曲线 |
+
+伙伴模式的玻璃效果仅用于局部表面，使用 `--glass-blur` 与 `--glass-shadow`。遮罩不做整屏模糊，不支持背景模糊时使用实色底。减少动态效果时关闭流光、排序位移和进退场动画，保留复制与保存结果图标。
 
 ### 5.2 一个组件只做一个动作
 
@@ -168,7 +169,7 @@ Veyra 采用**三层明度阶梯**，不允许在卡片内再套深色或灰色�
 5. **禁止破坏响应式层叠顺序**（由 `app/tests/test_css_order.py` 强制守护）：
    - `@media (max-width: ...)` 必须写在它覆盖的基础规则之后。
    - 更窄的断点（如 `600px`）必须写在更宽的断点（如 `820px`）之后。
-   - 修改 9 层样式加载顺序时，必须同步更新 `app/web/chat.html` 与 `app/tests/css_manifest.py`。
+   - 修改样式加载顺序时，必须同步更新 `app/web/chat.html` 与 `app/tests/css_manifest.py`。剧场共享资源还需核对 `mobile/www/theater/index.html`。
 6. **禁止引入重型渲染特效**：不在日常桌面 UI 中引入 WebGL2 玻璃折射、RGB 色散等高 GPU 占用效果。
 
 ---

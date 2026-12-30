@@ -121,7 +121,7 @@
           '</div>' +
           '<div class="row hb-save">' +
             '<span class="status" id="vcStatus"></span>' +
-            '<button type="button" class="primary" id="vcSave">保存语音设置</button>' +
+            '<button type="button" class="primary" id="vcSave" data-feedback="save">保存语音设置</button>' +
           '</div>' +
         '</div>' +
         vcGroup('tts') +
@@ -226,7 +226,7 @@
             '<span class="status" id="ttsStatus"></span>' +
             '<div class="vc-save-actions">' +
               '<button type="button" id="ttsTest">试听一句</button>' +
-              '<button type="button" class="primary" id="ttsSave">保存朗读设置</button>' +
+              '<button type="button" class="primary" id="ttsSave" data-feedback="save">保存朗读设置</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -429,6 +429,7 @@
           if (mic) mic.hidden = !enabled;
           if (vcSaveBtn) vcSaveBtn.classList.remove('is-dirty');
           el.className = 'status good';
+          window.VeyraFeatures.feedback.saved(vcSaveBtn);
           el.textContent = '语音设置已保存并立即生效';
           loadAsrPanel();
           if (window.MineAgentVoice && window.MineAgentVoice.refreshConfig) {
@@ -773,6 +774,7 @@
           state.ttsMode = data.config.mode || 'click';
           if (ttsSaveBtn) ttsSaveBtn.classList.remove('is-dirty');
           el.className = 'status good';
+          window.VeyraFeatures.feedback.saved(ttsSaveBtn);
           el.textContent = '已保存';
           loadTtsPanel();
         } catch (err) {

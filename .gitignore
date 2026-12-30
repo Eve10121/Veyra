@@ -37,6 +37,12 @@ app/stickers/*/
 .preview/
 _preview/
 
+# Magic UI 与 Radix 仅保留构建配置和集成代码，原始下载和本地构建结果不提交。
+/tools/ui-components/node_modules/
+/tools/ui-components/.cache/
+/app/web/static/theater/vendor/veyra-controls.min.js
+/app/web/static/theater/vendor/veyra-controls.LICENSE.txt
+
 # 宣传视频工程和素材仅保留在本地
 /promo-video/
 

@@ -23,4 +23,6 @@ STYLE_LAYERS = (
     "styles/bond.css",              # 羁绊球与浮窗
     "styles/models-and-combo.css",  # 模型下拉与组合控件
     "theater/theater.css",          # 双模切换器、二级页签与剧场模式样式
+    "theater/interface.css",        # 联网与离线共用的导航、剧场及交互组件
+    "styles/workspace.css",         # 伙伴、桌面和手机联网工作区
 )
