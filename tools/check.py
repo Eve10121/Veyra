@@ -271,14 +271,13 @@ def run_python_tests() -> tuple[bool, str]:
         errors="replace",
     )
     dt = time.perf_counter() - t0
-    out = ((res.stdout or "") + (res.stderr or "")).strip()
-    summary_line = ""
-    for line in reversed(out.splitlines()):
-        if "结果：" in line:
-            summary_line = line.strip()
-            break
+    out = res.stdout or ""
+    summary_line = next((line for line in reversed(out.splitlines()) if line.startswith("结果：")), "")
     if res.returncode != 0:
-        return False, f"全量测试失败 ({dt:.2f}s):\n{out[-3500:]}"
+        # run_tests 在 stdout 末尾汇总断言。模拟异常产生的 stderr 不应挤掉失败原因。
+        failures = "\n".join(line for line in out.splitlines() if line.startswith("FAIL "))
+        detail = out[out.index("===== "):] if "===== " in out else (res.stderr or out)
+        return False, f"全量测试失败 ({dt:.2f}s):\n{failures}\n{detail[-6000:]}"
     return True, f"全量测试通过 ({summary_line or 'ok'}, {dt:.2f}s)"
 
 
