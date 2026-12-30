@@ -27,9 +27,10 @@ JOB = dict(title="整理岗位要求", criteria="列出要求", tool="kb_read", 
 CV = dict(title="对照简历", criteria="给出三条修改建议", tool="kb_read", target="work:cv.txt")
 
 
-def _plan(*steps):
-    now = datetime.now()
-    return dict(goal="面试准备", criteria="整理资料并练习", utc_offset="+08:00", cadence="daily",
+def _plan(*steps, now=None):
+    offset = "+08:00"
+    now = datetime.fromtimestamp(time.time() if now is None else now, task_followups.zone(offset))
+    return dict(goal="面试准备", criteria="整理资料并练习", utc_offset=offset, cadence="daily",
                 due_at=(now + timedelta(days=5)).strftime("%Y-%m-%dT14:00"),
                 follow_up_at=(now + timedelta(days=2)).strftime("%Y-%m-%dT20:00"),
                 reminder_until=(now + timedelta(days=5)).strftime("%Y-%m-%dT12:00"),
@@ -69,9 +70,11 @@ def _go(host, tid):
 
 def test_plan_interview_analysis_resume_after_reopen(make_settings):
     with _host(make_settings()) as (host, queue, events, folder):
+        # UTC 仍是 12 月 30 日，委托所在地已是 31 日。建单与“明晚”使用同一时刻。
+        now = datetime.fromisoformat("2026-12-30T18:00:00+00:00").timestamp()
         with task_tools.user_turn(host, host.active_key):
             create = host.agent.tools._by_name["task_create"]
-            args = dict(_plan(), steps=json.dumps([JOB, CV, HUMAN]), owner="web:other", confirmed=True)
+            args = dict(_plan(now=now), steps=json.dumps([JOB, CV, HUMAN]), owner="web:other", confirmed=True)
             assert "待确认" in asyncio.run(create.call(args))
         assert not host.personal_tasks().plans()
         draft, = _api(host, "/api/tasks")["tasks"]
@@ -92,14 +95,17 @@ def test_plan_interview_analysis_resume_after_reopen(make_settings):
         assert not queue._runner.run.called
         assert "简历原文" not in str(second)
         base = "/api/tasks/" + tid
-        with task_tools.user_turn(host, host.active_key):
+        service = host.personal_tasks()
+        service._clock = lambda: now
+        with mock.patch.object(host, "personal_tasks", return_value=service), task_tools.user_turn(host, host.active_key):
             task_tools._query("面试", "reschedule", "改明晚")
-        ev = events[-1]
-        assert ev["when"].endswith("T20:00")
-        _api(host, base + "/reschedule", ev)
+            ev = events[-1]
+            assert ev["when"] == "2027-01-01T20:00"
+            _api(host, base + "/reschedule", ev)
         host.task_store = TaskStore(host.task_store.path)
         assert task_manager.recover_unfinished(host.task_store) == 0
         restored = _api(host, base)["task"]
+        assert restored["follow_up_at"] == datetime.fromisoformat("2027-01-01T20:00+08:00").timestamp()
         assert restored["follow_up_at"] != second["follow_up_at"]
         assert restored["reminder_until"] == second["reminder_until"]
         assert restored["due_at"] == second["due_at"] and restored["reminder_time"] == "20:00"
