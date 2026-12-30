@@ -18,7 +18,7 @@
     "@capacitor/cli": "8.6.2"
   },
   "overrides": {
-    "tar": "^8.1.2",
+    "tar": "^8.2.3",
     "cross-spawn": "^7.1.2"
   }
 }
