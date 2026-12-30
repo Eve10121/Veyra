@@ -265,41 +265,6 @@
     return s > e ? (h >= s || h < e) : (h >= s && h < e);
   }
 
-  const BOND_SLOTS = ['关系', '偏好', '约定', '进行中'];
-
-  // 羁绊抽屉（2026-11-29）：按固定四槽分组（关系→偏好→约定→进行中），
-  // 槽内把未过期排前、已过期排后，未过期里钉住的排前；保留 retired 条目不过滤。
-  function groupBondItems(items) {
-    const buckets = {};
-    for (const slot of BOND_SLOTS) buckets[slot] = [];
-    let total = 0;
-    for (const raw of Array.isArray(items) ? items : []) {
-      if (!raw || typeof raw !== 'object') continue;
-      const slot = String(raw.slot || '').trim();
-      if (!Object.prototype.hasOwnProperty.call(buckets, slot)) continue;
-      const text = String(raw.text || '').trim();
-      if (!text) continue;
-      buckets[slot].push({
-        slot,
-        text,
-        pinned: Boolean(raw.pinned),
-        retired: Boolean(raw.retired),
-        at: Number(raw.at) || 0,
-        seen_at: Number(raw.seen_at) || 0,
-      });
-      total += 1;
-    }
-    const groups = BOND_SLOTS.map((slot) => {
-      const list = buckets[slot].slice().sort((a, b) => {
-        if (a.retired !== b.retired) return a.retired ? 1 : -1;
-        if (!a.retired && a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        return 0;
-      });
-      return { slot, items: list };
-    });
-    return { total, groups };
-  }
-
   // 距离底部多近算「贴着底」（2026-11-29）：手机键盘把视口压矮后，要不要重新贴底看它。
   function isNearBottom(scrollHeight, scrollTop, clientHeight, slack) {
     const h = Number(scrollHeight);
@@ -487,7 +452,7 @@
     escapeHtml, fmtBytes, fmtWhen, i18nLookup, splitBubbles,
     normalizeHex, mixHex, parseStops, formatStops, gradientCss, stopColorAt,
     bubblePaint, bgPaint, readableInk, isIdle, isNightHour,
-    BOND_SLOTS, groupBondItems, isNearBottom, anchorScrollTop,
+    isNearBottom, anchorScrollTop,
     cleanStreamPreview, hasRichMarkdown, renderMarkdown,
   };
 });

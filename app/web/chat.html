@@ -19,7 +19,6 @@
 <link rel="stylesheet" href="/static/styles/chat-overlays.css" />
 <link rel="stylesheet" href="/static/styles/voice-call.css" />
 <link rel="stylesheet" href="/static/styles/polish-and-motion.css" />
-<link rel="stylesheet" href="/static/styles/bond.css" />
 <link rel="stylesheet" href="/static/styles/models-and-combo.css" />
 <link rel="stylesheet" href="/static/theater/theater.css" />
 <link rel="stylesheet" href="/static/theater/interface.css" />
@@ -101,10 +100,6 @@
         <button type="button" data-welcome="sessions">切换会话</button>
       </div>
     </section>
-
-    <button class="bond-ball" id="bondBall" type="button" aria-expanded="false" aria-controls="bondPop" aria-label="羁绊" title="羁绊">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-    </button>
 
     <div class="vp-subtabs-bar" id="panelSubtabs" hidden></div>
     <section class="panel" id="panel" hidden></section>
@@ -247,26 +242,6 @@
   </div>
 </div>
 
-<aside class="bond-pop" id="bondPop" role="dialog" aria-modal="false" aria-label="羁绊档案" aria-hidden="true" tabindex="-1">
-  <div class="bond-head">
-    <div class="bond-title-wrap">
-      <h2 class="bond-title">羁绊</h2>
-      <p class="bond-sub" id="bondSub">当前人格的长期档案</p>
-    </div>
-    <button type="button" class="bond-close" id="bondClose" aria-label="关闭羁绊浮窗">×</button>
-  </div>
-  <div class="bond-body" id="bondBody"></div>
-</aside>
-
-<!-- 环形模式下点开花瓣时用的详情面板（2026-11-30）：胶囊本身不再拉宽 -->
-<aside class="bond-detail" id="bondDetail" hidden role="dialog" aria-modal="false" aria-label="分类详情">
-  <div class="bond-detail-head">
-    <span class="bond-detail-title" id="bondDetailTitle"></span>
-    <button type="button" class="bond-close" id="bondDetailClose" aria-label="收起详情">×</button>
-  </div>
-  <div class="bond-detail-body" id="bondDetailBody"></div>
-</aside>
-
 <script src="/static/ui-utils.js"></script>
 <script src="/static/features/action-feedback.js"></script>
 <script src="/static/voice.js"></script>
@@ -286,7 +261,6 @@
 <script src="/static/panels/sessions.js"></script>
 <script src="/static/features/avatar-crop.js"></script>
 <script src="/static/features/image-viewer.js"></script>
-<script src="/static/features/bond-drawer.js"></script>
 <script src="/static/features/sse-client.js"></script>
 <script src="/static/features/message-render.js"></script>
 <script src="/static/features/composer.js"></script>

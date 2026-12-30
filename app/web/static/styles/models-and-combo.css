@@ -890,14 +890,6 @@
 }
 
 @media (max-width: 600px) {
-  /* 手机上球离边缘近一点；关闭键给到 40px 触控目标 */
-  .bond-ball {
-    right: 14px;
-  }
-  .bond-close {
-    width: 40px;
-    height: 40px;
-  }
   .panel .hb-tabs {
     display: flex;
     width: 100%;

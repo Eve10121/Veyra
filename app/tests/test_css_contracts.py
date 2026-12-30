@@ -240,44 +240,15 @@ def test_night_tint_is_a_passive_overlay_and_touches_no_color_tokens():
         assert not leaked, "夜间色温不许改颜色令牌：" + ", ".join(leaked)
 
 
-def test_bond_popover_is_inert_when_closed_and_touches_no_color_tokens():
-    """羁绊浮窗（2026-11-29）：关着时不可见也不挡点击，且不改颜色/主题令牌。
-
-    曾经的版本是「右侧抽屉 + 全屏遮罩」，用户认为太重、改成点按钮展开的小浮窗，
-    所以这里额外钉一条：**不要再挂全屏遮罩**（它会盖住聊天和输入框）。
-    """
-    base = _last_rule(".bond-pop")
-    assert "fixed" in base.get("position", ""), ".bond-pop 要 position: fixed（贴着按钮放）"
-    assert base.get("pointer-events") == "none", (
-        ".bond-pop 关闭态必须 pointer-events: none，否则会挡住下面的聊天；现在是 "
-        + repr(base.get("pointer-events"))
-    )
-    assert base.get("opacity") == "0" or base.get("visibility") == "hidden", (
-        ".bond-pop 关闭态必须不可见（opacity: 0 或 visibility: hidden）"
-    )
-
-    opened = _last_rule(".bond-pop.open")
-    assert opened.get("pointer-events") == "auto", ".bond-pop.open 需要 pointer-events: auto"
-    assert opened.get("opacity") == "1", ".bond-pop.open 需要 opacity: 1"
-    assert opened.get("visibility") == "visible", ".bond-pop.open 需要 visibility: visible"
-
-    assert not _rules_with(".bond-scrim"), (
-        "羁绊已改成浮窗：不该再有全屏遮罩（.bond-scrim 会盖住聊天和输入框）"
-    )
-
-    ball = _last_rule(".bond-ball")
-    assert "fixed" in ball.get("position", ""), ".bond-ball 要 position: fixed（浮在聊天区上）"
-    assert ball.get("border-radius") == "50%", (
-        "悬浮球要正圆（border-radius: 50%），现在是 " + repr(ball.get("border-radius"))
-    )
-    assert int(base.get("z-index", "0")) > int(ball.get("z-index", "0")), (
-        "浮窗要盖在球上面：.bond-pop 的 z-index 必须大于 .bond-ball"
-    )
-
-    card = _last_rule(".bond-card")
-    for sel, block in ((".bond-pop", base), (".bond-pop.open", opened), (".bond-card", card)):
-        leaked = [key for key in block if key.startswith("--")]
-        assert not leaked, f"{sel} 不许改颜色/自定义变量：{', '.join(leaked)}"
+def test_bond_floating_widget_is_removed():
+    """2026-12-31：伙伴模式右侧的羁绊悬浮球与浮窗已移除；长期档案改由记忆面板查看。"""
+    html = CHAT_HTML.read_text(encoding="utf-8")
+    for token in ("bondBall", "bondPop", "bond-detail", "bond-drawer.js", "styles/bond.css"):
+        assert token not in html, f"chat.html 还残留羁绊悬浮球内容：{token}"
+    for rel in ("styles/bond.css", "features/bond-drawer.js"):
+        assert not (STATIC_DIR / rel).exists(), f"已移除的文件还在：{rel}"
+    css = _strip_comments(_css_text())
+    assert ".bond-" not in css, "样式表中还残留羁绊悬浮球规则"
 
 
 def test_theme_ids_match_the_backend():

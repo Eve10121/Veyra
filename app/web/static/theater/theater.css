@@ -183,14 +183,8 @@
   }
 }
 
-/* 剧场模式激活时，隐藏伙伴专属顶栏控件与羁绊悬浮球。
+/* 剧场模式激活时，隐藏伙伴专属顶栏控件。
    只针对 PC 壳（.app > header）：手机离线剧场自己的 .m-header 要保持原样。 */
-body.mode-theater .bond-ball,
-body.mode-theater .bond-pop,
-body.mode-theater .bond-detail {
-  display: none !important;
-}
-
 body.mode-theater .app > header {
   display: none !important;
 }

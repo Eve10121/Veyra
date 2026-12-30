@@ -868,7 +868,7 @@
 }
 :root[data-mode="dark"] .row.user .bubble { color: var(--on-accent); }
 :root[data-mode="dark"] .chip {
-  background: var(--panel);
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
   border-color: var(--line);
   color: var(--accent-bright);
 }

@@ -1251,7 +1251,6 @@ function buildCtx(env, backend) {
     avatarUrl: () => '/avatar.png',
     userAvatarUrl: () => '/user-avatar.png',
     syncHeaderAvatar: () => {},
-    syncBondBall: () => {},
     refreshAvatarImages: () => {},
     refreshUserAvatars: () => {},
   };

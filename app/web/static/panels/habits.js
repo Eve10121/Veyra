@@ -2,7 +2,7 @@
 (() => {
   window.VeyraPanels = window.VeyraPanels || {};
   window.VeyraPanels.habits = function (ctx) {
-    const { panelEl, state, botNameEl, escapeHtml, i18nOptionsHtml, saveUi, pickAvatar, uploadUserAvatar, avatarUrl, userAvatarUrl, syncHeaderAvatar, syncBondBall, refreshAvatarImages, refreshUserAvatars } = ctx;
+    const { panelEl, state, botNameEl, escapeHtml, i18nOptionsHtml, saveUi, pickAvatar, uploadUserAvatar, avatarUrl, userAvatarUrl, syncHeaderAvatar, refreshAvatarImages, refreshUserAvatars } = ctx;
 
     async function renderHabits() {
       // 分组用子标签：一屏只显示一组，不再让人从上滚到下（2026-11-22 用户要求）
@@ -740,7 +740,6 @@
         state.hasAvatar = true;
         state.avatarStamp = Date.now();
         syncHeaderAvatar();
-        syncBondBall();
         refreshAvatarImages();
         paintAvatarBox();
         if (avatarStatus) avatarStatus.textContent = '已更新';

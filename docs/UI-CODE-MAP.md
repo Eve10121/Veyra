@@ -27,14 +27,13 @@
 | `app/web/static/styles/chat-overlays.css` | 弹窗、头像裁剪/大图查看器、模式菜单、快捷键浮条 | — |
 | `app/web/static/styles/voice-call.css` | 伙伴通话、字幕与频谱 | — |
 | `app/web/static/styles/polish-and-motion.css` | 视觉精修覆写、打盹 `body.is-idle`、夜间 `body.is-night`、手机抽屉、侧栏拖宽、附件面板 | 后加载视觉覆写 |
-| `app/web/static/styles/bond.css` | 羁绊悬浮球 `#bondBall`、浮窗 `.bond-pop` 与详情卡 | — |
 | `app/web/static/styles/models-and-combo.css` | 形象页、模型预设与组合控件样式 | — |
 | `app/web/static/theater/theater.css` 和 `theater-ui.js` | 剧场、角色卡、世界书、剧场设置 | 与手机离线版共用 |
 | `app/web/static/theater/interface.css`、`interface.js` | 快速查找、剧场控件和离线外观 | 构建 APK 时复制到 `mobile/www/theater/`，离线入口单独维护 |
 | `app/web/static/styles/workspace.css` | 伙伴页面、用量趋势、手机联网导航 | 排在共用样式后 |
 | `app/web/static/app.js` | 对话主流程、SSE 事件循环、`applyAppearance()`、面板装配 | 约 2 935 行 |
 | `app/web/static/panels/*.js` | 12 个独立设置/功能面板 | `start / models / habits / voice / usage / games / extensions / appearance / settings / persona / memory / sessions` |
-| `app/web/static/features/*.js` | 独立交互子模块 | `avatar-crop.js`、`bond-drawer.js`、`image-viewer.js` |
+| `app/web/static/features/*.js` | 独立交互子模块 | `avatar-crop.js`、`image-viewer.js` 等 |
 | `app/web/static/ui-utils.js` | 纯函数（颜色/渐变、Markdown 渲染、节流辅助、闲置/夜间判断） | `app/tests/ui_utils.test.js` 在 Node 中直接测试 |
 
 ---
@@ -78,7 +77,6 @@
 | 渐变编辑器 / 纹理 / 预览 | `.grad-editor`、`.tex-swatch`、`.pv-window` | `styles/panels-core.css`、`styles/themes.css` | `panels/appearance.js` |
 | 手机抽屉 / 侧栏拖宽 / 附件 | `.shell.rail-open`、`.rail-resizer`、`.attach-sheet` | `styles/polish-and-motion.css` | `app.js`（`initMobileRailDrawer`、`initRailResize`） |
 | 打盹与夜间色温 | `body.is-idle`、`body.is-night::after` | `styles/polish-and-motion.css` | `app.js`（`IDLE_AFTER_MS`、`syncNight`）、`ui-utils.js` |
-| 羁绊悬浮球与浮窗 | `#bondBall`、`.bond-pop`、`.bond-detail` | `styles/bond.css` | `features/bond-drawer.js`、`ui-utils.js`（`groupBondItems`） |
 
 ---
 
@@ -89,7 +87,6 @@
 | `app.js` | `applyAppearance()` | 内联写 `--accent`、`--accent-bright`、`--accent-2`、`--accent-glow`、`--on-accent`、`--user`、`--on-user`、`--chat-bg`、`--tex-alpha` 及 `data-theme` / `data-mode` / `data-texture` |
 | `panels/appearance.js` | 主题卡和独立对话背景编辑器 | 外观面板 HTML、七套预设卡片、渐变与纹理控件事件 |
 | `ui-utils.js` | `bubblePaint` / `bgPaint` / `readableInk` / `gradientCss` | 运行时计算渐变背景、聊天底图与可读文字色 |
-| `features/bond-drawer.js` | `placeBall` / 浮窗刷新逻辑 | 悬浮球贴底位置计算、按 `avatarKey` 拉取并分组渲染四槽长期档案 |
 | `services/doc_turn.py` | `display_for()` | 历史记录里把附件正文折叠为简要文档标签 |
 
 > ⚠ 设了「自定义主色」时，`--accent` / `--on-accent` 是**内联值**，优先级高于 CSS。

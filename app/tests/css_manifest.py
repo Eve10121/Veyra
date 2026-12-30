@@ -20,7 +20,6 @@ STYLE_LAYERS = (
     "styles/chat-overlays.css",     # 多选、图片查看、弹层
     "styles/voice-call.css",        # 伙伴通话、头像频谱与字幕
     "styles/polish-and-motion.css", # 动效与外观收口（含生物钟、夜间色温）
-    "styles/bond.css",              # 羁绊球与浮窗
     "styles/models-and-combo.css",  # 模型下拉与组合控件
     "theater/theater.css",          # 双模切换器、二级页签与剧场模式样式
     "theater/interface.css",        # 联网与离线共用的导航、剧场及交互组件

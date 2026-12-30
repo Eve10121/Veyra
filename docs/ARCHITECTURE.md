@@ -62,12 +62,12 @@ app/
   web/
     chat.html              # 主界面骨架与资源版本号
     static/
-      styles/*.css         # 9 层样式（base/chat/panels-core/themes/panels-views/chat-overlays/polish-and-motion/bond/models-and-combo）
+      styles/*.css         # 9 层样式（base/chat/panels-core/themes/panels-views/chat-overlays/polish-and-motion/models-and-combo）
       app.js               # 对话主舞台、SSE 循环、外观应用、模块装配
       ui-utils.js          # 纯函数（颜色/渐变、Markdown 渲染、闲置与夜间判定）
       voice.js             # 本地语音识别（ASR）控制
       panels/*.js          # 12 个独立面板模块
-      features/*.js        # avatar-crop / bond-drawer / image-viewer
+      features/*.js        # avatar-crop / image-viewer
   paths.py                 # WORKSPACE / APP_DIR / DATA_DIR / MEMORY_DIR / SESSION_DIR
   bootstrap.py             # Settings 加载、覆盖层叠加、Agent 与会话装配
   chat_web.py              # 服务主入口与 Bridge

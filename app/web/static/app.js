@@ -423,7 +423,6 @@ if ('serviceWorker' in navigator) {
   let avatarKey = '';    // 当前会话 key：头像按会话取（/avatar.png?key=…），没设就回落全局立绘
   let hasUserAvatar = false;   // 主人自己的头像（没有就用 🐾）
   let userAvatarStamp = 0;
-  let onBondSessionChange = null;
   let sessionMode = 'work';  // 会话模式：chat = 只聊天，work = 允许动手（服务端按它收窄工具表）
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -447,8 +446,6 @@ if ('serviceWorker' in navigator) {
     set hasUserAvatar(v) { hasUserAvatar = v; },
     get userAvatarStamp() { return userAvatarStamp; },
     set userAvatarStamp(v) { userAvatarStamp = v; },
-    get onBondSessionChange() { return onBondSessionChange; },
-    set onBondSessionChange(v) { onBondSessionChange = v; },
     get sessionMode() { return sessionMode; },
     set sessionMode(v) { sessionMode = v; },
   };
@@ -460,7 +457,6 @@ if ('serviceWorker' in navigator) {
     avatarNode,
     miniNode,
     syncHeaderAvatar,
-    syncBondBall,
     refreshAvatarImages,
     refreshUserAvatars,
     applyMode,
@@ -1014,7 +1010,6 @@ if ('serviceWorker' in navigator) {
     avatarUrl,
     userAvatarUrl,
     syncHeaderAvatar,
-    syncBondBall,
     refreshAvatarImages,
     refreshUserAvatars,
   };
@@ -1370,16 +1365,6 @@ if ('serviceWorker' in navigator) {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) syncNight();
   });
-
-  // —— 羁绊档案悬浮球（源码拆分在 static/features/bond-drawer.js） ——
-  if (typeof F.bondDrawer === 'function') {
-    onBondSessionChange = F.bondDrawer({
-      getAvatarKey: () => avatarKey,
-      escapeHtml,
-      UIT,
-      botNameEl,
-    }) || null;
-  }
 
   // —— 手机软键盘（2026-11-29，五修）——
   // 目标：键盘拉起来的过程中，聊天内容**跟着一起平滑上移**，不能先顿一下再跳。

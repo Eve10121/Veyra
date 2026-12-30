@@ -170,26 +170,6 @@ check('start === end 视为没有夜间', UIT.isNightHour(23, 22, 22), false);
 check('小时越界不当夜间', UIT.isNightHour(24, 22, 6), false);
 check('坏值不当夜间', UIT.isNightHour('x', 22, 6), false);
 
-// groupBondItems
-const emptyBond = UIT.groupBondItems(null);
-check('空羁绊总数为0', emptyBond.total, 0);
-check('空羁绊保留四槽顺序', emptyBond.groups.map((g) => g.slot), ['关系', '偏好', '约定', '进行中']);
-
-const groupedBond = UIT.groupBondItems([
-  { slot: '未知', text: '忽略' },
-  { slot: '偏好', text: '   ' },
-  { slot: '偏好', text: '普通偏好', pinned: false, retired: false },
-  { slot: '偏好', text: '过期偏好', pinned: true, retired: true },
-  { slot: '偏好', text: '钉住偏好', pinned: true, retired: false },
-  { slot: '进行中', text: '准备旅行', pinned: false, retired: false },
-  { slot: '关系', text: '叫你老板', pinned: true, retired: false },
-]);
-check('羁绊过滤无效项后总数', groupedBond.total, 5);
-check('羁绊槽位顺序固定', groupedBond.groups.map((g) => g.slot), ['关系', '偏好', '约定', '进行中']);
-check('偏好槽排序：钉住→普通→已过期', groupedBond.groups[1].items.map((x) => x.text), ['钉住偏好', '普通偏好', '过期偏好']);
-check('已过期条目保留retired标记', groupedBond.groups[1].items[2].retired, true);
-check('空槽约定数量为0', groupedBond.groups[2].items.length, 0);
-
 // —— isNearBottom（2026-11-29）：手机键盘压矮视口后要不要重新贴底 ——
 check('正好在底部', UIT.isNearBottom(1000, 800, 200, 140), true);
 check('离底 139px 算贴着', UIT.isNearBottom(1000, 661, 200, 140), true);

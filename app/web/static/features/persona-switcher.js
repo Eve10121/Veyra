@@ -114,25 +114,6 @@
       }
     }
 
-    // 悬浮球用她的头像（2026-11-30 用户提议）；没有头像就保持默认那颗心
-    function syncBondBall() {
-      const ballEl = document.getElementById('bondBall');
-      if (!ballEl || !state.hasAvatar) return;
-      const img = ballEl.querySelector('img.bond-ball-img');
-      if (img) {
-        img.src = avatarUrl();
-        return;
-      }
-      ballEl.innerHTML = '';
-      const im = document.createElement('img');
-      im.className = 'bond-ball-img';
-      im.alt = '';
-      im.src = avatarUrl();
-      // 图片默认可以被浏览器「原生拖拽」，会把我们的 pointer 拖动顶掉（球拖到一半就不动了）
-      im.draggable = false;
-      ballEl.appendChild(im);
-    }
-
     // 换头像后，**已经渲染出来的**消息行也要跟着换。
     // （syncHeaderAvatar 只管顶栏；历史消息里的 <img> 是当时建的，src 还指着旧的。）
     // 只动「她」的头像：主人的那个带 user-mini-img，别一起刷（2026-11-30 实机踩到）。
@@ -240,7 +221,6 @@
         }
         const meta = await resp.json();
         applyMode(meta.mode || 'work');
-        const prevAvatarKey = state.avatarKey;
         state.avatarKey = meta.session || '';
         if (meta.bot) {
           state.botName = meta.bot;
@@ -251,16 +231,12 @@
           botNameEl.title = meta.model ? '模型：' + meta.model : '';
           if (!document.title) document.title = 'Veyra · 本地对话';
         }
-        if (state.avatarKey !== prevAvatarKey && typeof state.onBondSessionChange === 'function') {
-          state.onBondSessionChange(state.avatarKey);
-        }
         if (modelEl) modelEl.textContent = meta.model || '…';
         turnsEl.textContent = `${meta.turns} 条对话` + (meta.summary ? ` · 摘要 ${meta.summary} 字` : '');
         state.hasAvatar = !!meta.avatar;
         // 用头像文件的 mtime 当版本号：换图（全局或某个会话）后地址会变，不会吃旧缓存
         if (meta.avatar_mtime) state.avatarStamp = Number(meta.avatar_mtime) || state.avatarStamp;
         syncHeaderAvatar();
-        syncBondBall();
         refreshAvatarImages();
         // 主人头像（2026-11-30）：没有自定义图就一直用 🐾
         const nextUserAvatar = !!meta.user_avatar;
@@ -357,7 +333,6 @@
       avatarNode,
       miniNode,
       syncHeaderAvatar,
-      syncBondBall,
       refreshAvatarImages,
       refreshUserAvatars,
       applyMode,
