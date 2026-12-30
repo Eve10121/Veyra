@@ -391,6 +391,28 @@ body .m-nav button.active svg { transform: translateY(-1px); }
   .mode-theater .panel .th-card-item:hover { transform: none; border-color: var(--ui-border); }
   .mode-theater .panel .th-card-item:hover img { transform: scale(1.035); }
 }
+/* 保留剧场楼层的文字操作，避免联网和离线面板的通用按钮样式覆盖它。 */
+@media (max-width: 680px), (pointer: coarse) {
+  .th-msg-bar {
+    width: min(100%, 364px);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  #thLog .th-msg-bar button {
+    flex: 1 0 auto;
+    min-width: 32px;
+    min-height: 30px;
+    padding: 2px 4px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+    font: 400 12px/1.4 var(--font-sans);
+    white-space: nowrap;
+  }
+  #thLog .th-msg-bar button:is(:active, :focus-visible) { color: var(--text); }
+  .th-msg-bar .th-swipe-ctrl { flex: none; white-space: nowrap; }
+}
 @media (max-width: 680px) {
   .quick-dialog { margin-top: calc(10px + env(safe-area-inset-top)); width: calc(100% - 20px); max-height: min(68dvh, calc(var(--app-h, 100dvh) - 34px)); }
   .quick-help { display: none; }
