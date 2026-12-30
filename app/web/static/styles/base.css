@@ -126,9 +126,9 @@ html, body {
 
 body {
   background:
-    radial-gradient(960px 540px at 8% -10%, rgba(59, 110, 246, 0.11), transparent 62%),
-    radial-gradient(880px 520px at 95% 4%, rgba(99, 102, 241, 0.11), transparent 58%),
-    radial-gradient(700px 480px at 50% 108%, rgba(56, 189, 248, 0.06), transparent 65%),
+    radial-gradient(960px 540px at 8% -10%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 62%),
+    radial-gradient(880px 520px at 95% 4%, color-mix(in srgb, var(--accent-2) 10%, transparent), transparent 58%),
+    radial-gradient(700px 480px at 50% 108%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 65%),
     var(--bg);
   color: var(--text);
   font: 14.5px/1.62 var(--font-sans);
@@ -349,7 +349,7 @@ code {
   display: flex;
   flex-direction: column;
   background:
-    radial-gradient(650px 320px at 50% 0%, rgba(59, 110, 246, 0.05), transparent 70%),
+    radial-gradient(650px 320px at 50% 0%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 70%),
     linear-gradient(180deg, var(--panel), var(--bg));
   border-right: 1px solid var(--line);
   position: relative;

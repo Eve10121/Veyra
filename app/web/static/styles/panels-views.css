@@ -31,9 +31,29 @@
   border-radius: 10px;
   box-shadow: var(--shadow-sm);
 }
-.task-center button[aria-pressed="true"], .task-center .task-primary {
-  background: var(--accent-fill, var(--accent));
-  color: var(--on-accent);
+.task-center button[aria-pressed="true"] {
+  background: var(--badge-bg, color-mix(in srgb, var(--accent) 10%, transparent));
+  border: 1px solid var(--badge-border, color-mix(in srgb, var(--accent) 18%, transparent));
+  border-radius: 999px;
+  color: var(--badge-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  font-weight: 500;
+}
+.task-center .task-primary {
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  box-shadow: var(--btn-primary-shadow, none);
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  font-weight: 600;
+}
+.task-center .task-primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+  transform: none;
+}
+.task-center .task-primary:active:not(:disabled) {
+  box-shadow: var(--btn-primary-shadow-active, none);
+  transform: scale(0.985);
 }
 .task-center .task-stop, .task-state[data-state="failed"] { color: var(--bad); }
 .task-card {
@@ -439,11 +459,22 @@
   padding: 0 22px;
   font-size: 14px;
   font-weight: 600;
-  color: var(--on-accent, #ffffff);
-  background: color-mix(in srgb, var(--accent-fill) 90%, #0f172a);
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  box-shadow: var(--btn-primary-shadow, none);
+}
+.hb-save button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+  transform: none;
+}
+.hb-save button.primary:active:not(:disabled) {
+  box-shadow: var(--btn-primary-shadow-active, none);
 }
 .hb-save button.primary.is-dirty {
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent-fill) 32%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 /* 语音与朗读面板布局（与习惯面板保持一致） */

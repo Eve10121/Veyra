@@ -561,7 +561,7 @@
    ════════════════════════════════════════════════════════════════ */
 
 /* 每套配色只给「主色 + 背景色相」，明暗由 data-mode 决定 */
-:root[data-theme="studio"]   { --tint: #64748b; --accent: #61bee7; --accent-2: #7c5cff; --on-accent: #141821; }
+:root[data-theme="studio"]   { --tint: #64748b; --accent: #61bee7; --accent-2: #7c5cff; --on-accent: color-mix(in srgb, var(--accent) 18%, #111827); }
 :root[data-theme="original"] { --tint: #b06ab3; --accent: #d63384; --on-accent: #ffffff; }
 :root[data-theme="canopy"]   { --tint: #6f8f5a; --accent: #8a8a2e; --accent-fill: #6e6e25; --on-accent: #ffffff; }
 :root[data-theme="current"]  { --tint: #3aa6a6; --accent: #0f9b8e; --accent-fill: #0c7c72; --on-accent: #ffffff; }
@@ -571,19 +571,33 @@
 
 :root[data-mode="light"] {
   /* 三层明度阶梯：侧边栏（柔和低饱和）→ 主画布（微灰/微暖）→ 卡片（纯净高亮） */
-  --rail-bg: color-mix(in srgb, var(--tint) 12%, #e8ecf3);
-  --canvas-bg: color-mix(in srgb, var(--tint) 6%, #f2f4f8);
+  --rail-bg: color-mix(in srgb, var(--tint) 16%, #eef1f6);
+  --canvas-bg: color-mix(in srgb, var(--tint) 10%, #f5f6fa);
   --card-bg: #ffffff;
   --bg: var(--canvas-bg);
-  --bg-deep: color-mix(in srgb, var(--tint) 12%, #e4e8f0);
-  --panel: color-mix(in srgb, var(--tint) 3%, #ffffff);
-  --panel-2: color-mix(in srgb, var(--tint) 7%, #eff2f6);
+  --bg-deep: color-mix(in srgb, var(--tint) 15%, #e6eaf2);
+  --panel: color-mix(in srgb, var(--tint) 4.5%, #ffffff);
+  --panel-2: color-mix(in srgb, var(--tint) 9%, #f0f2f7);
   --panel-solid: var(--card-bg);
-  --panel-hover: color-mix(in srgb, var(--tint) 11%, #e8ecf3);
-  --surface-input: color-mix(in srgb, var(--tint) 3%, #f8f9fb);
-  --line: color-mix(in srgb, var(--tint) 14%, #e2e6ee);
-  --line-strong: color-mix(in srgb, var(--tint) 22%, #cfd6e2);
-  --line-subtle: color-mix(in srgb, var(--tint) 8%, #eceff4);
+  --panel-hover: color-mix(in srgb, var(--tint) 13%, #e9edf4);
+  --surface-input: color-mix(in srgb, var(--tint) 4.5%, #f9fafc);
+  --line: color-mix(in srgb, var(--tint) 18%, #e2e6ee);
+  --line-strong: color-mix(in srgb, var(--tint) 27%, #cdd4e0);
+  --line-subtle: color-mix(in srgb, var(--tint) 11%, #eceff4);
+  --chrome-bg: color-mix(in srgb, var(--chat-bg, var(--canvas-bg)) 96%, var(--accent) 4%);
+  --chrome-surface: color-mix(in srgb, var(--chat-bg, var(--card-bg)) 10%, color-mix(in srgb, var(--accent) 4%, var(--card-bg)));
+  --chrome-border: color-mix(in srgb, var(--accent) 20%, var(--line));
+  --btn-primary-bg: color-mix(in srgb, var(--accent) 18%, var(--card-bg));
+  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 26%, var(--card-bg));
+  --btn-primary-border: color-mix(in srgb, var(--accent) 30%, transparent);
+  --btn-primary-border-hover: color-mix(in srgb, var(--accent) 40%, transparent);
+  --btn-primary-fg: color-mix(in srgb, var(--accent) 52%, var(--text));
+  --btn-primary-shadow: none;
+  --btn-primary-shadow-hover: none;
+  --btn-primary-shadow-active: none;
+  --badge-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --badge-border: color-mix(in srgb, var(--accent) 18%, transparent);
+  --badge-fg: color-mix(in srgb, var(--accent) 52%, var(--text));
   --inner-glow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --text: #111827;
   --text-soft: #374151;
@@ -617,6 +631,20 @@
   --line: color-mix(in srgb, var(--tint) 16%, #282e3c);
   --line-strong: color-mix(in srgb, var(--tint) 22%, #3a4254);
   --line-subtle: color-mix(in srgb, var(--tint) 11%, #202532);
+  --chrome-bg: color-mix(in srgb, var(--chat-bg, var(--canvas-bg)) 95%, var(--accent) 5%);
+  --chrome-surface: color-mix(in srgb, var(--chat-bg, var(--card-bg)) 12%, color-mix(in srgb, var(--accent) 6%, var(--card-bg)));
+  --chrome-border: color-mix(in srgb, var(--accent) 26%, var(--line));
+  --btn-primary-bg: color-mix(in srgb, var(--accent) 22%, var(--card-bg));
+  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 30%, var(--card-bg));
+  --btn-primary-border: color-mix(in srgb, var(--accent) 36%, transparent);
+  --btn-primary-border-hover: color-mix(in srgb, var(--accent) 48%, transparent);
+  --btn-primary-fg: var(--accent-bright);
+  --btn-primary-shadow: none;
+  --btn-primary-shadow-hover: none;
+  --btn-primary-shadow-active: none;
+  --badge-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --badge-border: color-mix(in srgb, var(--accent) 18%, transparent);
+  --badge-fg: var(--accent-bright);
   --inner-glow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --text: #f3f5f9;
   --text-soft: #cbd2df;
@@ -635,6 +663,16 @@
   --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.35);
   --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.5);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.36), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+/* 渐变聊天背景时 --chat-bg 不是纯色，回退到 --canvas-bg / --card-bg 与主色混色 */
+:root[data-mode="light"][data-chat-gradient] {
+  --chrome-bg: color-mix(in srgb, var(--canvas-bg) 90%, var(--accent) 6%);
+  --chrome-surface: color-mix(in srgb, var(--card-bg) 94%, var(--accent) 5%);
+}
+:root[data-mode="dark"][data-chat-gradient] {
+  --chrome-bg: color-mix(in srgb, var(--canvas-bg) 88%, var(--accent) 7%);
+  --chrome-surface: color-mix(in srgb, var(--card-bg) 90%, var(--accent) 7%);
 }
 
 /* 外观面板 */
@@ -847,12 +885,16 @@
   color: var(--text);
   border-color: var(--line);
 }
-:root[data-mode="dark"] .panel button:not(.primary):not(.grad-stop) {
+:root[data-mode="dark"] .panel button:not(.primary):not(.task-primary):not([aria-pressed="true"]):not(.grad-stop) {
   background: var(--panel-2);
   border-color: var(--line);
   color: var(--text);
 }
-:root[data-mode="dark"] .panel button.primary { color: var(--on-accent); }
+:root[data-mode="dark"] .panel button:not(.primary):not(.task-primary):not([aria-pressed="true"]):not(.grad-stop):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+}
+:root[data-mode="dark"] .panel button.primary { color: var(--btn-primary-fg, var(--accent-bright)); }
 :root[data-mode="dark"] .panel .theme-grid .theme-card:hover {
   background: var(--panel-hover);
 }

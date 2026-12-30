@@ -583,10 +583,11 @@
   vertical-align: middle;
 }
 .mem-tag.on {
-  color: var(--on-accent);
-  background: var(--accent-fill);
-  border-color: transparent;
-  font-weight: 600;
+  color: var(--badge-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  background: var(--badge-bg, color-mix(in srgb, var(--accent) 10%, transparent));
+  border-color: var(--badge-border, color-mix(in srgb, var(--accent) 18%, transparent));
+  border-radius: 999px;
+  font-weight: 500;
 }
 
 .mem-item .mini {
@@ -1355,8 +1356,8 @@ body.rail-mini .rail-toggle::before {
 }
 
 .panel button:hover {
-  background: var(--panel-hover);
-  border-color: rgba(17, 24, 39, 0.10);
+  background: color-mix(in srgb, var(--accent) 8%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .panel button:not(.grad-stop):active:not(:disabled) {
@@ -1364,26 +1365,28 @@ body.rail-mini .rail-toggle::before {
 }
 
 .panel button.primary {
-  background: var(--accent-fill);
-  border: none;
-  box-shadow: none;
-  color: var(--on-accent);
-  font-weight: 500;
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  box-shadow: var(--btn-primary-shadow, none);
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  font-weight: 600;
   transition:
     background 150ms var(--ease-smooth),
+    border-color 150ms var(--ease-smooth),
     box-shadow 150ms var(--ease-smooth),
-    transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    transform 120ms var(--ease-smooth);
 }
 
 .panel button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-fill) 92%, #000000);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent-fill) 24%, transparent);
-  transform: translateY(-1px);
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+  transform: none;
 }
 
 .panel button.primary:active:not(:disabled) {
-  transform: scale(0.96);
-  box-shadow: none;
+  transform: scale(0.985);
+  box-shadow: var(--btn-primary-shadow-active, none);
 }
 
 .panel button:disabled {

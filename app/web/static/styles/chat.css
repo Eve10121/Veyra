@@ -909,9 +909,19 @@ main::-webkit-scrollbar-thumb:hover,
   cursor: pointer;
 }
 .inline-edit-actions button.primary {
-  border-color: transparent;
-  background: var(--accent-fill);
-  color: var(--on-accent);
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  box-shadow: var(--btn-primary-shadow, none);
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  font-weight: 600;
+}
+.inline-edit-actions button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+}
+.inline-edit-actions button.primary:active:not(:disabled) {
+  box-shadow: var(--btn-primary-shadow-active, none);
 }
 
 /* 空状态舞台 */
@@ -1329,14 +1339,21 @@ footer.drop-target .composer {
   border-color: #d9dee7;
 }
 .modal button.primary {
-  border-color: transparent;
-  background: linear-gradient(135deg, var(--accent-fill), color-mix(in srgb, var(--accent-fill) 82%, #000));
-  color: var(--on-accent);
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
   font-weight: 600;
-  box-shadow: 0 4px 14px var(--accent-glow);
+  box-shadow: var(--btn-primary-shadow, none);
 }
-.modal button.primary:hover {
-  filter: brightness(1.06);
+.modal button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+  transform: none;
+}
+.modal button.primary:active:not(:disabled) {
+  box-shadow: var(--btn-primary-shadow-active, none);
+  transform: scale(0.985);
 }
 
 /* 桌面端更新提醒：版本号 + 更新日志 + 下载进度 */

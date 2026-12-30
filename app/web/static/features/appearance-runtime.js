@@ -106,14 +106,15 @@
         const g = parseInt(color.slice(3, 5), 16);
         const b = parseInt(color.slice(5, 7), 16);
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        root.style.setProperty('--tint', color);
         root.style.setProperty('--accent', color);
         root.style.setProperty('--accent-fill', color);
         root.style.setProperty('--accent-2', color);
         root.style.setProperty('--accent-bright', color);
         root.style.setProperty('--accent-glow', color + '2e');
-        root.style.setProperty('--on-accent', lum > 150 ? '#141821' : '#ffffff');
+        root.style.setProperty('--on-accent', lum > 150 ? `color-mix(in srgb, ${color} 18%, #111827)` : '#ffffff');
       } else {
-        ['--accent', '--accent-fill', '--accent-2', '--accent-bright', '--accent-glow', '--on-accent'].forEach((k) =>
+        ['--tint', '--accent', '--accent-fill', '--accent-2', '--accent-bright', '--accent-glow', '--on-accent'].forEach((k) =>
           root.style.removeProperty(k)
         );
       }

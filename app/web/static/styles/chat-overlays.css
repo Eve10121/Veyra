@@ -284,9 +284,19 @@
   cursor: pointer;
 }
 .tool-confirm-card .tc-actions button.primary {
-  border-color: var(--accent);
-  background: var(--accent-fill);
-  color: var(--on-accent);
+  border: 1px solid var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
+  box-shadow: var(--btn-primary-shadow, none);
+  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
+  font-weight: 600;
+}
+.tool-confirm-card .tc-actions button.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
+  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
+  box-shadow: var(--btn-primary-shadow-hover, none);
+}
+.tool-confirm-card .tc-actions button.primary:active:not(:disabled) {
+  box-shadow: var(--btn-primary-shadow-active, none);
 }
 .tool-confirm-card .tc-actions button:disabled {
   opacity: .55;
@@ -368,27 +378,27 @@ header button.mode-chip::after {
 }
 /* 2026-12-08：对话模式胶囊改为跟随主题色，不再写死青绿，避免和靛蓝等主题冲突 */
 header button.mode-chip[data-mode="chat"] {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--badge-fg, color-mix(in srgb, var(--accent) 47%, var(--text)));
+  border-color: var(--badge-border, color-mix(in srgb, var(--accent) 34%, transparent));
+  background: var(--badge-bg, color-mix(in srgb, var(--accent) 13%, var(--card-bg)));
 }
 @media (hover: hover) {
   header button.mode-chip[data-mode="chat"]:hover {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--badge-fg, color-mix(in srgb, var(--accent) 47%, var(--text)));
+    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+    background: color-mix(in srgb, var(--accent) 18%, var(--card-bg));
   }
 }
 :root[data-mode="dark"] header button.mode-chip[data-mode="chat"] {
   color: var(--accent-bright);
-  border-color: color-mix(in srgb, var(--accent-bright) 34%, transparent);
-  background: color-mix(in srgb, var(--accent-bright) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 @media (hover: hover) {
   :root[data-mode="dark"] header button.mode-chip[data-mode="chat"]:hover {
     color: var(--accent-bright);
-    border-color: color-mix(in srgb, var(--accent-bright) 54%, transparent);
-    background: color-mix(in srgb, var(--accent-bright) 20%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
   }
 }
 header button.mode-chip[data-mode="work"] {

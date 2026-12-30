@@ -182,25 +182,34 @@ body:has(#log .row.streaming, #log .row.typing) .avatar-presence {
 
 /* ── 17.3 对话主界面升级（气泡 + 连续分组 + 悬浮毛玻璃指挥舱） ───── */
 header {
-  background: color-mix(in srgb, var(--canvas-bg) 82%, transparent);
-  backdrop-filter: blur(18px) saturate(1.2);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(1.22);
+  border-bottom: 1px solid color-mix(in srgb, var(--chrome-border, var(--line)) 68%, transparent);
   box-shadow: none;
 }
 :root[data-mode="dark"] header {
-  background: color-mix(in srgb, var(--canvas-bg) 80%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  background: color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 82%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--chrome-border, var(--line)) 68%, transparent);
   box-shadow: none;
 }
 header button {
-  background: color-mix(in srgb, var(--card-bg) 85%, transparent);
-  border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
+  background: color-mix(in srgb, var(--chrome-surface, var(--card-bg)) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--chrome-border, var(--line)) 82%, transparent);
   border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 8%, rgba(15, 23, 42, 0.05));
+}
+header button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 8%, var(--chrome-surface, var(--card-bg)));
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 :root[data-mode="dark"] header button {
-  background: color-mix(in srgb, var(--card-bg) 88%, transparent);
-  border-color: color-mix(in srgb, var(--line) 90%, transparent);
+  background: color-mix(in srgb, var(--chrome-surface, var(--card-bg)) 88%, transparent);
+  border-color: color-mix(in srgb, var(--chrome-border, var(--line)) 82%, transparent);
+  color: var(--text);
+}
+:root[data-mode="dark"] header button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 14%, var(--chrome-surface, var(--card-bg)));
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
 }
 
 /* 聊天背景与纹理统一在文件上半部分的 #log 规则里（2026-11-28）。
@@ -255,66 +264,77 @@ header button {
 
 /* 底部悬浮指挥舱（Floating Dock） */
 footer {
-  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--canvas-bg) 82%, transparent) 42%, var(--canvas-bg) 100%);
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 80%, transparent) 44%,
+    color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 96%, transparent) 100%
+  );
   border-top: none;
 }
 :root[data-mode="dark"] footer {
-  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--canvas-bg) 82%, transparent) 42%, var(--canvas-bg) 100%);
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 80%, transparent) 44%,
+    color-mix(in srgb, var(--chrome-bg, var(--canvas-bg)) 96%, transparent) 100%
+  );
   border-top: none;
 }
 
 .composer {
   max-width: 860px;
-  background: color-mix(in srgb, var(--card-bg) 84%, transparent);
+  background: color-mix(in srgb, var(--chrome-surface, var(--card-bg)) 88%, transparent);
   backdrop-filter: blur(22px) saturate(1.25);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line-strong));
   box-shadow:
-    0 12px 34px rgba(15, 23, 42, 0.09),
+    0 12px 34px color-mix(in srgb, var(--accent) 10%, rgba(15, 23, 42, 0.08)),
     0 2px 8px rgba(15, 23, 42, 0.04),
     inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 .composer:focus-within {
-  background: color-mix(in srgb, var(--card-bg) 95%, transparent);
+  background: color-mix(in srgb, var(--chrome-surface, var(--card-bg)) 96%, transparent);
   border-color: color-mix(in srgb, var(--accent) 48%, transparent);
   box-shadow:
-    0 12px 32px rgba(15, 23, 42, 0.1),
-    0 0 0 2.5px color-mix(in srgb, var(--accent) 12%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    0 12px 32px color-mix(in srgb, var(--accent) 14%, rgba(15, 23, 42, 0.09)),
+    0 0 0 2.5px color-mix(in srgb, var(--accent) 14%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.86);
 }
 :root[data-mode="dark"] .composer {
-  background: color-mix(in srgb, var(--card-bg) 82%, transparent);
+  background: color-mix(in srgb, var(--chrome-surface, var(--card-bg)) 86%, transparent);
   backdrop-filter: blur(22px) saturate(1.25);
-  border-color: color-mix(in srgb, #ffffff 10%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.10));
   box-shadow:
     0 16px 40px rgba(0, 0, 0, 0.45),
     0 2px 8px rgba(0, 0, 0, 0.3),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 :root[data-mode="dark"] .composer:focus-within {
-  background: color-mix(in srgb, var(--card-bg) 94%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--chrome-surface, var(--card-bg)) 95%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
   box-shadow:
     0 14px 38px rgba(0, 0, 0, 0.48),
-    0 0 0 2.5px color-mix(in srgb, var(--accent) 18%, transparent),
+    0 0 0 2.5px color-mix(in srgb, var(--accent) 20%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .composer .attach {
   border-radius: 14px;
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--chrome-border, var(--line)) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--chrome-surface, var(--card-bg)));
 }
 .composer .attach:hover {
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--chrome-surface, var(--card-bg)));
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--ui-ink, var(--accent));
 }
 :root[data-mode="dark"] .composer .attach {
-  background: color-mix(in srgb, #ffffff 6%, transparent);
-  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--chrome-border, var(--line)) 55%, transparent);
 }
 :root[data-mode="dark"] .composer .attach:hover {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
   color: var(--accent-bright);
 }
 
@@ -322,9 +342,10 @@ footer {
   border-radius: 14px;
   background: var(--user);
   color: var(--on-user, var(--on-accent));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   box-shadow:
-    0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
 
 .hint {
@@ -710,12 +731,12 @@ header button,
 .send:hover:not(:disabled),
 header button:hover:not(:disabled),
 .composer .attach:hover:not(:disabled),
-.panel button:not(.grad-stop):hover:not(:disabled),
+.panel button:not(.grad-stop):not(.primary):not(.task-primary):hover:not(:disabled),
 .theme-card:hover,
 .hb-tab:hover,
 .provider-chip:hover,
 .bubble-styles button:hover,
-.modal button:hover:not(:disabled) {
+.modal button:not(.primary):hover:not(:disabled) {
   transform: translateY(-1px);
 }
 

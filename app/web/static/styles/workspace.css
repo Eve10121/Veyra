@@ -1,6 +1,6 @@
 /* 页面布局在既有配色和字体令牌之上，聊天背景与气泡仍由外观设置管理。 */
 body .shell .app { background-color: var(--canvas-bg); }
-body .shell .app:has(#log:not([hidden])) { background-image: none; }
+body .shell .app:has(#log:not([hidden])) { background-color: var(--chrome-bg, var(--canvas-bg)); background-image: none; }
 .shell .rail .brand { container: rail-brand / inline-size; border-bottom: 0; letter-spacing: -.02em; margin-bottom: 0; }
 .shell .rail .brand-logo { width: 28px; height: 28px; }
 .shell .rail .brand-name { font-size: 18px; }
@@ -182,7 +182,7 @@ dialog.img-viewer { width: 100%; height: 100%; max-width: none; max-height: none
 .app #log .row.bot .bubble { border-color: color-mix(in srgb, var(--line) 72%, transparent); }
 .app #log :is(.turn-actions, .meta-line) { color: var(--ui-sub); }
 .app #log .row:focus-within .turn-actions { opacity: 1; pointer-events: auto; }
-.app footer .composer { border-color: var(--line-strong); }
+.app footer .composer { border-color: color-mix(in srgb, var(--accent) 18%, var(--line-strong)); }
 .app footer .composer:focus-within { border-color: var(--ui-border); }
 .app footer .composer textarea { caret-color: var(--ui-ring); }
 .app footer .composer .attach { color: var(--ui-ink); }
@@ -302,7 +302,21 @@ body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .m
     -webkit-backdrop-filter: var(--glass-blur);
     backdrop-filter: var(--glass-blur);
   }
-  .app > header { --glass-base: var(--canvas-bg); }
+  .app > header { --glass-base: var(--chrome-bg, var(--canvas-bg)); box-shadow: none; }
+  .app footer .composer {
+    --glass-base: var(--chrome-surface, var(--card-bg));
+    box-shadow:
+      0 12px 34px color-mix(in srgb, var(--accent) 10%, rgba(15, 23, 42, 0.08)),
+      0 2px 8px rgba(15, 23, 42, 0.04),
+      inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  }
+  :root[data-mode="dark"] .app footer .composer {
+    border-color: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.10));
+    box-shadow:
+      0 16px 40px rgba(0, 0, 0, 0.45),
+      0 2px 8px rgba(0, 0, 0, 0.3),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
   .app > header :is(.mode-menu, .more-menu) { --glass-base: var(--card-bg); }
 }
 body:not(.mode-theater) .app footer .composer:focus-within {
