@@ -17,6 +17,18 @@ __pycache__/
 !/docs/THEATER-FORMATS.md
 !/docs/THEATER-EXTENSIONS.md
 
+# 计划统一放在 docs/plans/，任意层级的 plans/ 目录都只留本地。
+# 同时排除散落的计划文档，保留 task_plans.py、plan-cards.js 等源码。
+[Pp][Ll][Aa][Nn][Ss]/
+[Pp][Ll][Aa][Nn]*.md
+*[-_. ][Pp][Ll][Aa][Nn]*.md
+[Pp][Ll][Aa][Nn]*.txt
+*[-_. ][Pp][Ll][Aa][Nn]*.txt
+*计划*.md
+*计划*.txt
+*规划*.md
+*规划*.txt
+
 # 测试临时目录兜底（正常会写入系统 TEMP，手动在根目录下跑 pytest 时防止误提交）
 /cache_media_test/
 /cache_sessions_test/
