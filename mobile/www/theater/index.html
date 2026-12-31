@@ -4,34 +4,12 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
 <title>Veyra · 离线剧场</title>
+<meta name="theme-color" />
+<link rel="stylesheet" href="./offline-theme.css" />
+<script src="./interface.js"></script>
+<script>const bindOfflineAppearance = window.VeyraInterface.installLocalTheme();</script>
 <style>
   :root {
-    color-scheme: light dark;
-    --rail-bg: #e7ebf2;
-    --canvas-bg: #f1f3f8;
-    --card-bg: #ffffff;
-    --bg: var(--canvas-bg);
-    --panel: #ffffff;
-    --panel-2: #eff2f6;
-    --panel-hover: #e8ecf3;
-    --surface-input: #f8f9fb;
-    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.045);
-    --shadow-xs: 0 1px 2px rgba(17, 24, 39, 0.04);
-    --line: #e5e7eb;
-    --line-strong: #d7dce4;
-    --line-subtle: #eef1f5;
-    --text: #141821;
-    --text-soft: #3a4252;
-    --muted: #6b7280;
-    --accent: #61bee7;
-    --accent-fill: #61bee7;
-    --on-accent: #ffffff;
-    --good: #16a34a;
-    --warn: #d97706;
-    --bad: #e11d48;
-    --shadow-sm: 0 4px 14px rgba(17, 24, 39, 0.07);
-    --shadow-float: 0 16px 40px rgba(17, 24, 39, 0.12);
-    --bot-bg: #ffffff;
     --r-sm: 10px;
     --r-md: 14px;
     --r-lg: 18px;
@@ -130,26 +108,6 @@
     width: 19px;
     transform: translateX(11px);
   }
-    :root[data-mode="dark"] {
-      --rail-bg: #12161e;
-      --canvas-bg: #0f131a;
-      --card-bg: #171c26;
-      --bg: var(--canvas-bg);
-      --panel: #171c26;
-      --panel-2: #1f2633;
-      --panel-hover: #273040;
-      --surface-input: #141923;
-      --line: #283140;
-      --line-strong: #354154;
-      --line-subtle: #202836;
-      --text: #e6eaf2;
-      --text-soft: #c4ccda;
-      --muted: #8b97a8;
-      --accent: #61bee7;
-      --accent-fill: #61bee7;
-      --warn: #fbbf24;
-      --bot-bg: #1b2230;
-    }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; margin: 0; overflow: hidden; }
   body {
@@ -158,50 +116,6 @@
     font-family: var(--font-sans);
     display: flex;
     flex-direction: column;
-  }
-  .m-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
-    background: var(--card-bg);
-    border-bottom: 1px solid var(--line);
-    flex-shrink: 0;
-  }
-  .m-mode-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px;
-    border-radius: 999px;
-    background: var(--panel-2);
-    border: 1px solid var(--line-subtle);
-    gap: 2px;
-  }
-  .m-mode-pill button {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font-size: 12.5px;
-    font-weight: 600;
-    padding: 5px 11px;
-    border-radius: 999px;
-    cursor: pointer;
-  }
-  .m-mode-pill button.is-offline {
-    opacity: 0.6;
-  }
-  .m-mode-pill button.active {
-    background: var(--card-bg);
-    color: var(--text);
-    box-shadow: var(--shadow-xs);
-  }
-  .m-badge {
-    font-size: 11.5px;
-    color: var(--muted);
-    padding: 4px 9px;
-    border-radius: 999px;
-    background: var(--panel-2);
   }
   .m-panel {
     flex: 1;
@@ -221,8 +135,8 @@
     grid-template-columns: repeat(4, 1fr);
     gap: 4px;
     padding: 8px 8px max(6px, env(safe-area-inset-bottom));
-    background: #f8fafc;
-    border-top: 1px solid rgba(15, 23, 42, 0.07);
+    background: var(--card-bg);
+    border-top: 1px solid var(--line);
     flex-shrink: 0;
   }
   .m-nav button {
@@ -251,8 +165,8 @@
     fill: none;
   }
   .m-nav button.active {
-    color: #2563eb;
-    background: transparent;
+    color: var(--btn-primary-fg);
+    background: var(--btn-primary-bg);
     font-weight: 600;
   }
   /* 输入法弹起时收起底部导航，把高度全留给聊天 */
@@ -262,9 +176,9 @@
   /* 表单基础样式，与 PC 端 panels-core.css 对齐 */
   button { font-family: inherit; }
   button.primary {
-    background: var(--accent-fill);
-    color: var(--on-accent);
-    border: 0;
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    border: 1px solid var(--btn-primary-border);
     border-radius: 10px;
     padding: 8px 14px;
     font-weight: 600;
@@ -319,23 +233,26 @@
   .status.ok { color: var(--good); }
   .status.err { color: var(--bad); }
   .sub { margin: 0 0 6px; font-size: 14px; }
-  .th-topbar { padding: 10px 12px; }
   .th-composer-wrap { padding: 8px 10px 10px; }
 </style>
 <link rel="stylesheet" href="./theater.css" />
 <link rel="stylesheet" href="./interface.css" />
-<script src="./interface.js"></script>
 <script defer src="./vendor/veyra-controls.min.js"></script>
-<script>const bindOfflineAppearance = window.VeyraInterface.installLocalTheme();</script>
 </head>
 <body class="mode-theater">
-<header class="m-header">
-  <div class="m-mode-pill" role="group" aria-label="模式切换">
-    <button type="button" class="is-offline" id="btnCompanion" title="电脑离线，点击前往连接页">伙伴 · 离线</button>
-    <button type="button" class="active" aria-current="page" id="mTheater">剧场</button>
+<header id="offlineHeaderHost">
+  <div class="th-topbar">
+    <button type="button" class="th-offline-menu" aria-label="模式与连接" title="模式与连接" aria-haspopup="dialog" aria-controls="offlineModeMenu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <div class="th-char-head">
+      <div class="th-avatar"><span class="th-avatar-fallback">剧</span></div>
+      <div class="th-char-meta">
+        <div class="th-char-name">离线剧场</div>
+        <div class="th-char-sub">本机运行</div>
+      </div>
+    </div>
   </div>
-  <span class="m-badge">本机</span>
-  <button type="button" class="quick-open" id="quickOpen" aria-label="快速查找" aria-haspopup="dialog" hidden></button>
 </header>
 
 <section class="m-panel panel" id="panel"></section>
@@ -358,6 +275,21 @@
     <span>剧场设置</span>
   </button>
 </nav>
+
+<dialog class="offline-mode-menu" id="offlineModeMenu" aria-label="模式与连接">
+  <div class="offline-menu-panel">
+    <div class="offline-menu-head">
+      <span class="offline-menu-kicker">模式与连接</span>
+      <button type="button" class="offline-menu-close" id="offlineMenuCloseBtn" aria-label="关闭">×</button>
+    </div>
+    <p class="offline-menu-status">当前：本机离线</p>
+    <button type="button" class="offline-menu-go" id="offlineGoCompanion">
+      <strong>伙伴 · 在线</strong>
+      <span>电脑在线时切回伙伴；离线时前往连接页</span>
+    </button>
+    <button type="button" class="offline-menu-stay" id="offlineMenuStay">继续留在离线剧场</button>
+  </div>
+</dialog>
 
 <script src="./jquery-loader.js"></script>
 <script src="./png-card-parser.js"></script>
@@ -399,10 +331,12 @@
   T.store.setTransport(offlineTransport);
 
   let ctrl = null;
-  let quick;
+  let navUi;
+  const offlineHeaderHost = document.getElementById('offlineHeaderHost');
   function setPanel(name) {
     panelEl.dataset.panel = name;
-    quick?.setActive(name);
+    navUi?.setActive(name);
+    offlineHeaderHost?.classList.toggle('is-chat', name === 'theater-chat');
     navBtns.forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === name);
       if (b.dataset.tab === name) b.setAttribute('aria-current', 'page');
@@ -426,14 +360,10 @@
   navBtns.forEach((b) => {
     b.addEventListener('click', () => setPanel(b.dataset.tab));
   });
-  document.getElementById('mTheater').onclick = () => setPanel('theater-chat');
-  const originalBack = window.veyraHandleBack;
-  quick = window.VeyraInterface.mount({
+  navUi = window.VeyraInterface.mount({
     offline: true,
     current: () => panelEl.dataset.panel,
     navigate: setPanel,
-    // 保留原生 WebView 的返回历史，仅在查找窗口打开时截获一次返回。
-    onOpenChange(open) { window.veyraHandleBack = open ? quick.close : originalBack; },
   });
 
   // 软键盘弹起时收起底部导航（打字视野优先）
@@ -441,7 +371,35 @@
     T.offline.installKeyboardInsetWatcher();
   }
 
-  document.getElementById('btnCompanion').addEventListener('click', () => {
+  const modeMenu = document.getElementById('offlineModeMenu');
+  const previousBackHandler = window.veyraHandleBack;
+  let menuTrigger = null;
+
+  function syncMenuTriggerState(open) {
+    document.querySelectorAll('.th-offline-menu').forEach((button) => {
+      button.setAttribute('aria-expanded', String(open));
+    });
+  }
+
+  function closeModeMenu() {
+    if (modeMenu.open) modeMenu.close();
+  }
+
+  function openModeMenu(trigger) {
+    if (modeMenu.open) return;
+    if (document.querySelector('.th-topbar-actions.is-open')) {
+      document.getElementById('thMoreToggle')?.click();
+    }
+    menuTrigger = trigger;
+    modeMenu.showModal();
+    syncMenuTriggerState(true);
+    window.veyraHandleBack = () => {
+      closeModeMenu();
+      return true;
+    };
+  }
+
+  function goOnlineCompanion() {
     // APK 里优先让原生层去探测电脑端：在线就切回电脑页面，离线就留在连接页
     const net = window.VeyraAndroidNet;
     if (net && typeof net.openPcEndpoint === 'function') {
@@ -451,7 +409,27 @@
       } catch (_) { /* 非 Android 环境回落到普通跳转 */ }
     }
     location.href = '../index.html';
+  }
+
+  document.addEventListener('click', (event) => {
+    const trigger = event.target?.closest?.('.th-offline-menu');
+    if (trigger) openModeMenu(trigger);
   });
+  modeMenu.addEventListener('close', () => {
+    window.veyraHandleBack = previousBackHandler;
+    syncMenuTriggerState(false);
+    if (menuTrigger?.isConnected) menuTrigger.focus({ preventScroll: true });
+    menuTrigger = null;
+  });
+  modeMenu.addEventListener('click', (event) => {
+    if (event.target === modeMenu) closeModeMenu();
+  });
+  document.getElementById('offlineMenuCloseBtn').onclick = closeModeMenu;
+  document.getElementById('offlineMenuStay').onclick = closeModeMenu;
+  document.getElementById('offlineGoCompanion').onclick = () => {
+    closeModeMenu();
+    goOnlineCompanion();
+  };
 
   setPanel('theater-chat');
 })();

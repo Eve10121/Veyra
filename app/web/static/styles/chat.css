@@ -454,7 +454,7 @@ main::-webkit-scrollbar-thumb:hover,
   display: block;
 }
 
-/* 系统事件通知条（如定时提醒触发） */
+/* 所有来源的事件行直接显示在聊天背景上，只有来源标签带主题色。 */
 .sysnote {
   display: flex;
   gap: 8px;
@@ -462,12 +462,9 @@ main::-webkit-scrollbar-thumb:hover,
   justify-content: center;
   max-width: 680px;
   margin: 12px auto;
-  padding: 5px 14px;
+  padding: 4px 10px;
   font-size: 12px;
   color: var(--muted);
-  background: var(--bg);
-  border: 1px solid var(--line-subtle);
-  border-radius: 999px;
   width: fit-content;
 }
 .sysnote-tag {
@@ -477,7 +474,7 @@ main::-webkit-scrollbar-thumb:hover,
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  color: var(--accent);
+  color: var(--ui-ink, var(--accent));
 }
 
 /* 正在输入指示器 */

@@ -23,6 +23,7 @@
 | `app/web/static/styles/models-and-combo.css` | 形象页、模型预设与组合控件样式 | — |
 | `app/web/static/theater/theater.css` 和 `theater-ui.js` | 剧场、角色卡、世界书、剧场设置 | 与手机离线版共用 |
 | `app/web/static/theater/interface.css`、`interface.js` | 快速查找、剧场控件和离线外观 | 构建 APK 时复制到 `mobile/www/theater/`，离线入口单独维护 |
+| `app/web/static/theater/offline-theme.css` | 连接页与离线剧场共用的七套配色、明暗变量 | 色相与 `styles/themes.css` 对齐。两页在 head 同步调用 `installLocalTheme()`，`theater-ui.js` 仅在离线设置页挂载选择器 |
 | `app/web/static/app.js` | 入口与模块装配、面板切换、前后台切换 | SSE 在 `features/sse-client.js`，外观在 `features/appearance-runtime.js` |
 | `app/web/static/panels/*.js` | 业务面板和委托卡 | `tasks.js` 管理任务列表，`plan-cards.js` 复用聊天与任务中心的卡片 |
 | `app/web/static/features/*.js` | 独立交互子模块 | `avatar-crop.js`、`image-viewer.js` 等 |

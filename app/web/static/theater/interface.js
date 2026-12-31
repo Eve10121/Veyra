@@ -18,7 +18,7 @@
     ['theater-chat', '剧场对话', 'theater chat 扮演'],
     ['theater-cards', '角色卡库', 'theater cards 导入 角色卡'],
     ['theater-lorebooks', '世界书', 'theater lorebook 词条'],
-    ['theater-settings', '剧场设置', 'theater settings 模型连接 预设 扩展 外观'],
+    ['theater-settings', '剧场设置', 'theater settings 模型连接 预设 扩展 外观 主题 配色 明暗'],
   ];
   const paths = {
     search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
@@ -32,9 +32,9 @@
   };
   const icon = (key) => '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[key] + '"/></svg>';
   const isStage = (id) => id.startsWith('theater-');
-  function findPages(text, offline, current) {
+  function findPages(text, current) {
     const query = text.trim().toLowerCase();
-    return pages.filter(([id]) => !offline || isStage(id)).map(([id, label, terms]) => {
+    return pages.map(([id, label, terms]) => {
       const group = isStage(id) ? '剧场' : '伙伴';
       const haystack = [label, group, terms].join(' ').toLowerCase();
       const matches = query.split(/\s+/).every(word => haystack.includes(word));
@@ -44,151 +44,200 @@
   }
 
   function installLocalTheme() {
-    const key = 'veyra_offline_theme';
-    const modes = ['system', 'light', 'dark'];
-    const labels = { system: '跟随系统', light: '浅色', dark: '深色' };
+    const themeKey = 'veyra_offline_theme';
+    const modeKey = 'veyra_offline_mode';
+    const themes = new Map([
+      ['studio', '靛蓝'], ['original', '粉玫'], ['canopy', '苔绿'], ['current', '青碧'],
+      ['hearth', '暖橙'], ['orchid', '兰紫'], ['classic', '雾梅'],
+    ]);
+    const modes = new Map([['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]);
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    let mode = 'system';
-    try { mode = localStorage.getItem(key) || mode; } catch (_) {}
-    if (!modes.includes(mode)) mode = 'system';
     const root = document.documentElement;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    let theme = 'studio';
+    let mode = 'system';
+    function save() {
+      try {
+        localStorage.setItem(modeKey, mode);
+        localStorage.setItem(themeKey, theme);
+      } catch (_) { /* 禁用存储时仍可在当前页面切换。 */ }
+    }
+    function restore() {
+      try {
+        const saved = localStorage.getItem(themeKey);
+        const preference = localStorage.getItem(modeKey);
+        // 旧版本把明暗存进了主题键。先保存明暗，再覆盖旧键。
+        theme = themes.has(saved) ? saved : 'studio';
+        mode = modes.has(preference) ? preference : modes.has(saved) ? saved : 'system';
+        if (modes.has(saved)) save();
+      } catch (_) {}
+      sync();
+    }
     function sync() {
+      root.dataset.theme = theme;
       root.dataset.mode = mode === 'system' ? (media.matches ? 'dark' : 'light') : mode;
       root.style.colorScheme = root.dataset.mode;
+      if (meta) meta.content = getComputedStyle(root).backgroundColor;
     }
-    sync();
-    media.addEventListener?.('change', sync);
+    restore();
+    const followSystem = () => { if (mode === 'system') sync(); };
+    if (media.addEventListener) media.addEventListener('change', followSystem);
+    else media.addListener(followSystem);
+    // 从剧场返回缓存的连接页时，重新读入刚选的配色。
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        restore();
+        const pane = document.getElementById('offlineAppearance');
+        if (pane) paint(pane);
+      }
+    });
+    function paint(pane) {
+      pane.querySelectorAll('button[data-choice]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.choice === mode));
+      });
+      pane.querySelectorAll('button[data-palette]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.palette === theme));
+      });
+    }
     // 设置页会重建，只在当前面板绑定控件。系统监听器不持有已卸载的按钮。
     return (pane) => {
-      const buttons = pane.querySelectorAll('button[data-choice]');
-      const paint = () => buttons.forEach(btn => {
-        const value = btn.dataset.choice;
-        btn.setAttribute('aria-pressed', String(value === mode));
-        if (modes.includes(value)) btn.innerHTML = icon(value) + labels[value];
-      });
-      buttons.forEach(btn => {
-        btn.onclick = () => {
-          const value = btn.dataset.choice;
-          if (!modes.includes(value)) return;
-          mode = value;
-          try { localStorage.setItem(key, value); } catch (_) {}
-          sync();
-          paint();
-        };
-      });
-      paint();
+      pane.querySelector('.appearance-mode').innerHTML = Array.from(modes, ([key, label]) =>
+        `<button type="button" data-choice="${key}">${icon(key)}${label}</button>`).join('');
+      pane.querySelector('.offline-themes').innerHTML = Array.from(themes, ([key, label]) =>
+        `<button type="button" data-palette="${key}"><span aria-hidden="true" data-swatch="${key}"></span>${label}</button>`).join('');
+      pane.onclick = event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        const { choice, palette } = button.dataset;
+        if (modes.has(choice)) mode = choice;
+        else if (themes.has(palette)) theme = palette;
+        else return;
+        sync();
+        save();
+        paint(pane);
+      };
+      paint(pane);
     };
   }
 
   function mount({ current, navigate, offline = false, onOpenChange }) {
-    const trigger = document.getElementById('quickOpen');
-    const dialog = document.createElement('dialog');
-    dialog.className = 'quick-dialog';
-    dialog.setAttribute('aria-label', '快速查找');
-    dialog.innerHTML = '<div class="quick-field">' + icon('search') +
-      '<input type="search" autofocus autocomplete="off" role="combobox" aria-label="查找页面或功能" placeholder="查找页面或功能…" aria-autocomplete="list" aria-controls="quickList" aria-expanded="true">' +
-      '<button type="button" aria-label="关闭查找">取消</button></div>' +
-      '<div id="quickList" role="listbox" aria-label="可用页面"></div>' +
-      '<p class="quick-none" role="status" hidden>没有找到，试试更短的关键词</p>' +
-      '<div class="quick-help">↑ ↓ 选择　 Enter 打开　 Esc 关闭</div>';
-    const field = dialog.querySelector('input');
-    const list = dialog.querySelector('#quickList');
-    const empty = dialog.querySelector('.quick-none');
-    document.body.appendChild(dialog);
-    trigger.hidden = false;
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-    trigger.innerHTML = icon('search');
-    trigger.title = '快速查找 (' + (mac ? '⌘ K' : 'Ctrl+K') + ')';
-    trigger.setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
-    document.querySelectorAll('[data-welcome]').forEach(b => b.insertAdjacentHTML('afterbegin', icon(b.dataset.welcome)));
-    let index = 0;
-    let results = [];
-    let previous;
-    function select(i, scroll = true) {
-      if (!results.length) return;
-      index = (i + results.length) % results.length;
-      Array.from(list.children).forEach((el, j) => el.setAttribute('aria-selected', String(j === index)));
-      const active = list.children[index];
-      field.setAttribute('aria-activedescendant', active.id);
-      if (scroll) active.scrollIntoView({ block: 'nearest' });
-    }
-    function paint() {
-      results = findPages(field.value, offline, current());
-      empty.hidden = results.length > 0;
-      field.removeAttribute('aria-activedescendant');
-      list.innerHTML = results.map((item, i) =>
-        '<div role="option" id="quickItem' + i + '" data-index="' + i + '">' +
-        '<span>' + item.label + '</span><small>' + (item.id === current() ? '当前页面' : item.group) +
-        '</small>' + icon('enter') + '</div>').join('');
-      list.scrollTop = 0;
-      select(0, false);
-    }
-    function close() {
-      if (!dialog.open) return false;
-      dialog.close();
-      onOpenChange?.(false);
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
-      return true;
-    }
-    function open() {
-      if (dialog.open || document.querySelector('dialog[open],.modal-mask:not([hidden]),.img-viewer:not([hidden]),.attach-sheet.open,.vd-sheet,.th-modal-mask:not([hidden])')) return;
-      window.__veyraRail?.close();
-      previous = document.activeElement;
-      field.value = '';
-      paint();
-      dialog.showModal();
-      window.VeyraControls?.revealSearch?.(dialog);
-      onOpenChange?.(true);
-      field.focus();
-    }
-    function run(i) {
-      const target = results[i]?.id;
-      if (!target) return;
-      close();
-      if (target !== current()) navigate(target);
-    }
-    trigger.onclick = open;
-    const phone = document.getElementById('phoneQuick');
-    if (phone) {
-      phone.innerHTML = icon('search') + '查找功能';
-      phone.onclick = open;
-      phone.hidden = false;
-    }
-    dialog.querySelector('button').onclick = close;
-    dialog.addEventListener('click', e => { if (e.target === dialog) close(); });
-    dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
-    field.addEventListener('input', paint);
-    field.addEventListener('keydown', e => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter') run(index);
-      else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') select(index + (e.key === 'ArrowUp' ? -1 : 1));
-      else return;
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    list.addEventListener('pointermove', e => {
-      const item = e.target.closest('[data-index]');
-      if (item && e.pointerType === 'mouse' && +item.dataset.index !== index) select(+item.dataset.index, false);
-    });
-    list.addEventListener('click', e => {
-      const item = e.target.closest('[data-index]');
-      if (item) run(+item.dataset.index);
-    });
-    document.addEventListener('keydown', e => {
-      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (!e.repeat && !close()) open();
-      } else if (dialog.open && e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        close();
+    // 离线端只有四个底栏页面，不再创建查找按钮和弹窗；桌面/在线端保留原来的快速查找。
+    let close = () => false;
+    let open = () => {};
+
+    if (!offline) {
+      const trigger = document.getElementById('quickOpen');
+      const dialog = document.createElement('dialog');
+      dialog.className = 'quick-dialog';
+      dialog.setAttribute('aria-label', '快速查找');
+      dialog.innerHTML = '<div class="quick-field">' + icon('search') +
+        '<input type="search" autofocus autocomplete="off" role="combobox" aria-label="查找页面或功能" placeholder="查找页面或功能…" aria-autocomplete="list" aria-controls="quickList" aria-expanded="true">' +
+        '<button type="button" aria-label="关闭查找">取消</button></div>' +
+        '<div id="quickList" role="listbox" aria-label="可用页面"></div>' +
+        '<p class="quick-none" role="status" hidden>没有找到，试试更短的关键词</p>' +
+        '<div class="quick-help">↑ ↓ 选择　 Enter 打开　 Esc 关闭</div>';
+      const field = dialog.querySelector('input');
+      const list = dialog.querySelector('#quickList');
+      const empty = dialog.querySelector('.quick-none');
+      document.body.appendChild(dialog);
+      trigger.hidden = false;
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      trigger.innerHTML = icon('search');
+      trigger.title = '快速查找 (' + (mac ? '⌘ K' : 'Ctrl+K') + ')';
+      trigger.setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
+      document.querySelectorAll('[data-welcome]').forEach(b => b.insertAdjacentHTML('afterbegin', icon(b.dataset.welcome)));
+      let index = 0;
+      let results = [];
+      let previous;
+      function select(i, scroll = true) {
+        if (!results.length) return;
+        index = (i + results.length) % results.length;
+        Array.from(list.children).forEach((el, j) => el.setAttribute('aria-selected', String(j === index)));
+        const active = list.children[index];
+        field.setAttribute('aria-activedescendant', active.id);
+        if (scroll) active.scrollIntoView({ block: 'nearest' });
       }
-    }, true);
+      function paint() {
+        results = findPages(field.value, current());
+        empty.hidden = results.length > 0;
+        field.removeAttribute('aria-activedescendant');
+        list.innerHTML = results.map((item, i) =>
+          '<div role="option" id="quickItem' + i + '" data-index="' + i + '">' +
+          '<span>' + item.label + '</span><small>' + (item.id === current() ? '当前页面' : item.group) +
+          '</small>' + icon('enter') + '</div>').join('');
+        list.scrollTop = 0;
+        select(0, false);
+      }
+      function closeSearch() {
+        if (!dialog.open) return false;
+        dialog.close();
+        onOpenChange?.(false);
+        if (previous?.isConnected) previous.focus({ preventScroll: true });
+        return true;
+      }
+      function openSearch() {
+        if (dialog.open || document.querySelector('dialog[open],.modal-mask:not([hidden]),.img-viewer:not([hidden]),.attach-sheet.open,.vd-sheet,.th-modal-mask:not([hidden])')) return;
+        window.__veyraRail?.close();
+        previous = document.activeElement;
+        field.value = '';
+        paint();
+        dialog.showModal();
+        window.VeyraControls?.revealSearch?.(dialog);
+        onOpenChange?.(true);
+        field.focus();
+      }
+      function run(i) {
+        const target = results[i]?.id;
+        if (!target) return;
+        closeSearch();
+        if (target !== current()) navigate(target);
+      }
+      trigger.onclick = openSearch;
+      const phone = document.getElementById('phoneQuick');
+      if (phone) {
+        phone.innerHTML = icon('search') + '查找功能';
+        phone.onclick = openSearch;
+        phone.hidden = false;
+      }
+      dialog.querySelector('button').onclick = closeSearch;
+      dialog.addEventListener('click', e => { if (e.target === dialog) closeSearch(); });
+      dialog.addEventListener('cancel', e => { e.preventDefault(); closeSearch(); });
+      field.addEventListener('input', paint);
+      field.addEventListener('keydown', e => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') run(index);
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') select(index + (e.key === 'ArrowUp' ? -1 : 1));
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      list.addEventListener('pointermove', e => {
+        const item = e.target.closest('[data-index]');
+        if (item && e.pointerType === 'mouse' && +item.dataset.index !== index) select(+item.dataset.index, false);
+      });
+      list.addEventListener('click', e => {
+        const item = e.target.closest('[data-index]');
+        if (item) run(+item.dataset.index);
+      });
+      document.addEventListener('keydown', e => {
+        if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          if (!e.repeat && !close()) open();
+        } else if (dialog.open && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          close();
+        }
+      }, true);
+      close = closeSearch;
+      open = openSearch;
+    }
+
     document.addEventListener('keydown', e => {
       if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.target.closest?.('.vd-dock')) return; // 交给 Radix 的 roving focus 处理。
-      const group = e.target.closest?.('.mode-switch,.vp-subtabs,.th-set-tabs,.th-helper-subtabs,.appearance-mode,.m-nav');
+      const group = e.target.closest?.('.mode-switch,.vp-subtabs,.th-set-tabs,.th-helper-subtabs,.appearance-mode,.offline-themes,.m-nav');
       if (!group) return;
       const buttons = Array.from(group.querySelectorAll('button:not([hidden]):not(:disabled)'));
       const i = buttons.indexOf(e.target);

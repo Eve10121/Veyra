@@ -1658,7 +1658,8 @@
       const actions = document.getElementById('thTopActions');
       const mask = document.getElementById('thSheetMask');
       const scope = panel || document.getElementById('panel');
-      const topbar = scope ? scope.querySelector('.th-topbar') : null;
+      const topbar = (scope ? scope.querySelector('.th-topbar') : null)
+        || document.querySelector('#offlineHeaderHost .th-topbar');
       const moreBtn = document.getElementById('thMoreToggle');
       const mobile = (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
         && window.matchMedia('(max-width: 680px)').matches;
@@ -1827,9 +1828,11 @@
         `<div class="th-stage${session.bg_data_url ? ' has-bg' : ''}" id="thStage"${bgStyle}>` +
           '<div class="th-bg-scrim" aria-hidden="true"></div>' +
           '<div class="th-topbar">' +
-            // 手机端把侧栏汉堡键并进剧场顶栏，外层顶栏整条收起后仍是单层
+            // 在线手机端把侧栏汉堡键并进剧场顶栏；离线端换成模式菜单，整页共用这一条顶栏。
             (offlineMode
-              ? ''
+              ? '<button type="button" class="th-offline-menu" id="thOfflineMenu" aria-label="模式与连接" title="模式与连接" aria-haspopup="dialog" aria-controls="offlineModeMenu" aria-expanded="false">' +
+                  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>' +
+                '</button>'
               : '<button type="button" class="th-rail-toggle" id="thRailToggle" aria-label="展开侧边栏" title="展开侧边栏">☰</button>') +
             '<div class="th-char-head">' +
               `<div class="th-avatar">${avatarHtml}</div>` +
@@ -1922,6 +1925,13 @@
           '</div>' +
         '</div>';
 
+      // 离线剧场把顶栏搬进页面常驻位置，切到角色卡库 / 世界书 / 设置时仍是同一条单行顶栏。
+      const offlineHeaderHost = offlineMode ? document.getElementById('offlineHeaderHost') : null;
+      if (offlineHeaderHost) {
+        const topbarNode = panelEl.querySelector('.th-topbar');
+        if (topbarNode) offlineHeaderHost.replaceChildren(topbarNode);
+      }
+
       const topActions = document.getElementById('thTopActions');
       if (topActions) {
         const sheetGrid = topActions.querySelector('.th-sheet-grid');
@@ -1930,7 +1940,8 @@
       }
       // 扩展的高频图标位放顶栏（手机端不用每次点开抽屉），桌面端同样是一枚紧凑按钮
       if (persistentTopHolder) {
-        const topbar = panelEl.querySelector('.th-topbar');
+        const topbar = (offlineMode && document.getElementById('offlineHeaderHost')?.querySelector('.th-topbar'))
+          || panelEl.querySelector('.th-topbar');
         const moreBtn = document.getElementById('thMoreToggle');
         if (topbar && moreBtn && moreBtn.parentNode === topbar) {
           topbar.insertBefore(persistentTopHolder, moreBtn);
@@ -7063,10 +7074,12 @@
 
         (localAppearance ?
           '<div class="th-set-pane" data-pane="appearance" id="offlineAppearance"' + (activeTab === 'appearance' ? '' : ' hidden') + '>' +
-            '<div class="form-card"><h3>外观</h3><p class="muted">应用到本机离线剧场的所有页面。</p>' +
-              '<div role="group" aria-label="明暗模式" class="appearance-mode">' +
-                '<button type="button" data-choice="light">浅色</button><button type="button" data-choice="dark">深色</button><button type="button" data-choice="system">跟随系统</button>' +
-              '</div></div></div>' : '') +
+            '<div class="form-card"><h3>外观与主题</h3>' +
+              '<div role="group" aria-label="明暗模式" class="appearance-mode"></div>' +
+              '<h4 id="offlineThemesLabel">主题配色</h4>' +
+              '<div role="group" aria-labelledby="offlineThemesLabel" class="offline-themes"></div>' +
+              '<p class="muted">仅应用于本机的离线剧场和连接页。</p>' +
+            '</div></div>' : '') +
         // ── 页签 1：模型连接 ──
         `<div class="th-set-pane" data-pane="api"${activeTab === 'api' ? '' : ' hidden'}>` +
           (canGoOfflineTheater

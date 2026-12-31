@@ -1,0 +1,93 @@
+/* 连接页与离线剧场共用。色相对齐 styles/themes.css，预览条只覆盖自己的颜色。 */
+:root[data-theme="studio"],   [data-swatch="studio"]   { --tint: #64748b; --accent: #61bee7; --on-accent: color-mix(in srgb, var(--accent) 18%, #111827); }
+:root[data-theme="original"], [data-swatch="original"] { --tint: #b06ab3; --accent: #d63384; }
+:root[data-theme="canopy"],   [data-swatch="canopy"]   { --tint: #6f8f5a; --accent: #8a8a2e; --accent-fill: #6e6e25; }
+:root[data-theme="current"],  [data-swatch="current"]  { --tint: #3aa6a6; --accent: #0f9b8e; --accent-fill: #0c7c72; }
+:root[data-theme="hearth"],   [data-swatch="hearth"]   { --tint: #c08552; --accent: #c2410c; }
+:root[data-theme="orchid"],   [data-swatch="orchid"]   { --tint: #a855f7; --accent: #c026d3; }
+:root[data-theme="classic"],  [data-swatch="classic"]  { --tint: #b07aa8; --accent: #9d5c8f; }
+
+:root {
+  background-color: var(--canvas-bg);
+  --bg: var(--canvas-bg);
+  --bg-soft: var(--panel-2);
+  --bot-bg: var(--card-bg);
+  --accent-fill: var(--accent);
+  --on-accent: #fff;
+  --badge-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --badge-border: color-mix(in srgb, var(--accent) 18%, transparent);
+  --badge-fg: var(--btn-primary-fg);
+  --shadow-xs: 0 1px 2px rgba(17, 24, 39, 0.06);
+}
+
+:root[data-mode="light"] {
+  --rail-bg: color-mix(in srgb, var(--tint) 16%, #eef1f6);
+  --canvas-bg: color-mix(in srgb, var(--tint) 10%, #f5f6fa);
+  --card-bg: #fff;
+  --panel: color-mix(in srgb, var(--tint) 4.5%, #fff);
+  --panel-2: color-mix(in srgb, var(--tint) 9%, #f0f2f7);
+  --panel-hover: color-mix(in srgb, var(--tint) 13%, #e9edf4);
+  --surface-input: color-mix(in srgb, var(--tint) 4.5%, #f9fafc);
+  --line: color-mix(in srgb, var(--tint) 18%, #e2e6ee);
+  --line-strong: color-mix(in srgb, var(--tint) 27%, #cdd4e0);
+  --line-subtle: color-mix(in srgb, var(--tint) 11%, #eceff4);
+  --text: #111827;
+  --text-soft: #374151;
+  --user: color-mix(in srgb, var(--accent) 14%, var(--card-bg));
+  --user-border: color-mix(in srgb, var(--accent) 24%, transparent);
+  --muted: #536175;
+  --good: #15803d;
+  --bad: #be123c;
+  --warn: #a14c06;
+  --accent-bright: color-mix(in srgb, var(--accent) 85%, #fff);
+  --btn-primary-bg: color-mix(in srgb, var(--accent) 18%, var(--card-bg));
+  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 26%, var(--card-bg));
+  --btn-primary-border: color-mix(in srgb, var(--accent) 30%, transparent);
+  --btn-primary-border-hover: color-mix(in srgb, var(--accent) 40%, transparent);
+  --btn-primary-fg: color-mix(in srgb, var(--accent) 48%, var(--text));
+  --shadow-card: 0 1px 2px #0f172a0a, 0 6px 20px #0f172a0c;
+  --shadow-sm: 0 4px 14px #11182712;
+  --shadow-float: 0 16px 40px #1118271f;
+}
+
+:root[data-mode="dark"] {
+  --rail-bg: color-mix(in srgb, var(--tint) 9%, #090b10);
+  --canvas-bg: color-mix(in srgb, var(--tint) 10%, #10131a);
+  --card-bg: color-mix(in srgb, var(--tint) 13%, #191e28);
+  --panel: color-mix(in srgb, var(--tint) 11%, #151922);
+  --panel-2: color-mix(in srgb, var(--tint) 13%, #1d222e);
+  --panel-hover: color-mix(in srgb, var(--tint) 18%, #242a38);
+  --surface-input: color-mix(in srgb, var(--tint) 11%, #141821);
+  --line: color-mix(in srgb, var(--tint) 16%, #282e3c);
+  --line-strong: color-mix(in srgb, var(--tint) 22%, #3a4254);
+  --line-subtle: color-mix(in srgb, var(--tint) 11%, #202532);
+  --text: #f3f5f9;
+  --text-soft: #cbd2df;
+  --user: color-mix(in srgb, var(--accent) 20%, var(--card-bg));
+  --user-border: color-mix(in srgb, var(--accent) 30%, transparent);
+  --muted: #adb8cb;
+  --good: #34d399;
+  --bad: #fb7185;
+  --warn: #fbbf24;
+  /* 暗底上的小字号需要给暖橙、雾梅等深主色多留一些亮度。 */
+  --accent-bright: color-mix(in srgb, var(--accent) 50%, #fff);
+  --btn-primary-bg: color-mix(in srgb, var(--accent) 22%, var(--card-bg));
+  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 30%, var(--card-bg));
+  --btn-primary-border: color-mix(in srgb, var(--accent) 36%, transparent);
+  --btn-primary-border-hover: color-mix(in srgb, var(--accent) 48%, transparent);
+  --btn-primary-fg: var(--accent-bright);
+  --shadow-card: 0 1px 2px #0005, 0 8px 24px #0004;
+  --shadow-sm: 0 4px 14px #0005;
+  --shadow-float: 0 16px 40px #0008;
+}
+
+/* 只覆盖离线用户气泡，保留共享剧场里隐藏消息展开后的虚线提示。 */
+.mode-theater .m-panel .th-row.is-user > .th-bubble {
+  background: var(--user);
+  border: 1px solid var(--user-border);
+  color: var(--text);
+  box-shadow: none;
+}
+.mode-theater .m-panel .th-row.is-user.is-hidden-expanded > .th-bubble {
+  border-style: dashed;
+}

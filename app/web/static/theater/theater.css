@@ -184,7 +184,7 @@
 }
 
 /* 剧场模式激活时，隐藏伙伴专属顶栏控件。
-   只针对 PC 壳（.app > header）：手机离线剧场自己的 .m-header 要保持原样。 */
+   只针对 PC 壳（.app > header）：手机离线剧场的单行顶栏挂在 #offlineHeaderHost，不在此作用域内。 */
 body.mode-theater .app > header {
   display: none !important;
 }
@@ -385,7 +385,7 @@ body.mode-theater .app > header {
 }
 
 /* 在线伙伴页（页面在 .app 内）在原生壳里铺到状态栏，安全区由顶栏自己承接；
-   离线剧场页面另有 .m-header/.m-nav，不匹配此作用域，避免重复留白。 */
+   离线剧场的顶栏位于 #offlineHeaderHost，由 interface.css 单独承接安全区，避免重复留白。 */
 .app .th-topbar {
   padding-top: calc(12px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
 }

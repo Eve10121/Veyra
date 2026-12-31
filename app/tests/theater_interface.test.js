@@ -8,25 +8,24 @@ const base = path.resolve(__dirname, '../web/static/theater');
 const mobile = path.resolve(__dirname, '../../mobile/www/theater');
 const source = fs.readFileSync(path.join(base, 'interface.js'), 'utf8');
 const load = (ctx = {}) => {
-  const window = { matchMedia: () => ctx.media };
+  const window = { matchMedia: () => ctx.media, addEventListener: ctx.listen };
   vm.runInNewContext(source, { window, ...ctx });
   return window.VeyraInterface;
 };
 
-test('联网索引覆盖现有页面，离线搜索集只含本机剧场', () => {
+test('联网索引覆盖现有页面，离线入口只保留四个剧场标签页', () => {
   const { findPages } = load();
-  const live = findPages('', false, 'chat');
+  const live = findPages('', 'chat');
   assert.equal(new Set(live.map(p => p.id)).size, 18);
-  assert.equal(findPages(' APPEArance ', false, 'chat')[0].id, 'appearance');
-  assert.equal(findPages('模型连接', false, 'chat')[0].id, 'start');
-  assert.equal(findPages('世界书', false, 'chat')[0].id, 'theater-lorebooks');
-  assert.equal(findPages('剧场 预设', true, 'theater-chat')[0].id, 'theater-settings');
-  assert.equal(findPages('语音', true, 'theater-chat').length, 0);
-  assert.equal(findPages('<script>', false, 'chat').length, 0);
+  assert.equal(findPages(' APPEArance ', 'chat')[0].id, 'appearance');
+  assert.equal(findPages('模型连接', 'chat')[0].id, 'start');
+  assert.equal(findPages('世界书', 'chat')[0].id, 'theater-lorebooks');
+  assert.equal(findPages('剧场 预设', 'theater-chat')[0].id, 'theater-settings');
+  assert.equal(findPages('<script>', 'chat').length, 0);
   const online = fs.readFileSync(path.join(base, '../../chat.html'), 'utf8');
   const offline = fs.readFileSync(path.join(mobile, 'index.html'), 'utf8');
-  const tabs = Array.from(offline.matchAll(/data-tab="([^"]+)"/g), m => m[1]).sort();
-  assert.deepEqual(Array.from(findPages('', true, 'theater-chat'), p => p.id).sort(), tabs);
+  const tabs = Array.from(offline.matchAll(/data-tab="([^"]+)"/g), m => m[1]);
+  assert.deepEqual(tabs, ['theater-chat', 'theater-cards', 'theater-lorebooks', 'theater-settings']);
   for (const html of [online, offline, fs.readFileSync(path.join(mobile, '../index.html'), 'utf8')]) {
     assert.doesNotMatch(html, /sceneToggle|localTheme|lakeside\.jpg|horizon\.svg|palette\.css/);
   }
@@ -62,33 +61,127 @@ test('两个入口使用本地组件包，离线副本包含相同的代码与�
   }
 });
 
-test('离线外观独立记忆明暗，设置面板重建后恢复选中状态', () => {
-  let onChange;
-  const saved = new Map();
-  const buttons = ['system', 'light', 'dark'].map(choice => ({
-    dataset: { choice }, setAttribute(k, v) { this[k] = v; },
-  }));
-  const pane = { querySelectorAll: () => buttons };
-  const document = { documentElement: { dataset: {}, style: {} } };
-  const api = load({
-    document,
-    media: { matches: true, addEventListener: (_, fn) => { onChange = fn; } },
+test('离线剧场使用单行顶栏，模式切换收入菜单且不再渲染本机徽章和搜索入口', () => {
+  const html = fs.readFileSync(path.join(mobile, 'index.html'), 'utf8');
+  const interfaceCss = fs.readFileSync(path.join(base, 'interface.css'), 'utf8');
+  const ui = fs.readFileSync(path.join(base, 'theater-ui.js'), 'utf8');
+  assert.equal((html.match(/class="th-offline-menu"/g) || []).length, 1);
+  for (const removed of ['id="quickOpen"', 'id="btnCompanion"', 'id="mTheater"', 'class="m-header"', 'class="m-mode-pill"', 'class="m-badge"', 'quick-open']) {
+    assert.ok(!html.includes(removed), '离线剧场不应再包含 ' + removed);
+  }
+  assert.match(html, /id="offlineHeaderHost"/);
+  assert.match(html, /id="offlineModeMenu"/);
+  assert.match(html, /当前：本机离线/);
+  assert.match(html, /id="offlineGoCompanion"/);
+  assert.match(html, /电脑在线时切回伙伴；离线时前往连接页/);
+  assert.match(ui, /offlineHeaderHost/);
+  assert.match(ui, /class="th-offline-menu"/);
+  assert.ok(!/\.m-header\b|\.m-badge\b|\.m-mode-pill\b/.test(interfaceCss));
+});
+
+test('离线配色与桌面色相一致，连接页和离线剧场在首屏绘制前加载同一套外观', () => {
+  const css = fs.readFileSync(path.join(base, 'offline-theme.css'), 'utf8');
+  const desktop = fs.readFileSync(path.join(base, '../styles/themes.css'), 'utf8');
+  const hues = text => Array.from(text.matchAll(/:root\[data-theme="(\w+)"\][^{]*\{\s*--tint: (#[\da-f]+);\s*--accent: (#[\da-f]+);/g), m => m.slice(1));
+  assert.equal(hues(css).length, 7);
+  assert.deepEqual(hues(css), hues(desktop));
+  for (const file of ['index.html', '../index.html']) {
+    const head = fs.readFileSync(path.join(mobile, file), 'utf8').split('</head>')[0];
+    assert.match(head, /name="theme-color"/);
+    assert.match(head, /offline-theme\.css[^]*interface\.js[^]*VeyraInterface\.installLocalTheme\(\)/);
+  }
+  if (fs.existsSync(path.join(mobile, 'theater-ui.js'))) {
+    assert.equal(fs.readFileSync(path.join(mobile, 'offline-theme.css'), 'utf8'), css);
+  }
+});
+
+test('离线剧场的用户气泡随明暗柔和染色，正文沿用主题文字色', () => {
+  const css = fs.readFileSync(path.join(base, 'offline-theme.css'), 'utf8');
+  for (const [mode, fill, edge] of [['light', 14, 24], ['dark', 20, 30]]) {
+    const block = css.split(':root[data-mode="' + mode + '"]')[1].split('}')[0];
+    assert.ok(block.includes('--user: color-mix(in srgb, var(--accent) ' + fill + '%, var(--card-bg))'));
+    assert.ok(block.includes('--user-border: color-mix(in srgb, var(--accent) ' + edge + '%, transparent)'));
+  }
+  const bubble = css.match(/\.m-panel \.th-row\.is-user > \.th-bubble\s*\{([^}]+)\}/)[1];
+  assert.match(bubble, /background:\s*var\(--user\)/);
+  assert.match(bubble, /color:\s*var\(--text\)/);
+  assert.match(bubble, /border:\s*1px solid var\(--user-border\)/);
+  assert.match(bubble, /box-shadow:\s*none/);
+});
+
+function startAppearance(saved) {
+  const root = { dataset: {}, style: {} };
+  const meta = {};
+  const events = {};
+  const listen = (type, fn) => { events[type] = fn; };
+  const media = { matches: true, addEventListener: listen };
+  const document = { documentElement: root, querySelector: () => meta, getElementById: () => null };
+  const bind = load({
+    document, media, listen,
+    getComputedStyle: () => ({ backgroundColor: root.dataset.theme + '-' + root.dataset.mode }),
     localStorage: { getItem: k => saved.get(k), setItem: (k, v) => saved.set(k, v) },
-  });
-  api.installLocalTheme()(pane);
-  const root = document.documentElement.dataset;
-  assert.equal(root.mode, 'dark');
-  assert.equal(root.theme, undefined);
-  buttons[1].onclick();
-  assert.equal(root.mode, 'light');
-  assert.equal(saved.get('veyra_offline_theme'), 'light');
-  assert.equal(saved.has('veyra_offline_palette'), false);
-  api.installLocalTheme()(pane);
-  onChange();
-  assert.equal(root.mode, 'light');
-  assert.equal(buttons[1]['aria-pressed'], 'true');
-  buttons[0].onclick();
-  onChange();
-  assert.equal(root.mode, 'dark');
-  assert.equal(saved.get('veyra_offline_theme'), 'system');
+  }).installLocalTheme();
+  function mount() {
+    const groups = { '.appearance-mode': {}, '.offline-themes': {} };
+    const buttons = {};
+    const pane = {
+      querySelector: selector => groups[selector],
+      querySelectorAll(selector) {
+        const key = selector.includes('choice') ? 'choice' : 'palette';
+        const html = groups[key === 'choice' ? '.appearance-mode' : '.offline-themes'].innerHTML;
+        return Array.from(html.matchAll(/<button type="button" data-\w+="(\w+)"/g), ([, id]) =>
+          buttons[id] ??= { dataset: { [key]: id }, setAttribute(k, v) { this[k] = v; } });
+      },
+    };
+    bind(pane);
+    return { buttons, select: id => pane.onclick({ target: { closest: () => buttons[id] } }) };
+  }
+  return { root, meta, media, events, mount };
+}
+
+test('主题与明暗独立保存，重建控件、重启和系统切换时保持一致', () => {
+  const saved = new Map();
+  const { root, media, meta, events, mount } = startAppearance(saved);
+  assert.deepEqual(root.dataset, { theme: 'studio', mode: 'dark' });
+  const { select, buttons } = mount();
+  assert.equal(buttons.system['aria-pressed'], 'true');
+  assert.equal(buttons.studio['aria-pressed'], 'true');
+  for (const id of ['studio', 'original', 'canopy', 'current', 'hearth', 'orchid', 'classic']) {
+    select(id);
+    assert.equal(meta.content, id + '-dark');
+    assert.equal(saved.get('veyra_offline_theme'), id);
+  }
+  select('light');
+  events.change();
+  assert.equal(root.style.colorScheme, 'light');
+  assert.equal(saved.get('veyra_offline_mode'), 'light');
+  assert.equal(mount().buttons.classic['aria-pressed'], 'true');
+  assert.equal(startAppearance(saved).mount().buttons.light['aria-pressed'], 'true');
+  select('system');
+  assert.equal(meta.content, 'classic-dark');
+  media.matches = false;
+  events.change();
+  assert.equal(meta.content, 'classic-light');
+  saved.set('veyra_offline_theme', 'current');
+  events.pageshow({ persisted: true });
+  assert.equal(meta.content, 'current-light');
+});
+
+test('迁移旧版明暗键，存储损坏或不可用时仍能切换', () => {
+  for (const mode of ['light', 'dark', 'system']) {
+    const saved = new Map([['veyra_offline_theme', mode]]);
+    const { root, mount } = startAppearance(saved);
+    assert.equal(saved.get('veyra_offline_theme'), 'studio');
+    assert.equal(saved.get('veyra_offline_mode'), mode);
+    assert.equal(mount().buttons[mode]['aria-pressed'], 'true');
+    assert.equal(root.dataset.mode, mode === 'light' ? 'light' : 'dark');
+  }
+  for (const storage of [new Map([['veyra_offline_theme', 'unknown'], ['veyra_offline_mode', '?']]), null]) {
+    const { root, mount } = startAppearance(storage);
+    assert.deepEqual(root.dataset, { theme: 'studio', mode: 'dark' });
+    const { select } = mount();
+    select('light');
+    select('orchid');
+    assert.deepEqual(root.dataset, { theme: 'orchid', mode: 'light' });
+  }
 });
