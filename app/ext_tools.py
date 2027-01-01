@@ -13,7 +13,7 @@ from datetime import datetime
 
 from agent_core.engine.tools import ToolRegistry
 
-from services import session_mode
+from services import desktop_policy, session_mode
 
 logger = logging.getLogger("ext_tools")
 
@@ -66,16 +66,6 @@ BUILTIN_CONFIRM_TOOLS = frozenset(
 )
 
 
-def _cua_enabled() -> bool:
-    """PC 电脑操作有没有开（「习惯」里的总开关）。没开就别把 pc_* / win_* 摆给模型看。"""
-    try:
-        from services import cua_win32
-
-        return cua_win32.ENGINE.enabled()
-    except Exception:  # noqa: BLE001 - 判断不了就当没开，宁可少给工具
-        return False
-
-
 def stamp_result(name: str, result):
     """给「查外部信息」类工具的结果加一行取数时刻，其它原样返回。
 
@@ -83,7 +73,7 @@ def stamp_result(name: str, result):
     "刚查的"和"二十分钟前/昨天那一轮查的"。2026-10-27 实测她就把 14:42 查到的天气
     在 14:53 当实时复述了。带**日期**是因为上下文里可能躺着前几天的结果。
     """
-    if not isinstance(result, tuple) or not result:
+    if not isinstance(result, tuple) or not result or isinstance(result[0], desktop_policy.Receipt):
         return result
     text = str(result[0] or "")
     if not text or not _looks_like_lookup(name):
@@ -104,6 +94,7 @@ class ExtToolRegistry(ToolRegistry):
         super().__init__(settings, **kwargs)
         self.runtimes = list(runtimes or [])
         self.extensions = [tool for runtime in self.runtimes for tool in runtime.tools]
+        self.desktop = desktop_policy.DesktopPolicy()
         self._by_name = {tool.name: tool for tool in self.extensions}
         self._runtime_of = {
             tool.name: runtime for runtime in self.runtimes for tool in runtime.tools
@@ -147,6 +138,13 @@ class ExtToolRegistry(ToolRegistry):
                 logger.debug("读界面开关失败，%s 照常暴露", name, exc_info=True)
         return True
 
+    def desktop_available(self, stim) -> bool:
+        try:
+            return any(rt.name == "windows_mcp" for rt in self.runtimes) and desktop_policy.available(stim)
+        except Exception:  # noqa: BLE001
+            logger.warning("无法核验电脑操作权限", exc_info=True)
+            return False
+
     def schemas(self, stim) -> list[dict]:
         base = super().schemas(stim)
         chat = session_mode.is_chat()
@@ -159,11 +157,18 @@ class ExtToolRegistry(ToolRegistry):
             ]
         taken = {item.get("function", {}).get("name") for item in base}
         extra = []
+        desktop = self.desktop_available(stim)
+        images = vision = False
+        if desktop:
+            from services import ui_prefs
+
+            images = ui_prefs.load().get("cua_images", True)
+            vision = images and desktop_policy.vision_model(self.settings)
         for tool in self.extensions:
             if tool.name in taken:
                 logger.warning("扩展工具 %s 与内置工具重名，已跳过", tool.name)
                 continue
-            if tool.name.startswith(DESKTOP_TOOL_PREFIXES) and not _cua_enabled():
+            if tool.name.startswith(DESKTOP_TOOL_PREFIXES) and not desktop:
                 # 总开关关着就"不暴露"（appplan Phase 4 的 off 档），而不是让模型看见一堆必然失败的工具
                 logger.debug("电脑操作没开，不暴露 %s", tool.name)
                 continue
@@ -173,7 +178,14 @@ class ExtToolRegistry(ToolRegistry):
                 continue
             if not self._visible(tool.name):
                 continue
-            extra.append(tool.schema())
+            schema = tool.schema()
+            if tool.name == "win_shot" and not images:
+                continue
+            if tool.name == "win_look" and not vision:
+                fn = schema["function"]
+                fn["description"] = "当前仅可读取整桌面控件文本。若用户只允许查看特定区域，请停止并说明。"
+                fn["parameters"] = {"type": "object", "properties": {}, "required": []}
+            extra.append(schema)
         return base + extra
 
     def risk_of(self, name: str) -> str:
@@ -189,6 +201,19 @@ class ExtToolRegistry(ToolRegistry):
     async def run(self, call: dict, stim, conversation=None):
         function = call.get("function") or {}
         name = str(function.get("name") or "")
+        desktop = name.startswith(DESKTOP_TOOL_PREFIXES)
+
+        def blocked(message):
+            self.desktop.stop()
+            return (desktop_policy.Receipt("denied", message), None, False)
+
+        if desktop:
+            if session_mode.is_chat():
+                return blocked("当前是「对话」模式。电脑操作需要「工作任务」模式。")
+            runtime = self._runtime_of.get(name)
+            if (not self.desktop_available(stim) or getattr(runtime, "name", "") != "windows_mcp"
+                    or not self._visible(name)):
+                return blocked("桌面操作已关闭、已暂停或当前会话无权使用此工具。请勿重试。")
         # 对话模式的**执行闸门**（2026-11-21）：
         # `schemas()` 只是"不暴露"，模型仍然可能照着自己上下文里的旧工具名硬叫一嗓子，
         # 而 `_by_name` 里所有工具都在 —— 于是对话模式下她照样能调 win_look/win_status。
@@ -208,11 +233,27 @@ class ExtToolRegistry(ToolRegistry):
                 )
         try:
             args = json.loads(function.get("arguments") or "{}")
-        except ValueError:
+        except (ValueError, TypeError):
+            if desktop:
+                return blocked("桌面工具参数无法解析。")
             args = {}
         if not isinstance(args, dict):
+            if desktop:
+                return blocked("桌面工具参数需要是对象。")
             args = {}
-        if name and self.risk_of(name) == "confirm" and self.confirm_tool is not None:
+        if desktop:
+            params = getattr(self._by_name[name], "parameters", {})
+            if args.keys() - params.keys():
+                return blocked("桌面工具收到不支持的参数。请检查观察范围和操作目标。")
+            try:
+                denial = await self.desktop.authorize(stim, name, args, high_risk=self.risk_of(name) == "confirm")
+            except Exception:  # noqa: BLE001 - 权限检查异常时不得继续执行
+                logger.warning("电脑操作授权失败", exc_info=True)
+                return blocked("无法核验电脑操作权限。")
+            if denial:
+                self.desktop.stop()
+                return denial, None, False
+        elif name and self.risk_of(name) == "confirm" and self.confirm_tool is not None:
             session_key = str(getattr(stim, "session_key", "") or "")
             allowed, reason = await self.confirm_tool(name, args, session_key)
             if not allowed:
@@ -234,7 +275,22 @@ class ExtToolRegistry(ToolRegistry):
         tool = self._by_name.get(name)
         if tool is None:
             return stamp_result(name, await super().run(call, stim, conversation))
-        result = await tool.call(args)
+        if desktop:
+            try:
+                if not desktop_policy.can_dispatch():
+                    return blocked("授权或目标已变化，本次未执行。")
+                result = await tool.call(args)
+            finally:
+                desktop_policy.finish_dispatch()
+            if isinstance(result, str) and result.startswith("扩展「windows_mcp」"):
+                result = desktop_policy.Receipt("unknown", result)
+            if isinstance(result, desktop_policy.Receipt):
+                if result.status == "pending":
+                    desktop_policy.set_observation(None)
+                else:
+                    self.desktop.stop()
+        else:
+            result = await tool.call(args)
         # 扩展工具可以返回 (说明, png, 要不要发给主人) 三元组（Phase 4 的 PC 截图）：
         # 内核本来就给 Android 截图写过「工具返回图片 → 自动交视觉模型看图」那条路，
         # 这里原样透传，`agent\` 一行都不用改。

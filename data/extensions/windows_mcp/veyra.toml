@@ -1,0 +1,5 @@
+# 仅供 Veyra 已授权的内置 stdio 服务使用。保留人工接管和暂停。
+[control]
+enabled = true
+consent_countdown_seconds = 0
+idle_timeout_seconds = 1.0

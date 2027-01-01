@@ -83,9 +83,9 @@ $wmPy = Join-Path $Root "runtime\windows-mcp\python\python.exe"
 if (-not (Test-Path $wmPy)) {
     throw "缺少内置 Windows-MCP 运行时：先运行 tools\\vendor-windows-mcp.ps1（需要 uv 和网络）"
 }
-& $wmPy -c "import windows_mcp" 2>$null
+& $wmPy -I -B (Join-Path $PSScriptRoot "check_windows_mcp.py")
 if ($LASTEXITCODE -ne 0) {
-    throw "内置 Windows-MCP 运行时损坏：重跑 tools\\vendor-windows-mcp.ps1 -Force"
+    throw "内置 Windows-MCP 或授权窗口不可用，请重跑 tools\vendor-windows-mcp.ps1"
 }
 
 # 5. 可选：WebView2 宿主二进制（排除 userdata*、*.log、*.bak*）

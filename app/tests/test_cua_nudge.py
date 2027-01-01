@@ -18,9 +18,8 @@ from services import session_mode, turn_guards
 
 
 class _Tools:
-    """`_has_desktop_tools` 只认 `_by_name` 里以 win_ 开头的键。"""
-
-    _by_name = {"win_shot": object(), "win_look": object()}
+    def desktop_available(self, stim):
+        return True
 
 
 class _Self:

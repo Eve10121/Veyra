@@ -295,6 +295,10 @@ class SessionService:
         }
 
     def switch_to(self, key: str) -> None:
+        from services import desktop_policy
+
+        if key != self.active_key:
+            desktop_policy.revoke()
         self.active_key = key
         memory_profile.set_active_key(key)
         self._clear_unread(str(key))
@@ -409,6 +413,9 @@ class SessionService:
             return False, f"没有这个会话：{key}", {}, 404
         conversation = self._sessions.get(key)
         if conversation.mode != raw:
+            from services import desktop_policy
+
+            desktop_policy.revoke()
             conversation.mode = raw
             conversation.save()
             logger.info("会话模式：%s → %s", key, session_mode.LABELS.get(raw, raw))

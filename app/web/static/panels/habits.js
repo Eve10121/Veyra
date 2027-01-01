@@ -145,15 +145,17 @@
           '</label>' +
           '<label>什么时候问我<select id="hbCuaMode">' +
             '<option value="off">关掉</option>' +
-            '<option value="ask-once">第一次动手前问一次，之后 30 分钟内不再问</option>' +
+            '<option value="ask-once">看屏不问，动手先问，同一目标同类操作 30 分钟内免问</option>' +
             '<option value="ask-each-turn">每次看屏 / 动手都问</option>' +
             '<option value="never-ask">不问</option></select></label>' +
         '</div>' +
+        '<label class="check-inline"><input type="checkbox" id="hbCuaImages" /> 允许桌面截图和图像观察</label>' +
+        '<p class="mm-note" id="hbCuaVision"></p>' +
         '<label class="check-inline" style="display:flex;flex-direction:row;align-items:center;gap:10px;margin-top:12px">' +
           '<input type="checkbox" id="hbToolConfirm" /> ' +
           '<span>执行高危工具前先问我</span>' +
         '</label>' +
-        '<p class="mm-note" style="margin-top:4px">包括关闭程序、运行游戏脚本、写文件与桌面键鼠操作。</p>' +
+        '<p class="mm-note" style="margin-top:4px">包括关闭程序、运行游戏脚本、写文件与桌面键鼠操作。此开关独立生效，同一步只问一次。</p>' +
         '</div>' +
         pane('schedules') +
           '<div class="hb-section">' +
@@ -816,6 +818,7 @@
         const cuaNow = d.values.cua_permission || 'off';
         document.getElementById('hbCuaMode').value = cuaNow;
         document.getElementById('hbCua').checked = cuaNow !== 'off';
+        document.getElementById('hbCuaImages').checked = d.values.cua_images !== false;
         const toolConfirmEl = document.getElementById('hbToolConfirm');
         if (toolConfirmEl) toolConfirmEl.checked = Boolean(d.values.tool_confirm_prompt);
         const ctxSec = document.getElementById('hbCtxSection');
@@ -832,6 +835,16 @@
         if (ctxLlm) ctxLlm.checked = Boolean(d.values.context_use_llm);
         // 称呼那两个在 data\config（settings.json），不在 ui_prefs 里
         const cfg = await (await fetch('/api/config')).json();
+        const images = document.getElementById('hbCuaImages');
+        const visionHint = () => {
+          const model = cfg.desktop_vision_model;
+          document.getElementById('hbCuaVision').textContent = !images.checked
+            ? '仅用本地读取的控件文本。文本会交给聊天模型，不截取电脑画面。'
+            : (model ? `观察画面交给 ${model}，不保存到聊天。 ` : '视觉模型不可用，只能读取控件文本。') +
+              '要求发给你的截图会保存到聊天，不作为观察图交给模型。';
+        };
+        images.onchange = visionHint;
+        visionHint();
         document.getElementById('hbOwnerTitle').value = cfg.owner_title || '';
         document.getElementById('hbOwnerName').value = cfg.owner_name || '';
       } catch (_) { /* 读不到就用默认 */ }
@@ -841,10 +854,8 @@
         if (cuaBox.checked) {
           const cuaConfirmText =
             '把电脑借给她？\n\n她能做的：看你的屏幕、移动鼠标点击、打字、切换窗口。\n' +
-            '三道防线：\n' +
-            '· 你一动鼠标键盘，她立刻停手；\n' +
-            '· 往终端/命令行里打字、按 win+r，一定单独再问你一次；\n' +
-            '· 这一页关掉立刻失效。';
+            '检测到你接手时，本轮桌面操作会暂停。已发出的动作可能仍会完成。\n' +
+            '请选好确认方式，检查要操作的窗口。关闭页面后设置仍然保留，可随时在这里关掉。';
           const ok = window.confirm(window.VeyraI18n ? window.VeyraI18n.t(cuaConfirmText) : cuaConfirmText);
           if (!ok) {
             cuaBox.checked = false;
@@ -870,7 +881,7 @@
         }
       };
       ['hbLang', 'hbSize', 'hbFont', 'hbName', 'hbOwnerTitle', 'hbOwnerName',
-       'hbCua', 'hbCuaMode', 'hbToolConfirm',
+       'hbCua', 'hbCuaMode', 'hbCuaImages', 'hbToolConfirm',
        'hbCtxOn', 'hbCtxFocus', 'hbCtxNight', 'hbCtxApps', 'hbCtxLlm'].forEach((id) => {
         const node = document.getElementById(id);
         if (!node) return;
@@ -890,6 +901,7 @@
             font_family: (document.getElementById('hbFont') && document.getElementById('hbFont').value) || '',
             bot_nickname: (document.getElementById('hbName').value || '').trim(),
             cua_permission: document.getElementById('hbCuaMode').value,
+            cua_images: document.getElementById('hbCuaImages').checked,
             tool_confirm_prompt: Boolean(
               document.getElementById('hbToolConfirm')
               && document.getElementById('hbToolConfirm').checked

@@ -23,6 +23,7 @@ from ext_runtime import ExtScheduler
 from paths import DATA_DIR
 from services import cache_service
 from services import chat_media
+from services import desktop_policy
 from services import extensions as ext_assets
 from services import game_lock
 from services import game_tasks
@@ -99,7 +100,7 @@ def step_kind(name: str) -> str:
         return "web"
     if low in _STEP_MEMORY:
         return "memory"
-    if low in _STEP_DESKTOP:
+    if low.startswith("win_") or low in _STEP_DESKTOP:
         return "desktop"
     return "tool"
 
@@ -128,9 +129,19 @@ def step_args(call: dict) -> tuple[str, str]:
 
 
 def step_failed(note: object) -> bool:
+    if isinstance(note, desktop_policy.Receipt):
+        return note.status != "pending"
     text = str(note or "").strip()
+    if text.startswith("【查询于 ") and "】" in text:
+        text = text.partition("】")[2].lstrip()
     return text.startswith(
         (
+            "Windows-MCP 报错",
+            "Windows-MCP 用不了",
+            "未执行。",
+            "已暂停。",
+            "已暂停，等你接手。",
+            "结果不明，请先核对",
             "出错",
             "失败",
             "错误",
@@ -700,9 +711,10 @@ class Bridge:
                         note = result
                     else:
                         note = ""
-                    _finish_step(
-                        record, "error" if step_failed(note) else "done", step_summary(note)
-                    )
+                    status = "error" if step_failed(note) else "done"
+                    if isinstance(note, desktop_policy.Receipt) and note.status in ("paused", "unknown", "pending"):
+                        status = note.status
+                    _finish_step(record, status, step_summary(note))
                     return result
 
                 tools.run = _narrated_run
@@ -727,7 +739,7 @@ class Bridge:
                     if source or conversation.key == DESKTOP_KEY:
                         reply = await self.agent.turn(stim, channel, conversation)
                     else:
-                        with task_tools.user_turn(self, conversation.key):
+                        with task_tools.user_turn(self, conversation.key), desktop_policy.user_turn(self, stim):
                             reply = await self.agent.turn(stim, channel, conversation)
                 finally:
                     conversation.echo_pending = False
@@ -1293,6 +1305,7 @@ class Bridge:
         return self._session_svc.new_session(payload)
 
     def reset(self) -> None:
+        desktop_policy.revoke()
         self._tool_confirm.cancel_all()
         self._tool_confirm.clear_session(self.active_key)
         self._session_svc.reset()
@@ -1319,7 +1332,8 @@ class Bridge:
     def tools_view(self) -> dict:
         stim = Stimulus(session_key=self.active_key, text="", channel="web")
         try:
-            schemas = self.agent.tools.schemas(stim)
+            with desktop_policy.user_turn(self, stim):
+                schemas = self.agent.tools.schemas(stim)
         except Exception as exc:  # noqa: BLE001 - 工具表读不出来不该让页面挂掉
             logger.exception("读取工具表失败")
             return {"count": 0, "tools": [], "error": str(exc)}

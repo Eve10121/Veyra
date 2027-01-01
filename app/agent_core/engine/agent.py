@@ -55,6 +55,17 @@ def _vision_is_main_model(settings) -> bool:
     return same_provider and same_model
 
 
+def desktop_vision_model(settings, vision_client=None) -> str:
+    """桌面观察能实际使用的模型。独立视觉服务未就绪时禁止改投主服务。"""
+    if not settings.vision_enabled or not settings.vision_model:
+        return ""
+    if _vision_is_main_model(settings):
+        return settings.model
+    if not settings.vision_describe or (settings.has_separate_vision and vision_client is None):
+        return ""
+    return getattr(vision_client, "model", None) or settings.vision_model
+
+
 class Agent:
     """一轮对话。渠道把 Stimulus 递进来，Agent 把 Reply 递出去。"""
 
@@ -382,6 +393,8 @@ class Agent:
         convo = list(messages)
         last_text = ""
         shots = 0
+        desktop_sent = 0
+        clicks_sent = 0
         nudged = False
         acted = False
 
@@ -467,6 +480,7 @@ class Agent:
             assistant_turn: dict = {"role": "assistant", "content": last_text}
             assistant_turn["tool_calls"] = calls
             convo.append(assistant_turn)
+            tool_images = []
 
             for call in calls:
                 blocked_note = breaker.check(call)
@@ -482,12 +496,29 @@ class Agent:
                         raise
                     breaker.record(call, note)
                 acted = True
+                name = str((call.get("function") or {}).get("name") or "工具")
                 actions.append(
                     (
-                        str((call.get("function") or {}).get("name") or "工具"),
+                        name,
                         note.replace("\n", " ").strip()[:60],
                     )
                 )
+                # 让权或结果不明时直接使用宿主回执。不要继续同批操作或让模型猜测执行结果。
+                if name.startswith("win_"):
+                    if getattr(note, "terminal_reply", ""):
+                        if not desktop_sent:
+                            return note.terminal_reply
+                        # 后续步骤被拦截不能抹掉之前的回执。只报告已知的发送次数，
+                        # 不把工具原文、输入内容或未经核实的命中结果带进答复。
+                        sent = (f"{clicks_sent} 次点击请求" if clicks_sent == desktop_sent
+                                else f"{desktop_sent} 次桌面操作请求（含 {clicks_sent} 次点击）")
+                        later = getattr(note, "followup_reply", "") or f"接下来的一步遇到问题。{note.terminal_reply}"
+                        return f"本轮已发出 {sent}。{later}\n请先核对已发出的操作，避免重复执行。"
+                    if getattr(note, "status", "") == "pending":
+                        desktop_sent += 1
+                        clicks_sent += int(name == "win_click")
+                        note = (f"{note}\n本轮累计已发出 {desktop_sent} 次桌面操作请求，含 {clicks_sent} 次点击请求。"
+                                "核对结果时请区分已发出的操作和后续步骤。若只要求点一次，看到下一个目标也不要继续点。")
                 if want_send and png is not None:
                     if shots < settings.screen_shots_max:
                         await channel.send_image(png, max_width=900)
@@ -496,23 +527,24 @@ class Agent:
                     else:
                         note += "（截图发送已达上限，这次没发出去）"
 
+                if png is not None and name != "win_shot":
+                    block = to_block(png, sniff_mime(png) or "image/png", settings.vision_detail)
+                    if name == "win_look" and not desktop_vision_model(settings, self.vision_llm):
+                        note = "桌面视觉不可用，未发送图片。请在原范围内改用控件文本。"
+                    elif name == "win_look" and not _vision_is_main_model(settings):
+                        description = await self.describe_images(
+                            [block], f"这是电脑桌面观察。若能识别目标，请给出图内像素坐标。"
+                            f"用户要求：{stim.text[:240]}\n{note}"
+                        )
+                        note += "\n视觉模型转述：" + (description or "未能识别，请勿猜测坐标。")
+                    else:
+                        caption = f"电脑桌面观察。{note}" if name == "win_look" else "（这是当前手机屏幕的截图）"
+                        tool_images.append({"role": "user", "content": [{"type": "text", "text": caption}, block]})
                 convo.append(
                     {"role": "tool", "tool_call_id": call.get("id"), "content": note}
                 )
-                if png is not None:
-                    convo.append(
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": "（这是当前手机屏幕的截图）"},
-                                to_block(
-                                    png,
-                                    sniff_mime(png) or "image/png",
-                                    settings.vision_detail,
-                                ),
-                            ],
-                        }
-                    )
+            # 同批所有 tool 消息都返回后再追加图片，避免拆散 tool_calls 与回执。
+            convo.extend(tool_images)
 
         # 轮数用完还没收尾，就再要一次纯文本结论
         try:

@@ -14,6 +14,8 @@ import logging
 import struct
 import time
 import zlib
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 from services import ui_prefs
 
@@ -78,6 +80,13 @@ def _bind() -> None:
     u.GetSystemMetrics.argtypes = (ctypes.c_int,)
     u.GetSystemMetrics.restype = ctypes.c_int
     u.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+    u.GetForegroundWindow.argtypes = ()
+    u.GetForegroundWindow.restype = wintypes.HWND
+    u.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    u.WindowFromPoint.argtypes = (wintypes.POINT,)
+    u.WindowFromPoint.restype = wintypes.HWND
+    u.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    u.GetAncestor.restype = wintypes.HWND
     g.GetDeviceCaps.argtypes = (wintypes.HDC, ctypes.c_int)
     g.GetDeviceCaps.restype = ctypes.c_int
     g.CreateCompatibleDC.argtypes = (wintypes.HDC,)
@@ -121,6 +130,17 @@ def _bind() -> None:
 PW_RENDERFULLCONTENT = 0x00000002
 
 
+def foreground_identity() -> tuple[int, int] | None:
+    """只读前台进程和窗口编号，不采集标题。"""
+    if not _HAS_WINDLL:
+        return None
+    hwnd = user32.GetForegroundWindow()
+    pid = wintypes.DWORD()
+    if not hwnd or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+        return None
+    return pid.value, hwnd
+
+
 def find_window_by_pids(pids: set[int] | list[int]) -> int | None:
     """在当前桌面查找属于目标 PID 集合的最大可见非最小化主窗口句柄。"""
     if not _HAS_WINDLL or not pids:
@@ -162,6 +182,132 @@ def find_window_by_pids(pids: set[int] | list[int]) -> int | None:
 
 
 _bind()
+
+
+@contextmanager
+def physical_pixels():
+    """只在当前同步调用期间使用每显示器物理像素，不改宿主进程的 DPI 设置。"""
+    if not _HAS_WINDLL or not hasattr(user32, "SetThreadDpiAwarenessContext"):
+        raise CuaUnavailable("此环境无法确认桌面物理坐标。")
+    set_context = user32.SetThreadDpiAwarenessContext
+    set_context.argtypes = (ctypes.c_void_p,)
+    set_context.restype = ctypes.c_void_p
+    old = set_context(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    if not old:
+        raise CuaUnavailable("无法切换至按显示器感知 DPI 的坐标系。")
+    try:
+        yield
+    finally:
+        set_context(old)
+
+
+@dataclass(frozen=True)
+class Monitor:
+    device: str
+    bounds: tuple[int, int, int, int]
+    primary: bool
+    dpi: int
+
+
+def monitors() -> tuple[Monitor, ...]:
+    """调用方须处于 physical_pixels()。主屏编号 0，执行端按设备名配对。"""
+    class Info(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("rect", wintypes.RECT), ("work", wintypes.RECT),
+                    ("flags", wintypes.DWORD), ("device", wintypes.WCHAR * 32)]
+
+    items = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
+                                 ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    @callback
+    def visit(handle, dc, rect, data):
+        info = Info()
+        info.size = ctypes.sizeof(info)
+        monitor = wintypes.HANDLE(handle)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return False
+        x, y = wintypes.UINT(), wintypes.UINT()
+        if ctypes.windll.shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(x), ctypes.byref(y)):
+            return False
+        r = info.rect
+        items.append(Monitor(info.device, (r.left, r.top, r.right, r.bottom), bool(info.flags & 1), x.value))
+        return True
+
+    if not user32.EnumDisplayMonitors(None, None, visit, 0) or not items:
+        raise CuaUnavailable("无法确认显示器布局和缩放。")
+    if sum(m.primary for m in items) != 1 or len(set(m.device for m in items)) != len(items):
+        raise CuaUnavailable("显示器布局不明确。")
+    return tuple(sorted(items, key=lambda m: (not m.primary, m.device)))
+
+
+@dataclass(frozen=True)
+class Window:
+    pid: int
+    hwnd: int
+    bounds: tuple[int, int, int, int]
+
+
+def window_info(hwnd: int) -> Window:
+    rect, pid = wintypes.RECT(), wintypes.DWORD()
+    if (not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd)
+            or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            or not user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            or rect.right <= rect.left or rect.bottom <= rect.top):
+        raise CuaUnavailable("目标窗口不可见、已最小化或已关闭。")
+    return Window(pid.value, hwnd, (rect.left, rect.top, rect.right, rect.bottom))
+
+
+def foreground_window() -> Window:
+    return window_info(user32.GetForegroundWindow())
+
+
+def visible_windows(bounds) -> tuple[Window, ...]:
+    """只记录范围内可见窗口的位置、归属和叠放顺序，不读取窗口文字。"""
+    items = []
+    left, top, right, bottom = bounds
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @proc
+    def visit(hwnd, data):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        try:
+            item = window_info(hwnd)
+        except CuaUnavailable:
+            return True
+        x1, y1, x2, y2 = item.bounds
+        if max(left, x1) < min(right, x2) and max(top, y1) < min(bottom, y2):
+            items.append(item)
+        return True
+
+    if not user32.EnumWindows(visit, 0):
+        raise CuaUnavailable("无法核实观察范围内的窗口位置。")
+    return tuple(items)
+
+
+def named_window(wanted: str) -> Window:
+    if wanted == "foreground":
+        return foreground_window()
+    matches = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @proc
+    def visit(hwnd, data):
+        if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+            buf = ctypes.create_unicode_buffer(1024)
+            if user32.GetWindowTextW(hwnd, buf, len(buf)) and title_matches(buf.value, wanted):
+                matches.append(hwnd)
+        return True
+
+    if not user32.EnumWindows(visit, 0) or len(matches) != 1:
+        raise CuaUnavailable("未能唯一定位可见窗口，请确认窗口标题和可见状态。")
+    return window_info(matches[0])
+
+
+def window_at(point: tuple[int, int]) -> int:
+    """点处的顶层窗口，拒绝把窗口截图上的动作落到遮挡窗口。"""
+    hwnd = user32.WindowFromPoint(wintypes.POINT(*point))
+    return user32.GetAncestor(hwnd, 2) if hwnd else 0  # GA_ROOT
 
 
 # —— 像素与 PNG（不依赖 Pillow）——————————————————————————————————
@@ -451,7 +597,8 @@ class CuaEngine:
         png = png_rgb(pw, ph, bgra_to_rgb(bits, pw, ph))
         return {"png": png, "rect": (px, py, pw, ph), "scale": scale}
 
-    def _print_window_bits(self, hwnd: int, src_w: int, src_h: int, dst_w: int, dst_h: int) -> bytes | None:
+    def _print_window_bits(self, hwnd: int, src_w: int, src_h: int, dst_w: int, dst_h: int,
+                           *, crop: tuple[int, int, int, int] | None = None) -> bytes | None:
         """通过 PrintWindow(PW_RENDERFULLCONTENT) 抓取指定窗口并等比缩放到 (dst_w, dst_h)。"""
         screen_dc = user32.GetDC(None)
         if not screen_dc:
@@ -480,7 +627,7 @@ class CuaEngine:
             ok = user32.PrintWindow(hwnd, src_dc, PW_RENDERFULLCONTENT)
             if not ok:
                 return None
-            if (dst_w, dst_h) == (src_w, src_h):
+            if crop is None and (dst_w, dst_h) == (src_w, src_h):
                 return ctypes.string_at(src_bits, dst_w * dst_h * 4)
 
             dst_dc = gdi32.CreateCompatibleDC(screen_dc)
@@ -500,7 +647,7 @@ class CuaEngine:
             dst_old = gdi32.SelectObject(dst_dc, dst_hbmp)
             gdi32.SetStretchBltMode(dst_dc, HALFTONE)
             if not gdi32.StretchBlt(
-                dst_dc, 0, 0, dst_w, dst_h, src_dc, 0, 0, src_w, src_h, SRCCOPY
+                dst_dc, 0, 0, dst_w, dst_h, src_dc, *(crop or (0, 0, src_w, src_h)), SRCCOPY
             ):
                 return None
             return ctypes.string_at(dst_bits, dst_w * dst_h * 4)

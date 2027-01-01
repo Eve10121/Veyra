@@ -166,12 +166,21 @@ def test_chat_mode_still_runs_safe_tools(make_settings):
 
 def test_work_mode_runs_desktop_tool(make_settings):
     import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from services import desktop_policy, ui_prefs
 
     hits: list[str] = []
     registry = _live_registry(make_settings, hits)
     token = session_mode.set_current(session_mode.WORK)
     try:
-        asyncio.run(registry.run(_call("win_look"), _stim()))
+        stim = _stim()
+        host = SimpleNamespace(active_key=stim.session_key, mode_of=lambda _: "work")
+        with (desktop_policy.user_turn(host, stim),
+              patch.object(ext_assets, "is_enabled", return_value=True),
+              patch.object(ui_prefs, "load", return_value={"cua_permission": "ask-once"})):
+            asyncio.run(registry.run(_call("win_look"), stim))
     finally:
         session_mode.reset(token)
     assert hits == ["win_look"], "工作任务模式下必须照常执行"

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import shutil
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -18,6 +20,9 @@ try:
 except ImportError:  # 单独跑调试时补路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "app"))
     from services import mcp_client
+
+from services import cua_win32, desktop_observation
+from services.desktop_policy import Receipt, can_dispatch, confirmation_age, observation, set_observation
 
 WORKSPACE = Path(__file__).resolve().parents[3]
 BUNDLED_EXE = WORKSPACE / "runtime" / "windows-mcp" / "windows-mcp.exe"
@@ -95,9 +100,20 @@ def _server(ctx) -> "mcp_client.McpServer":
     command, base, timeout, configured = _conf(ctx)
     if not command:
         raise McpUnavailable(_missing_message(configured))
-    server = mcp_client.get("windows", command, [*base, "serve"], call_timeout=timeout)
+    args = [*base, "serve"]
+    # MCP 客户端按名称缓存。不要让外部服务或独立调用复用免倒计时的进程。
+    managed = (command in (str(BUNDLED_PYTHON), str(BUNDLED_EXE))
+               and ctx is not None and can_dispatch())
+    if managed:
+        args.extend(["--config", str(Path(__file__).with_name("veyra.toml").resolve())])
+    server = mcp_client.get("windows-veyra" if managed else "windows", command, args, call_timeout=timeout)
     if not server.alive:
         server.start()
+    if managed:
+        # 点击确认卡也会触发人工接管。只等这一次，不轮询、不重试，返回后再检查权限。
+        age = confirmation_age()
+        if age is not None and age < 1.15:
+            time.sleep(1.15 - age)
     return server
 
 
@@ -110,29 +126,27 @@ _BOOL = {"drag", "clear", "press_enter", "use_vision", "use_dom",
 
 
 def _coerce(name: str, value):
-    if value is None:
+    if value is None or value == "":
         return None
+    if name in _BOOL:
+        text = str(value).strip().lower()
+        if text not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+            raise ValueError(f"{name} 需要布尔值。")
+        return text in {"1", "true", "yes", "on"}
     if isinstance(value, str):
         text = value.strip()
-        if text == "":
-            return None
         if name in _ARRAY:
             try:
-                return json.loads(text)
+                parsed = json.loads(text)
             except ValueError:
-                return [int(float(p)) for p in text.replace("，", ",").split(",") if p.strip()]
-        if name in _INT:
-            try:
-                return int(float(text))
-            except ValueError:
-                return value
-        if name in _BOOL:
-            return text.lower() in {"1", "true", "yes", "on"}
-        if name == "label":
-            try:
-                return int(text)
-            except ValueError:
-                return text  # 有的版本 label 是字符串
+                parsed = [int(p) for p in text.replace("，", ",").split(",")]
+            if name == "display" and type(parsed) is int:
+                return [parsed]
+            if not isinstance(parsed, list):
+                raise ValueError(f"{name} 需要数组。")
+            return parsed
+        if name in _INT or name == "label":
+            return int(text)
     return value
 
 
@@ -145,71 +159,184 @@ def _clean(args: dict) -> dict:
     return out
 
 
-def _user_control_wait(payload: dict) -> float | None:
-    """这次调用是不是被"让权"挡了；是就返回要等的秒数。"""
-    structured = payload.get("structuredContent") or {}
-    code = str(structured.get("code") or "")
-    text = mcp_client.text_of(payload)
-    if "USER_CONTROL" not in code and "USER_CONTROL" not in text:
+def _check_args(tool, args):
+    if tool in {"Click", "Type"}:
+        if ("label" in args) == ("loc" in args):
+            raise ValueError("请在 label 和 loc 中提供一个明确的目标。")
+        if "label" in args and (type(args["label"]) is not int or args["label"] < 0):
+            raise ValueError("元素编号需要是非负整数。")
+    if tool == "Move" and "loc" not in args:
+        raise ValueError("请提供移动终点。")
+    for key in ("loc", "from_loc", "window_loc", "window_size"):
+        if key in args:
+            pair = args[key]
+            if not isinstance(pair, list) or len(pair) != 2 or not all(type(n) is int for n in pair):
+                raise ValueError(f"{key} 需要两个整数。")
+    for key in ("clicks", "wheel_times"):
+        if key in args and (type(args[key]) is not int or args[key] < 1):
+            raise ValueError(f"{key} 需要正整数。")
+    if tool == "Scroll" and args.get("direction") not in ("up", "down", "left", "right"):
+        raise ValueError("滚动方向仅支持 up、down、left、right。")
+
+
+def _coordinate_frame(clean, identifier, space, *, for_click):
+    if "loc" not in clean:
+        if identifier or space:
+            raise ValueError("观察编号和坐标系仅适用于 loc，不能与 label 混用。")
         return None
-    status = structured.get("status") or {}
-    try:
-        return max(1.0, min(float(status.get("wait_seconds") or 10.0), 15.0))
-    except (TypeError, ValueError):
-        return 10.0
+    if space == "desktop" and not identifier:
+        return None
+    if not identifier or space not in ("", "image"):
+        raise ValueError("图内坐标需要本轮 observation_id，禁止猜测坐标系。")
+    frame = observation(identifier)
+    with cua_win32.physical_pixels():
+        frame.validate(for_click=for_click)
+    return frame
 
 
-def _call(tool: str, args: dict, ctx, *, want_image: bool = False, retries: int = 3,
-          timeout: float | None = None, quiet: bool = False):
-    """调一次 MCP 工具。
+def _map_points(inventory, clean, frame, *, for_click):
+    remote = desktop_observation.executor_bounds(inventory, frame.layout)
+    with cua_win32.physical_pixels():
+        frame.validate(for_click=for_click)
+        for key in ("loc", "from_loc"):
+            if key in clean:
+                clean[key] = frame.point(clean[key], remote)
 
-    Windows-MCP 的「让权」判断不可靠：2026-11-19 实测，主人坐在电脑前没碰键鼠、
-    也从没锁屏，它照样连着三次 USER_CONTROL。这里等倒计时重试，
-    但最后的说法要中性——别把「你手还在动」当成事实甩给主人。
-    """
-    import time
 
-    # 锁屏/熄屏时做什么都没用：截图全黑、输入进不去，MCP 只会统一报 USER_CONTROL。
-    # 先自己判断，省得把"键盘在动"这种假话丢给主人（2026-11-19 实测误判）。
-    if tool not in {"ControlStatus", "PowerShell"} and _screen_locked():
+def _observation_stopped(tool, reason):
+    action = {"Click": "点击", "Type": "输入", "Move": "移动", "Scroll": "滚动"}.get(tool, "操作")
+    return Receipt("invalid", f"{reason}本轮已停止。",
+                   reply=f"这次{action}未执行。{reason}请确认目标后重新发起。",
+                   followup_reply=f"后续{action}未执行。{reason}")
+
+
+_CONTROL_REASONS = {
+    "USER_CONTROL": "你正在使用电脑，控制权在你手里。",
+    "TAKEOVER_PENDING": "系统正在把控制权交给你。",
+    "PHYSICAL_INPUT_HELD": "检测到键盘或鼠标按键仍被按住。",
+    "CONTROL_DENIED": "桌面授权已被拒绝。",
+    "CONTROL_UNAVAILABLE": "Windows-MCP 无法取得控制权，请检查桌面是否已解锁、控制服务是否可用。",
+    "CONTROL_PREEMPTED": "操作过程中失去了控制权。",
+}
+
+
+def _control_receipt(tool, payload, *, before_action=False):
+    """控制器可能返回结构化结果，也可能通过 FastMCP ToolError 返回 JSON 文本。"""
+    data = payload.get("structuredContent")
+    if not isinstance(data, dict) or "code" not in data:
+        text = mcp_client.text_of(payload)
+        if text in _CONTROL_REASONS:
+            data = {"code": text}
+        else:
+            if not payload.get("isError") and not text.startswith("{"):
+                return None
+            try:
+                data, _ = json.JSONDecoder().raw_decode(text[text.index("{"):])
+            except ValueError:
+                if not payload.get("isError"):
+                    return None
+                data = {"code": next((key for key in _CONTROL_REASONS if key in text), None)}
+    code = data.get("code") if isinstance(data, dict) else None
+    if not isinstance(code, str) or code not in _CONTROL_REASONS:
+        return None
+    status = data.get("status")
+    status = status if isinstance(status, dict) else {}
+    steps = status.get("executed_steps")
+    detail = code
+    if type(steps) is int and steps >= 0:
+        detail += f"，已记录 {steps} 步"
+    action = "点击" if tool == "Click" else "电脑操作"
+    # 计数发生在底层输入返回后。中途失去控制权时，0 步也不能证明没有发出输入。
+    if not before_action and (code == "CONTROL_PREEMPTED" or "executed_steps" in status
+                              or (code == "CONTROL_UNAVAILABLE" and not status)):
+        state = "unknown"
+        reply = f"我无法确认这次{action}是否生效。{_CONTROL_REASONS[code]}请先核对目标窗口。"
+    else:
+        state = "denied" if code == "CONTROL_DENIED" else "paused"
+        reply = f"这次{action}未执行。{_CONTROL_REASONS[code]}"
+    return Receipt(state, f"{reply}（{detail}）", reply=reply)
+
+
+def _call(tool: str, args: dict, ctx, *, timeout: float | None = None, observation_id="", coordinate_space=""):
+    """一个动作最多发出一次。MCP 收到请求和目标应用达到预期状态分别判断。"""
+    if tool != "ControlStatus" and _screen_locked():
         return LOCKED_TEXT
+    try:
+        clean = _clean(args)
+        _check_args(tool, clean)
+        frame = _coordinate_frame(clean, observation_id, coordinate_space, for_click=tool == "Click")
+    except (desktop_observation.ObservationError, cua_win32.CuaUnavailable) as exc:
+        return _observation_stopped(tool, str(exc))
+    except (ValueError, TypeError, OverflowError) as exc:
+        return Receipt("invalid", f"参数无效。{exc}")
 
-    payload: dict = {}
-    for attempt in range(max(1, retries)):
-        try:
-            result = _server(ctx).call(tool, _clean(args), timeout=timeout)
-        except McpUnavailable as exc:
-            if quiet:
-                raise
-            return str(exc)
-        except Exception as exc:  # noqa: BLE001 - 连不上/超时都要能说清楚
-            if quiet:
-                raise
-            return (
-                f"Windows-MCP 用不了：{type(exc).__name__}: {exc}\n"
-                "（检查 windows-mcp.exe 路径；也可以在「扩展」里把 command 改对）"
-            )
+    writing = tool in {"App", "Click", "Type", "Shortcut", "Move", "Scroll"} or (
+        tool == "Clipboard" and clean.get("mode") == "set"
+    )
+    release = False
+    try:
+        server = _server(ctx)
+        if tool != "ControlStatus" and _screen_locked():
+            return LOCKED_TEXT
+        if ctx is not None and not can_dispatch():
+            return Receipt("denied", "启动服务期间权限或操作目标已变化，本次未执行。")
+        release = tool != "ControlStatus"
+        if frame:
+            try:
+                inventory = server.call("DisplayInventory", {}, timeout=10).get("result") or {}
+                blocked = _control_receipt(tool, inventory, before_action=True)
+                if blocked:
+                    return blocked
+                _map_points(inventory, clean, frame, for_click=tool == "Click")
+            except (desktop_observation.ObservationError, cua_win32.CuaUnavailable) as exc:
+                return _observation_stopped(tool, str(exc))
+            except Exception:  # noqa: BLE001 - 不回退到原始图内坐标，不把服务端异常文本带回聊天
+                return _observation_stopped(tool, "无法核对执行端的显示器坐标。")
+            if _screen_locked():
+                return LOCKED_TEXT
+            if ctx is not None and not can_dispatch():
+                return Receipt("denied", "校准期间权限或操作目标已变化，本次未执行。")
+        result = server.call(tool, clean, timeout=timeout)
         payload = result.get("result") or {}
-        wait = _user_control_wait(payload)
-        if wait is None:
-            break
-        if attempt == max(1, retries) - 1:
-            return (
-                f"Windows-MCP 现在不让我操作（连续 {retries} 次 USER_CONTROL，"
-                f"等了约 {wait * retries:.0f} 秒），这次没动手。"
-                "它有时会把「没人动」误判成「主人在用电脑」；截图走本地，不受影响。"
-            )
-        time.sleep(wait + 0.5)
+        blocked = _control_receipt(tool, payload)
+        if blocked:
+            return blocked
+        text = mcp_client.text_of(payload)
+        structured = payload.get("structuredContent") or {}
+        if not isinstance(structured, dict):
+            structured = {}
+    except McpUnavailable as exc:
+        return Receipt("error", str(exc))
+    except Exception as exc:  # noqa: BLE001 - 通信异常无法证明已发送的动作被取消
+        return Receipt("unknown" if writing else "error", f"Windows-MCP 通信异常。{exc}")
+    finally:
+        # 0.9.1 在请求返回后仍会持有键鼠。不能带着控制权等待下一轮模型或用户确认。
+        if release:
+            try:
+                server.call("ControlStatus", {"release": True}, timeout=3)
+            except Exception:  # noqa: BLE001 - 不重发动作，也不覆盖原始回执
+                logging.getLogger(__name__).warning("无法确认 Windows-MCP 是否已归还控制权")
 
-    text = mcp_client.text_of(payload)
-    if payload.get("isError"):
-        return f"Windows-MCP 报错：{text[:1500] or '（没有说明）'}"
+    lower = text.lower()
+    if (payload.get("isError") or structured.get("success") is False or structured.get("error")
+            or lower.startswith(("error ", "error:", "failed", "timed out", "no active window"))
+            or (tool == "App" and ("not found" in lower or "no windows found" in lower))
+            or (tool == "Click" and "click went nowhere" in lower)):
+        if writing and ("timed out" in lower or "timeout" in lower or "超时" in text):
+            return Receipt("unknown", text[:1500])
+        reply = ""
+        if tool == "Click":
+            reply = ("目标窗口被对话框挡住了，这次点击没有到达目标。"
+                     if "click went nowhere" in lower else
+                     "点击工具返回错误，我无法确认点击是否生效。请先核对目标窗口。")
+        return Receipt("error", f"Windows-MCP 报错：{text[:1500] or '没有说明'}", reply=reply)
+
     if not text:
-        text = "（没有返回文字）"
-    if want_image:
-        png = mcp_client.png_of(payload)
-        if png:
-            return (text, png, True)
+        return Receipt("unknown" if writing else "error", "Windows-MCP 没有返回结果。")
+    if writing:
+        if tool == "Type":
+            text = "已请求输入文字，请核对目标输入框。"
+        return Receipt("pending", text)
     return text
 
 
@@ -226,137 +353,86 @@ def _screen_locked() -> bool:
         return False
 
 
-LOCKED_TEXT = (
-    "电脑现在是锁屏（或熄屏）状态，我这边拿不到画面，也动不了——"
-    "解锁/亮屏后跟我说一声，我马上来。"
-)
+LOCKED_TEXT = Receipt("paused", "当前桌面已锁定或不可用。请解锁后重新发起。")
 
 
-def _local_shot(note: str = ""):
-    """本地截图：不经过 Windows-MCP 的「让权」检查。
-
-    截图是只读的，不碰主人的鼠标键盘，所以"主人在用电脑"不该拦它。
-    2026-11-19 实测：主人明明坐在电脑前（没锁屏、没碰键鼠），
-    Windows-MCP 连着三次 USER_CONTROL，她只能回"你手还在动"——纯误报。
-    """
-    from services import cua_win32
-
-    meta = cua_win32.ENGINE.screenshot()
-    extra = "（画面是黑的：屏幕可能锁着或熄屏）" if meta.get("dark") else ""
-    # 把缩放比写进文字里：图是整屏按比例缩到 1024 宽的，模型按图上的坐标去点会点偏。
-    # 2026-11-27：图按**物理**像素取、点按坐标按**逻辑**坐标算，两者在 DPI 150% 下差 1.5 倍，
-    # 所以这里把两个数都写出来，scale 只用于「图上坐标 → 点按坐标」。
-    scale = float(meta.get("scale") or 1.0)
-    phys_w = int(meta.get("physical_w") or meta["screen_w"])
-    phys_h = int(meta.get("physical_h") or meta["screen_h"])
-    dpi = ""
-    if (phys_w, phys_h) != (meta["screen_w"], meta["screen_h"]):
-        dpi = (
-            f"（物理 {phys_w}x{phys_h}，DPI 缩放 "
-            f"{phys_w / float(max(1, meta['screen_w'])):.2f}x）"
+def _local_shot(display, window, region, observation_id, *, send):
+    if not can_dispatch():
+        return Receipt("denied", "桌面权限已变化，未截图。")
+    if _screen_locked():
+        return LOCKED_TEXT
+    try:
+        if (not isinstance(window, str) or not isinstance(observation_id, str)
+                or display is None or region is None):
+            raise ValueError("请明确指定观察范围，不接受空目标。")
+        previous = observation(observation_id) if observation_id else None
+        frame, png = desktop_observation.capture(
+            display=_coerce("display", display), window=window, region=_coerce("region", region),
+            previous=previous, locate=not send,
         )
-    border = (
-        f"\n（整屏截图：图 {meta['width']}x{meta['height']}，"
-        f"点按坐标系 {meta['screen_w']}x{meta['screen_h']}{dpi}，缩放 {scale:.2f}；"
-        f"图上坐标 ÷ {scale:.2f} = 点按坐标）"
-    )
-    return (note + "截图已发出。" + extra + border, meta["png"], True)
+        if not can_dispatch() or _screen_locked():
+            return Receipt("denied", "截图期间权限或桌面状态已改变，已丢弃图像。")
+        if send:
+            return (f"电脑{frame.source}截图，仅供用户查看。", png, True)
+        set_observation(frame)
+        return (frame.describe(), png, False)
+    except (desktop_observation.ObservationError, cua_win32.CuaUnavailable) as exc:
+        return _observation_stopped("Screenshot", str(exc))
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        return Receipt("invalid", f"未取得指定画面。{exc}")
 
 
-def win_look(ctx=None, use_vision: str = "", region: str = "", image: str = ""):
-    """看屏幕上的**可点元素**（UIA 元素树）；图是附带的，默认不给。
-
-    本职不是截图 —— 它要的是窗口/按钮/输入框的 label 和 id，好让 `win_click(label=…)`
-    精确点击。要看画面请用 `win_shot`。
-
-    2026-11-21 实测（重要）：
-    - MCP 的 `Snapshot` 要 **13~16 秒**（带图时返回 2.3MB 原图），而这里原来只等 8 秒
-      —— 于是几乎每次都超时、退化成截图，**元素树等于从来没拿到过**。现在等 30 秒。
-    - 所以要图就别等元素树：`image=true` 直接走本地整屏截图（0.6 秒）。
-    - 附的图来自本地（和 win_shot 同一张），不再用 MCP 的标注图——两者尺寸/缩放不一致，
-      坐标对不上，看起来就像"只截了一块"。
-
-    已知坑：某些窗口的元素树会把 UIA 拖死（2026-11-09 实测 60 秒不返回），
-    所以超时就退回截图，不硬等。
-    """
-    import time
-
-    want_image = str(image or "").lower() in {"1", "true", "yes", "on"}
-    t0 = time.time()
-
-    # 要图 → 先给图（0.6 秒），不陪 Snapshot 等 15 秒
+def win_look(ctx=None, region="", image="", display="", window="", observation_id=""):
+    """只读控件和带图观察分开，限定范围的请求不得回退到整屏。"""
+    try:
+        want_image = _coerce("image", image)
+    except ValueError as exc:
+        return Receipt("invalid", str(exc))
     if want_image:
-        try:
-            return _local_shot("")
-        except Exception:  # noqa: BLE001 - 本地不行再走 MCP 的 Screenshot
-            return _call("Screenshot", {}, ctx, want_image=True, timeout=20)
-
-    tree = ""
-    note = ""
-    try:
-        out = _call(
-            "Snapshot",
-            {"use_vision": False, "region": region},   # 只要元素树，不要它的截图
-            ctx, want_image=False, timeout=30, quiet=True,
-        )
-        tree = out if isinstance(out, str) else str(out)
-    except Exception as exc:  # noqa: BLE001 - Snapshot 卡住/报错就退回截图
-        note = f"（界面元素树读不到：{type(exc).__name__}，用了 {time.time() - t0:.0f}s）\n"
-
-    if not tree.strip():
-        # 没元素树：退回本地整屏截图（她要"看"，总得给点东西）
-        try:
-            text, png, send = _local_shot(note)
-            return (text, png, send)
-        except Exception:  # noqa: BLE001
-            shot = _call("Screenshot", {}, ctx, want_image=True, timeout=20)
-            if isinstance(shot, tuple):
-                return (note + str(shot[0]), shot[1], shot[2])
-            return note + str(shot)
-    return tree
+        return _local_shot(display, window, region, observation_id, send=False)
+    if any(arg not in (None, "") for arg in (region, display, window, observation_id)):
+        return Receipt("invalid", "控件树暂不支持限定范围，未读取其他窗口。")
+    return _call("Snapshot", {"use_vision": False}, ctx, timeout=30)
 
 
-def win_shot(ctx=None, display: str = ""):
-    """整屏截图（本地，0.6 秒；不受 MCP 的「让权」误判影响）。
+def win_shot(ctx=None, display="", region="", window="", observation_id=""):
+    """发图到聊天。内部观察使用 win_look(image=true)。"""
+    return _local_shot(display, window, region, observation_id, send=True)
 
-    图和 `win_look(image=true)` 附的是**同一张**：整屏缩到 1024 宽，
-    文字里会给出缩放比；点按请用 `win_click` 的 `loc`（真实屏幕坐标）。
-    """
-    # 截图直接走本地：快（0.6s vs 它那边的重试 3~30s），也不受「让权」误判影响。
-    # 本地起不来（理论上不会）再退回 Windows-MCP。
-    try:
-        return _local_shot("")
-    except Exception:  # noqa: BLE001 - 本地异常就退回 MCP
-        return _call("Screenshot", {"display": display}, ctx, want_image=True)
 
-def win_click(ctx=None, label: str = "", loc: str = "", button: str = "", clicks: str = ""):
+def win_click(ctx=None, label="", loc="", button="", clicks="", observation_id="", coordinate_space=""):
     return _call("Click", {"label": label, "loc": loc, "button": button or "left",
-                           "clicks": clicks or 1}, ctx)
+                           "clicks": clicks or 1}, ctx, observation_id=observation_id,
+                 coordinate_space=coordinate_space)
 
 
-def win_type(ctx=None, text: str = "", label: str = "", loc: str = "",
-             clear: str = "", press_enter: str = ""):
+def win_type(ctx=None, text="", label="", loc="", clear="", press_enter="",
+             observation_id="", coordinate_space=""):
     if not text:
-        return "要给 win_type 一个 text。"
+        return Receipt("invalid", "要给 win_type 一个 text。")
     return _call("Type", {"text": text, "label": label, "loc": loc,
-                          "clear": clear, "press_enter": press_enter}, ctx)
+                          "clear": clear, "press_enter": press_enter}, ctx,
+                 observation_id=observation_id, coordinate_space=coordinate_space)
 
 
-def win_scroll(ctx=None, direction: str = "down", wheel_times: str = "", loc: str = ""):
+def win_scroll(ctx=None, direction="down", wheel_times="", loc="", observation_id="", coordinate_space=""):
     return _call("Scroll", {"direction": direction or "down",
                             "wheel_times": wheel_times or 3, "loc": loc,
-                            "type": "vertical"}, ctx)
+                            "type": "horizontal" if direction in ("left", "right") else "vertical"}, ctx,
+                 observation_id=observation_id, coordinate_space=coordinate_space)
 
 
-def win_move(ctx=None, loc: str = "", from_loc: str = "", drag: str = "",
-             duration: str = ""):
+def win_move(ctx=None, loc="", from_loc="", drag="", duration="", observation_id="", coordinate_space=""):
     return _call("Move", {"loc": loc, "from_loc": from_loc, "drag": drag,
-                          "duration": duration}, ctx)
+                          "duration": duration}, ctx, observation_id=observation_id,
+                 coordinate_space=coordinate_space)
+
+
 
 
 def win_keys(ctx=None, shortcut: str = ""):
     if not shortcut:
-        return "要给 win_keys 一个 shortcut，比如 ctrl+s。"
+        return Receipt("invalid", "请提供需要按下的组合键。")
     return _call("Shortcut", {"shortcut": shortcut}, ctx)
 
 
@@ -411,10 +487,7 @@ def win_app(ctx=None, mode: str = "", name: str = "", executable: str = "",
             path = _resolve_exe(exe)
             if not path:
                 continue
-            out = _call("App", {"mode": "launch_executable", "executable": path}, ctx)
-            if "not found" not in str(out).lower():
-                return out
-        # 一个都没启动成功，退回按名字试
+            return _call("App", {"mode": "launch_executable", "executable": path}, ctx)
     return _call("App", {"mode": mode, "name": name,
                          "executable": executable, "window_size": window_size,
                          "window_loc": window_loc}, ctx)
@@ -449,12 +522,11 @@ def _browser_exe() -> str:
 def _open_in_browser(url: str, ctx) -> str:
     exe = _browser_exe()
     if not exe:
-        return "找不到 Chrome / Edge，开不了网页。"
-    out = _call("App", {"mode": "launch_executable", "executable": exe,
-                        "args": [url]}, ctx)
-    if isinstance(out, tuple):
-        return out
-    return f"{out}\n（已经用浏览器打开：{url}）"
+        return Receipt("error", "找不到 Chrome / Edge，开不了网页。")
+    out = _call("App", {"mode": "launch_executable", "executable": exe, "args": [url]}, ctx)
+    if isinstance(out, Receipt) and out.status == "pending":
+        return Receipt("pending", "已向浏览器发送打开请求，尚未核实目标页面是否加载。")
+    return out
 
 
 def win_open_url(ctx=None, url: str = ""):
@@ -462,10 +534,10 @@ def win_open_url(ctx=None, url: str = ""):
     sites = _web()
     raw = str(url or "").strip()
     if not raw:
-        return "要给 win_open_url 一个网址或站名。"
+        return Receipt("invalid", "请提供网址或站名。")
     target = sites.homepage_url(raw) or sites.normalize_url(raw)
     if not target:
-        return f"「{raw}」不是能打开的网址。收录的站点有：{'、'.join(sites.known_sites())}"
+        return Receipt("invalid", "无法识别网址或站名。")
     return _open_in_browser(target, ctx)
 
 
@@ -499,15 +571,23 @@ def win_clipboard(ctx=None, mode: str = "get", text: str = ""):
 
 
 def win_displays(ctx=None):
-    return _call("DisplayInventory", {}, ctx)
+    if not can_dispatch():
+        return Receipt("denied", "当前会话无权查看显示器布局。")
+    try:
+        with cua_win32.physical_pixels():
+            layout = cua_win32.monitors()
+        return "\n".join(
+            f"显示器 {i}（{'主屏' if m.primary else '副屏'}），物理范围 {list(m.bounds)}，"
+            f"缩放 {m.dpi / 96:.0%}。region 相对此屏左上角。"
+            for i, m in enumerate(layout)
+        )
+    except cua_win32.CuaUnavailable as exc:
+        return Receipt("error", str(exc))
 
 
 def win_status(ctx=None):
     """ControlStatus 是较新版本才有的工具；内置 0.8.5 没有时给一句人话。"""
     out = _call("ControlStatus", {}, ctx)
     if isinstance(out, str) and "Unknown tool" in out:
-        return (
-            "当前内置的 Windows-MCP（0.8.5）没有 ControlStatus 工具；"
-            "截图、点击、输入、快捷键等其他电脑操作都正常。"
-        )
+        return Receipt("error", "当前 Windows-MCP 版本（如 0.8.5）不支持 ControlStatus，无法核实控制权。")
     return out

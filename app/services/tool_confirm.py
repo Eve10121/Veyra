@@ -1,8 +1,7 @@
 r"""高危工具人工确认闸门（HITL）。
 
-当前 Chat Bridge 的 ``confirm_tool`` 默认放行（2026-12-06 用户要求免确认），
-只有「习惯 → 电脑操作 → 执行高危工具前先问我」打开时才触发这里的
-``tool_confirm_request``；这个 Gate 也保留给需要显式确认的扩展/调用方。
+Chat Bridge 的通用高危工具确认默认关闭。桌面操作另按「什么时候问我」决定，
+两项都需要确认时共用一张卡。限定范围的桌面确认不接受会话级放行。
 
 当模型尝试调用标记为 ``risk == "confirm"`` 的工具（写文件、关程序、桌面键鼠操作、
 修改游戏配置或设备控制）时，先通过 SSE 推送 ``tool_confirm_request`` 给前端，
@@ -108,9 +107,10 @@ class ToolConfirmGate:
         session_key: str = "",
         *,
         timeout: float | None = None,
+        desktop_notice: str = "",
     ) -> tuple[bool, str]:
         """挂起等待用户确认高危工具调用，返回 (是否放行, 拒绝原因)。"""
-        if self.is_session_allowed(session_key, tool):
+        if not desktop_notice and self.is_session_allowed(session_key, tool):
             logger.info("高危工具 %s 已在本会话放行列表中，直接执行", tool)
             return True, ""
         if self._listener_count() <= 0:
@@ -127,6 +127,7 @@ class ToolConfirmGate:
             "decision": "",
             "tool": tool,
             "session_key": session_key,
+            "desktop_notice": desktop_notice,
         }
         with self._lock:
             self._pending[confirm_id] = entry
@@ -138,6 +139,7 @@ class ToolConfirmGate:
                 "id": confirm_id,
                 "tool": tool,
                 "args_summary": summary,
+                **({"desktop_notice": desktop_notice} if desktop_notice else {}),
                 "timeout": int(round(wait_seconds)),
             }
         )
@@ -219,8 +221,10 @@ class ToolConfirmGate:
             }
         with self._lock:
             entry = self._pending.get(cid)
-            if entry is None:
+            if entry is None or entry["decision"]:
                 return {"ok": False, "error": "该确认请求已过期或已处理"}
+            if norm == "allow_session" and entry["desktop_notice"]:
+                return {"ok": False, "error": "当前桌面权限不允许按会话放行"}
             entry["decision"] = norm
             loop = entry["loop"]
             event = entry["event"]

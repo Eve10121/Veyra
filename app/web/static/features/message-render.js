@@ -532,6 +532,9 @@
       } else if (item.status === 'error') {
         state.textContent = '✗';
         state.setAttribute('aria-label', '失败');
+      } else if (['pending', 'unknown', 'paused'].includes(item.status)) {
+        state.textContent = item.status === 'paused' ? 'Ⅱ' : '?';
+        state.setAttribute('aria-label', item.status === 'paused' ? '已暂停' : '待核实');
       } else if (item.status === 'done') {
         state.textContent = '✓';
         state.setAttribute('aria-label', '完成');

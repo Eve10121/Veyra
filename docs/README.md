@@ -17,6 +17,6 @@
 
 - [架构与接口](ARCHITECTURE.md)说明服务分层、事件传递、数据目录和扩展点。
 - [前端代码定位](UI-CODE-MAP.md)列出按钮、气泡、面板和交互逻辑对应的文件。[界面设计规范](UI-DESIGN-SPEC.md)说明配色、布局、动效和可访问性。
-- 在仓库根目录运行 `python tools/check.py`。Python 测试基线为 1194 项，按 `app/tests/test_*.py` 顶层测试函数统计。各平台的实际通过、跳过和失败数以运行结果为准。
+- 在仓库根目录运行 `python tools/check.py`。Python 测试基线为 1227 项，按 `app/tests/test_*.py` 顶层测试函数统计。各平台的实际通过、跳过和失败数以运行结果为准。
 
 项目计划和交接记录放在本地 `docs/plans/`。Git 默认忽略 `docs/` 下新增的文件。新增公开文档时，在根目录 `.gitignore` 中单独列出文件，并从本页链接。

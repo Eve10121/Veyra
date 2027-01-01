@@ -953,6 +953,7 @@ function makeMockBackend() {
       model: 'deepseek-flash',
       models: ['deepseek-flash', 'deepseek-v4-pro'],
       vision_model: '',
+      desktop_vision_model: 'test-vision',
       vision_models: ['deepseek-vision'],
       has_key: true,
       api_key: 'sk-d…1234',
@@ -1599,8 +1600,15 @@ async function runAllPanelTests() {
     hbTabs[1].click();
     ok(hbTabs[1].classList.contains('active'), 'habits tab click activates second tab');
     doc.getElementById('hbName').value = '小维';
+    const imageOption = doc.getElementById('hbCuaImages');
+    const visionHint = doc.getElementById('hbCuaVision');
+    ok(imageOption.checked && visionHint.textContent.includes('test-vision'), 'preview desktop vision model');
+    imageOption.checked = false;
+    imageOption.onchange();
+    ok(visionHint.textContent.includes('不截取'), 'text-only desktop mode disables screenshots');
     doc.getElementById('hbSave').click();
     await flush();
+    ok(events.some(e => e.type === 'saveUi' && e.patch.cua_images === false), 'save text-only desktop mode');
     ok(events.some((e) => e.type === 'saveUi' && e.patch.bot_nickname === '小维'), 'habits save persists bot_nickname');
     ok(doc.getElementById('hbSave').dataset.result === 'done', 'successful preferences save shows a checkmark');
     doc.querySelector('[data-hbtab="schedules"]').click();
@@ -2130,6 +2138,13 @@ async function runAllPanelTests() {
     chat.addRow('user', '再聊聊', { at: midnight + 780 });
     chat.addRow('bot', '好呀', { at: midnight + 781 });
     ok(timeLabels().join('|') === '昨天 23:59|今天 00:00|今天 00:13', 'live messages resume history after five minutes');
+    chat.renderHistoryItems([{ role: 'assistant', text: '还需要核对。', steps:
+      ['pending', 'unknown', 'paused', 'error', 'done'].map(status => ({
+        name: 'win_click', kind: 'desktop', status, label: '桌面操作', elapsed: 0.3,
+      })),
+    }]);
+    ok(log.querySelectorAll('.proc-state').map(el => el.textContent).join() === '?,?,Ⅱ,✗,✓',
+      'desktop actions only show completion when verified');
     chat.emptyState();
     const text = '模拟面试复盘 📝\n下次从知识库切块开始';
     const saved = { name: 'remember', kind: 'memory', status: 'done', detail_full: 'text: ' + text,

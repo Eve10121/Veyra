@@ -111,6 +111,8 @@ class ExtensionTool:
             return f"扩展「{self.ext}」的工具 {self.name} 出错：{exc}"
         if isinstance(result, (dict, list)):
             return json.dumps(result, ensure_ascii=False)[:4000]
+        if isinstance(result, str) and len(result) <= 4000:
+            return result  # 保留桌面回执的状态
         if isinstance(result, tuple) and len(result) == 3:
             # (说明, png, 要不要发给主人)：原样交给 `ExtToolRegistry.run` 透传，
             # 内核「工具返回图片 → 自动交视觉模型看图」那条链路就能复用到 PC 截图（Phase 4）
@@ -439,6 +441,10 @@ def set_enabled(name: str, enabled: bool) -> None:
     entry = state.setdefault(name, {"enabled": False, "config": {}})
     entry["enabled"] = bool(enabled)
     _write_state(state)
+    if name == "windows_mcp":
+        from services import desktop_policy
+
+        desktop_policy.revoke()
 
 
 def _clean_value(spec: dict, raw: Any) -> Any:

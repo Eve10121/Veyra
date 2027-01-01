@@ -94,10 +94,11 @@ DEFAULTS: dict[str, Any] = {
     "pet_model": live2d_models.RIG,
     # PC 电脑操作（Phase 4）：**默认关闭**。读它的是 services\cua_win32.py。
     #   off            什么都不给（工具都不暴露）
-    #   ask-each-turn  每轮第一次看屏/动手都问
+    #   ask-each-turn  每次看屏/动手都问（保留旧配置键）
     #   ask-once       看屏不问，第一次动鼠标键盘要点头（点头后 30 分钟有效）
     #   never-ask      不问
     "cua_permission": "off",
+    "cua_images": True,  # 关闭后只读控件文本，禁用电脑截图和图像观察
     # 高危工具（关程序、游戏脚本、写文件、桌面键鼠 / risk=confirm）执行前是否弹「允许/拒绝」。
     # 默认 false：跟 2026-12-06 起的免确认行为一致；在 习惯 → 电脑操作 打开。
     "tool_confirm_prompt": False,
@@ -210,7 +211,7 @@ def clean(updates: dict) -> tuple[dict, list[str]]:
         if raw is None or key not in DEFAULTS:
             continue
         if key in {"voice_enabled", "voice_auto_send", "pet_enabled", "pet_roam_enabled",
-                   "remote_access", "tool_confirm_prompt", "context_watch_enabled", "context_use_llm"}:
+                   "remote_access", "tool_confirm_prompt", "cua_images", "context_watch_enabled", "context_use_llm"}:
             # 别用 bool("false")（那是 True）；字符串按常见写法判断
             if isinstance(raw, str):
                 values[key] = raw.strip().lower() in {"1", "true", "yes", "on"}
@@ -354,11 +355,17 @@ def save(updates: dict) -> dict:
     if errors:
         raise ValueError("；".join(errors))
     merged = load()
+    revoke = any(key in values and values[key] != merged.get(key)
+                 for key in ("cua_permission", "cua_images", "tool_confirm_prompt"))
     merged.update(values)
     FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, FILE)
+    if revoke:
+        from services import desktop_policy
+
+        desktop_policy.revoke()
     return merged
 
 

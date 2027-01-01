@@ -40,7 +40,12 @@ class AgentService:
 
     # —— 只读视图 ——
     def config_view(self) -> dict:
+        from agent_core.engine.agent import desktop_vision_model
+
         payload = config_overlay.describe(self._settings, DATA_DIR)
+        payload["desktop_vision_model"] = desktop_vision_model(
+            self._settings, getattr(self._agent, "vision_llm", None)
+        )
         # 真正在用的模型（装配后以 llm 为准，避免「页面显示 A、实际调 B」）
         payload["effective_model"] = getattr(
             self._agent.llm, "model", self._settings.model

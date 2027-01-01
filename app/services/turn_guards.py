@@ -220,12 +220,9 @@ def _cua_actually_enabled(runtimes) -> bool:
         return False
 
 
-def _has_desktop_tools(tools) -> bool:
-    """电脑操作没开（权限 off）时工具根本不暴露，别催她。"""
-    return any(
-        str(name).startswith("win_")
-        for name in getattr(tools, "_by_name", {}) or {}
-    )
+def _has_desktop_tools(tools, stim) -> bool:
+    available = getattr(tools, "desktop_available", None)
+    return bool(available and available(stim))
 
 
 # —— 电脑操作（Phase 4）：她"嘴上说屏幕上的事"却没调工具时，推她一把 ——
@@ -243,36 +240,13 @@ CUA_HINTS = (
     "搜视频", "搜一下", "搜个", "搜点", "搜索", "帮我搜", "在B站", "在b站", "在站内",
 )
 _CUA_NUDGE_PATCHED = False
-_CUA_LOOK_ONLY = ("win_look", "win_shot", "win_displays", "win_status")
-_CUA_ONE_SHOT = ("win_app",)
-_CUA_FAILED_MARKS = (
-    "没同意", "没做成", "已停手", "失败", "没找到", "没收录",
-    "不是能打开的网址", "关键词是空的", "读不到窗口列表",
-)
-
-
-def _cua_looks_ok(note: str) -> bool:
-    """这条工具结果是不是"做成了"（空 = 没有结果，按没做成算）。"""
-    line = str(note or "").strip()
-    return bool(line) and not any(mark in line for mark in _CUA_FAILED_MARKS)
-
-
-def _cua_continue_text(said: str = "") -> str:
-    """她已经看了一眼却没动手时的补话：点明"看完要动"，并给出页面不对时怎么走。"""
-    return (
-        "（你刚看了一眼就停下来了。**看完就要动手**："
-        "① 页面/应用不对 → 换成正确的网址，或者切到对的那个应用；"
-        "② 要搜东西 → 先看清搜索框在哪 → 点它 → 打关键词 → 回车 → 再看一眼确认。"
-        "不要停在「页面不对 / 搜的地方不对」这句话上，说完就得接着做。）"
-    )
 
 
 def _cua_shot_text(said: str = "") -> str:
     """只要求截图、她却只答应了没真截时的补话。"""
     return (
-        "（你只是答应了，还没真的截。现在**调用截图工具**截一张"
-        "（只要画面用 `win_shot`，要连界面元素一起看用 `win_look`），把图发给他。"
-        "截完就停，别自己再去找别的事做。）"
+        "（仅在用户要求的范围内操作。发图给用户才用 win_shot。"
+        "仅观察用 win_look，读控件用默认模式，看图用 image=true。范围不明确先询问，禁止扩大。）"
     )
 
 
@@ -327,47 +301,28 @@ def cua_talks_desktop(spoken: str) -> bool:
 
 
 def _cua_nudge_text(said: str = "") -> str:
-    line = str(said or "")
-    inside_page = any(word in line for word in ("搜视频", "搜一下", "搜个", "搜点", "搜索", "网页", "浏览器", "站内"))
-    tail = (
-        "**这是在浏览器页面里操作，不是在查资料**：先看清页面 → 点搜索框 → "
-        "打关键词 → 回车 → 再确认结果。**不要用 web_search 代替**。"
-        if inside_page
-        else ""
-    )
     return (
-        "（你刚才只是嘴上说了，这一轮一个桌面操作工具都没调用。现在真的做："
-        "要开应用/切窗口就调用「打开应用」那个工具（已经开着它会切到前台）；"
-        "要看清楚就先截一张图（返回里会带界面元素和坐标缩放系数），再按**截图坐标**点击；"
-        "**不要只回一句「我先看一眼」或者「已经开着了」** —— 那是猜的，不是做的。）" + tail
+        "（本轮尚未操作电脑。只在用户要求的范围内使用桌面工具，先确认目标。"
+        "权限不足、目标不明确或无法核实结果时如实说明，不要猜测或重复操作。）"
     )
 
 
 def _cua_nudge_plan(actions, said: str, spoken: str) -> tuple[bool, str]:
-    """这一轮要不要"补一句"。返回 (要不要补, 补什么)。"""
-    view_only = cua_view_only(said)
-    if not (view_only or cua_wants(said) or cua_talks_desktop(spoken)):
+    """补话会从头再跑一轮，已有操作（含观察、失败和拒绝）都不能重放。"""
+    line = str(said or "").strip()
+    if actions or not line or _is_event_text(line):
         return False, ""
-
-    calls = [(str(name), str(note or "")) for name, note in (actions or [])]
-    desk_calls = [(name, note) for name, note in calls if name.startswith("win_")]
-
-    if view_only:
-        return (False, "") if desk_calls else (True, "shot")
-
-    other_calls = [
-        name for name, _note in calls if not name.startswith("win_")
-    ]
-    if other_calls and not desk_calls:
+    if any(word in line for word in (
+        "不要", "别", "不必", "不用", "不需要", "停止", "取消", "解释", "怎么", "为什么",
+        "是什么", "这张", "这幅", "这份", "这截图", "图里", "图上", "分析", "能否", "如何",
+    )):
         return False, ""
-    done_upstream = any(
-        name in _CUA_ONE_SHOT and _cua_looks_ok(note) for name, note in desk_calls
-    )
-    desk_names = [name for name, _note in desk_calls]
-    observing_only = bool(desk_names) and desk_names[-1] in _CUA_LOOK_ONLY and not done_upstream
-    if desk_names and not observing_only:
-        return False, ""
-    return True, ("observe" if observing_only else "act")
+    if cua_view_only(line) and any(word in line for word in ("截图", "截个图", "截张图", "截一张", "屏幕")):
+        return True, "shot"
+    if any(word in line for word in ("点进去", "点一下", "点那个", "点它", "帮我点", "点开",
+                                     "滚一下", "往下滚", "往上滚", "滚到底")):
+        return True, "act"
+    return False, ""
 
 
 def enable_cua_nudge(*, force: bool = False) -> bool:
@@ -386,7 +341,7 @@ def enable_cua_nudge(*, force: bool = False) -> bool:
         async def patched(self, stim, messages, image_blocks, **kwargs):  # noqa: ANN001
             said = str(getattr(stim, "text", "") or "")
             # 系统/扩展事件播报不是主人下的指令；渠道已自动附带截图时也别补话重跑
-            if _is_event_text(said) or _has_auto_shot_note(stim):
+            if _is_event_text(said) or _has_auto_shot_note(stim) or image_blocks:
                 return await original(self, stim, messages, image_blocks, **kwargs)
             if session_mode.is_chat():
                 return await original(self, stim, messages, image_blocks, **kwargs)
@@ -395,13 +350,12 @@ def enable_cua_nudge(*, force: bool = False) -> bool:
             if not spoken:
                 return text
             actions = kwargs.get("actions") or []
-            if not _has_desktop_tools(getattr(self, "tools", None)):
+            if not _has_desktop_tools(getattr(self, "tools", None), stim):
                 return text
             needed, kind = _cua_nudge_plan(actions, said, spoken)
             if not needed:
                 return text
             labels = {
-                "observe": "看了一眼却没动手",
                 "shot": "答应了截图却没真的截",
                 "act": "说要动手却没调工具",
             }
@@ -410,12 +364,7 @@ def enable_cua_nudge(*, force: bool = False) -> bool:
                 labels.get(kind, kind),
                 said[:30],
             )
-            if kind == "observe":
-                nudge = _cua_continue_text(said)
-            elif kind == "shot":
-                nudge = _cua_shot_text(said)
-            else:
-                nudge = _cua_nudge_text(said)
+            nudge = _cua_shot_text(said) if kind == "shot" else _cua_nudge_text(said)
             convo = list(messages) + [
                 {"role": "assistant", "content": spoken},
                 {"role": "user", "content": nudge},
@@ -669,7 +618,7 @@ def enable_body_nudge() -> None:
             if not any(body_wants(said)):
                 return text
             actions = kwargs.get("actions") or []
-            if any(str(name).startswith("pet_") for name, _note in actions):
+            if any(str(name).startswith(("pet_", "win_")) for name, _note in actions):
                 return text
             if not _has_pet_tools(getattr(self, "tools", None)):
                 return text

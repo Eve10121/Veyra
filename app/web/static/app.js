@@ -862,7 +862,7 @@ if ('serviceWorker' in navigator) {
     head.className = 'tc-head';
     const title = document.createElement('span');
     title.className = 'tc-title';
-    title.textContent = `确认执行高危工具：${tool}`;
+    title.textContent = ev.desktop_notice ? `确认电脑操作 · ${tool}` : `确认执行高危工具：${tool}`;
     const statusEl = document.createElement('span');
     statusEl.className = 'tc-status';
     let left = Math.max(1, Number((ev && ev.timeout) || 60));
@@ -905,7 +905,13 @@ if ('serviceWorker' in navigator) {
     allowBtn.textContent = '本次允许';
     allowBtn.onclick = () => submitDecision('allow');
 
-    actions.append(denyBtn, sessionBtn, allowBtn);
+    if (ev.desktop_notice) {
+      argsEl.textContent += '　' + ev.desktop_notice;
+      allowBtn.textContent = '允许';
+      actions.append(denyBtn, allowBtn);
+    } else {
+      actions.append(denyBtn, sessionBtn, allowBtn);
+    }
     card.append(head, argsEl, actions);
     log.appendChild(card);
     toBottom(true);
