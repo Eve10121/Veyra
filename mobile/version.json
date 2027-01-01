@@ -1,5 +1,5 @@
 {
-    "versionCode":  185,
+    "versionCode":  187,
     "versionName":  "0.5.0",
     "notes":  "离线剧场合并为单行顶栏：左侧菜单承载模式切换，移除本机徽章与冗余搜索。"
 }

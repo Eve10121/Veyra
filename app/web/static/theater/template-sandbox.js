@@ -4,10 +4,10 @@
 // 1. 绝不在主页面调用 eval 或 new Function；所有模板代码只在独立隔离沙盒执行：
 //    - 浏览器端：独立 Blob Web Worker（屏蔽 fetch/XHR/WebSocket/importScripts/indexedDB/caches，无 DOM/Cookie/localStorage）；
 //      单条模板硬超时 200ms，超时立即 worker.terminate() 强杀死循环，绝不卡死主线程。
-//    - Node 测试端：vm.runInNewContext({ timeout }) 隔离上下文，无 process/require/fs 访问。
+//    - Node 测试端：在可终止的独立线程中为每条模板创建隔离 VM，不传入宿主 API。
 // 2. 最小白名单上下文：仅暴露 getvar、setvar、char、user、lastMessageId、lastMessage、
 //    lastUserMessage、lastCharMessage、is_group、messages、chat、chat_metadata、variables、
-//    受控纯计算 lodash 子集 (_) 及只读 TavernHelper.getVariables。
+//    受控纯计算 lodash 子集 (_)、只读 getwi/getWorldInfo 和 TavernHelper.getVariables。
 // 3. 变更显式回写：setvar 仅写入本次请求的临时变量副本，绝不污染存档；dryRun 严格零副作用。
 (function (root, factory) {
   const api = factory(root);
@@ -97,6 +97,32 @@
         result.push(clone(item));
       }
       return result;
+    };
+  }
+
+  function createWorldInfoReader(ctx, missing) {
+    return async function getwi(book, title) {
+      if (title == null || (typeof title === 'object' && !(title instanceof RegExp))) {
+        title = book;
+        book = null;
+      }
+      const name = String(book ?? '').trim();
+      if (typeof title === 'string') title = title.trim();
+      if (title == null || title === '') return '';
+      for (const source of ctx.worldbooks) {
+        if (name && source.name !== name) continue;
+        const hit = source.entries.find(entry => {
+          if (typeof title === 'number') return Number(entry.uid) === title;
+          if (title instanceof RegExp) return entry.title.search(title) >= 0;
+          return entry.title === title;
+        });
+        if (hit) {
+          // Substitute the current names only on demand. Never execute the entry as another script.
+          return hit.content.replace(/\{\{\s*(user|char)\s*\}\}/gi, (_, key) => ctx[key.toLowerCase()]);
+        }
+      }
+      missing.add('getwi:' + (name ? name + '/' : '') + String(title));
+      return '';
     };
   }
 
@@ -268,6 +294,7 @@
     return `
       'use strict';
       ${createReader.toString()}
+      ${createWorldInfoReader.toString()}
       ${loadLibraries.toString()}
       function __clone(v) {
         if (v === null || typeof v !== 'object') return v;
@@ -470,7 +497,8 @@
         round(n, p) { const f = Math.pow(10, Number(p) || 0); return Math.round((Number(n) || 0) * f) / f; },
         merge: __merge,
       };
-      function __runOne(compiledBody, ctx) {
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      async function __runOne(compiledBody, ctx) {
         const chatVars = __clone(ctx.chatVariables || {});
         const globalVars = __clone(ctx.globalVariables || {});
         const msgVars = __clone(ctx.messageVariables || {});
@@ -550,14 +578,15 @@
         missing.clear();
         const visible = ctx.messages.filter(m => !m.is_hidden).map(({message_id, role, name, content, message}) =>
           ({message_id, role, name, content, message}));
-        const fn = new Function(
+        const getwi = createWorldInfoReader(ctx, missing);
+        const fn = new AsyncFunction(
           '__esc', 'getvar', 'setvar', 'getLocalVar', 'setLocalVar', 'getGlobalVar', 'setGlobalVar', '_', 'TavernHelper',
           'char', 'user', 'lastMessageId', 'lastMessage', 'lastUserMessage', 'lastCharMessage',
           'is_group', 'messages', 'chat', 'chat_metadata', 'variables',
-          'window', 'globalThis', 'getChatMessages', 'getVariables', 'parent', 'top',
+          'window', 'globalThis', 'getChatMessages', 'getVariables', 'parent', 'top', 'getwi', 'getWorldInfo',
           compiledBody
         );
-        const output = String(fn(
+        const output = String(await fn(
           __esc, getvar, setvar, getLocalVar, setLocalVar, getGlobalVar, setGlobalVar, __lodash, TavernHelper,
           String(ctx.char || ''),
           String(ctx.user || ''),
@@ -569,7 +598,8 @@
           __clone(visible),
           __clone(visible),
           __clone(ctx.chat_metadata || {}),
-          __clone(mergedVars), scope, scope || globalThis, TavernHelper.getChatMessages, TavernHelper.getVariables, scope, scope
+          __clone(mergedVars), scope, scope || globalThis, TavernHelper.getChatMessages, TavernHelper.getVariables, scope, scope,
+          getwi, getwi
         ) || '');
         return { output, varChanges, missing: Array.from(missing), chatVariables: chatVars, globalVariables: globalVars, messageVariables: msgVars };
       }
@@ -592,13 +622,13 @@
         });
         ${buildSandboxRuntimeSource()}
         let snapshot;
-        self.onmessage = function (ev) {
+        self.onmessage = async function (ev) {
           var req = ev && ev.data;
           if (!req || typeof req.id !== 'number') return;
           try {
             if (req.snapshot) snapshot = req.snapshot;
             if (snapshot) Object.assign(req.ctx, snapshot);
-            var res = __runOne(String(req.body || ''), req.ctx || {});
+            var res = await __runOne(String(req.body || ''), req.ctx || {});
             _postMessage({ id: req.id, ok: true, res: res });
           } catch (err) {
             _postMessage({ id: req.id, ok: false, error: (err && err.message) ? String(err.message) : String(err) });
@@ -608,10 +638,33 @@
     `;
   }
 
-  const defaultBatch = {};
+  // A VM timeout alone cannot safely interrupt a loop after await. The parent owns
+  // the deadline; only strings cross into each fresh Node VM, never a host callback.
+  const nodeThreads = typeof module === 'object' && module.exports && typeof Worker !== 'function'
+    ? require('node:worker_threads') : null;
+  const workerTag = 'veyra-template-vm';
+  if (nodeThreads?.workerData === workerTag) {
+    const vm = require('node:vm');
+    const script = new vm.Script(`${buildSandboxRuntimeSource()}
+      __runOne(__body, JSON.parse(__ctx)).then(res => JSON.stringify(res));`);
+    let snapshot;
+    nodeThreads.parentPort.on('message', async ({ id, body, ctx, snapshot: incoming }) => {
+      try {
+        if (incoming) snapshot = incoming;
+        const sandbox = Object.create(null);
+        sandbox.__body = body;
+        sandbox.__ctx = JSON.stringify({ ...ctx, ...snapshot });
+        const json = await script.runInNewContext(sandbox);
+        nodeThreads.parentPort.postMessage({ id, ok: true, res: JSON.parse(json) });
+      } catch (err) {
+        nodeThreads.parentPort.postMessage({ id, ok: false, error: String(err?.message || err) });
+      }
+    });
+  }
+
   let workerReqSeq = 0;
 
-  function disposeWorker(batch = defaultBatch) {
+  function disposeWorker(batch = {}) {
     if (batch.worker) {
       try { batch.worker.terminate(); } catch (_) { /* 忽略 */ }
       batch.worker = null;
@@ -622,8 +675,12 @@
     }
   }
 
-  function ensureBrowserWorker(batch) {
+  function ensureWorker(batch) {
     if (batch.worker) return batch.worker;
+    if (nodeThreads) {
+      batch.worker = new nodeThreads.Worker(__filename, { workerData: workerTag });
+      return batch.worker;
+    }
     if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
       return null;
     }
@@ -633,9 +690,9 @@
     return batch.worker;
   }
 
-  function runInBrowserWorker(compiledBody, ctx, timeoutMs, batch = defaultBatch) {
+  function runInWorker(compiledBody, ctx, timeoutMs, batch) {
     return new Promise((resolve) => {
-      const worker = ensureBrowserWorker(batch);
+      const worker = ensureWorker(batch);
       if (!worker) {
         resolve({ ok: false, timedOut: false, error: '当前运行环境不支持 Worker 沙盒' });
         return;
@@ -646,12 +703,13 @@
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        worker.removeEventListener('message', onMsg);
-        worker.removeEventListener('error', onErr);
+        const off = nodeThreads ? 'off' : 'removeEventListener';
+        worker[off]('message', onMsg);
+        worker[off]('error', onErr);
         resolve(payload);
       };
       const onMsg = (ev) => {
-        const d = ev && ev.data;
+        const d = nodeThreads ? ev : ev && ev.data;
         if (!d || d.id !== id) return;
         if (d.ok) done({ ok: true, res: d.res });
         else done({ ok: false, timedOut: false, error: d.error || 'EJS 模板执行异常' });
@@ -665,52 +723,20 @@
         disposeWorker(batch);
         done({ ok: false, timedOut: true, error: `EJS 模板执行超时（>${timeoutMs}ms）` });
       }, timeoutMs);
-      worker.addEventListener('message', onMsg);
-      worker.addEventListener('error', onErr);
+      const on = nodeThreads ? 'on' : 'addEventListener';
+      worker[on]('message', onMsg);
+      worker[on]('error', onErr);
       try {
-        if (batch === defaultBatch) {
-          worker.postMessage({ id, body: compiledBody, ctx });
-        } else {
-          // A request owns its worker. Transfer the immutable history and sources only once.
-          const { messages, libraries, ...dynamic } = ctx;
-          const snapshot = batch.sent === worker ? undefined : { messages, libraries };
-          worker.postMessage({ id, body: compiledBody, ctx: dynamic, snapshot });
-          batch.sent = worker;
-        }
+        // A request owns its worker. Transfer the immutable history and sources only once.
+        const { messages, libraries, worldbooks, ...dynamic } = ctx;
+        const snapshot = batch.sent === worker ? undefined : { messages, libraries, worldbooks };
+        worker.postMessage({ id, body: compiledBody, ctx: dynamic, snapshot });
+        batch.sent = worker;
       } catch (err) {
         disposeWorker(batch);
         done({ ok: false, timedOut: false, error: (err && err.message) || String(err) });
       }
     });
-  }
-
-  function runInNodeVm(compiledBody, ctx, timeoutMs) {
-    let vm = null;
-    try {
-      // eslint-disable-next-line global-require
-      vm = require('vm');
-    } catch (_) {
-      return Promise.resolve({ ok: false, timedOut: false, error: '当前环境无可用沙盒执行器' });
-    }
-    try {
-      const sandbox = Object.create(null);
-      sandbox.__body = compiledBody;
-      sandbox.__ctx = JSON.parse(JSON.stringify(ctx || {}));
-      const script = `${buildSandboxRuntimeSource()}\n__runOne(__body, __ctx);`;
-      const res = vm.runInNewContext(script, sandbox, {
-        timeout: timeoutMs,
-        displayErrors: false,
-      });
-      return Promise.resolve({ ok: true, res });
-    } catch (err) {
-      const msg = (err && err.message) ? String(err.message) : String(err);
-      const timedOut = /timed out/i.test(msg) || (err && err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT');
-      return Promise.resolve({
-        ok: false,
-        timedOut,
-        error: timedOut ? `EJS 模板执行超时（>${timeoutMs}ms）` : msg,
-      });
-    }
   }
 
   function sanitizeContext(rawCtx) {
@@ -730,6 +756,7 @@
       is_group: Boolean(c.is_group),
       messages: msgs,
       libraries: Array.isArray(c.libraries) ? c.libraries.map(x => ({ id: String(x.id), source: String(x.source) })) : [],
+      worldbooks: Array.isArray(c.worldbooks) ? c.worldbooks : [],
       chat_metadata: safeClone(c.chat_metadata),
       chatVariables: safeClone(c.chatVariables),
       globalVariables: safeClone(c.globalVariables),
@@ -774,10 +801,15 @@
       };
     }
 
-    const isNode = typeof process !== 'undefined' && process.versions && process.versions.node && typeof Worker !== 'function';
-    const execRes = isNode
-      ? await runInNodeVm(compiledBody, ctx, timeoutMs)
-      : await runInBrowserWorker(compiledBody, ctx, timeoutMs, batch);
+    const owner = batch || {};
+    let execRes;
+    try {
+      execRes = await runInWorker(compiledBody, ctx, timeoutMs, owner);
+    } catch (err) {
+      execRes = { ok: false, error: String(err?.message || err) };
+    } finally {
+      if (!batch) disposeWorker(owner);
+    }
 
     if (!execRes || !execRes.ok) {
       return {

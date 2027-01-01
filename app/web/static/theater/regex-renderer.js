@@ -2180,6 +2180,26 @@
     );
   }
 
+  // 仅注入展示 iframe。自绘卡片可能把 getChatMessages 的原文直接写入文本节点，
+  // 跳过普通气泡的显示转换。柏宝书仍需从原消息读取时间，不能改桥接数据。
+  function hideFrameTimeTags(root) {
+    if (!root || !document.body?.contains(root)) return;
+    function clean(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.tagName === 'SCRIPT' || parent.tagName === 'STYLE') return;
+      const text = node.data;
+      if (!/<bbs_(?:start|end)\b/i.test(text) || parent.isContentEditable ||
+          parent.closest('textarea,pre,code,kbd,samp,script,style,noscript,template')) return;
+      // 只处理单行、完整配对的时间标记。缺少闭合标签时绝不向后吞正文。
+      const next = text.replace(/<bbs_(start|end)\b[^<>\r\n]*>[^<\r\n]*<\/bbs_\1\s*>/gi, '');
+      if (next !== text) node.data = next;
+    }
+    if (root.nodeType === Node.TEXT_NODE) return clean(root);
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) clean(walker.currentNode);
+  }
+
   /**
    * 构造注入了主题基础适配、TavernHelper 轻量桥接与自适应高度 postMessage 脚本的 iframe srcdoc。
    */
@@ -2196,6 +2216,7 @@
       'font-family:"Inter","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;' +
       'overflow-x:auto;overflow-y:hidden;box-sizing:border-box;}' +
       '*,*::before,*::after{box-sizing:border-box;}' +
+      'body :is(bbs_start,bbs_end):not(pre *,code *,[contenteditable] *){display:none!important;}' +
       '</style>';
 
     const helperScript = buildTavernHelperInlineScript(frameId, opts.thSnapshot || {});
@@ -2270,7 +2291,15 @@
       'var ro=null,observed=typeof WeakSet!=="undefined"?new WeakSet():null;' +
       'function watchKids(){if(!ro||!document.body)return;var ks=document.body.children||[];for(var i=0;i<ks.length;i++){var k=ks[i],t=k.tagName;if(t==="SCRIPT"||t==="STYLE"||t==="LINK"||t==="META")continue;if(observed&&observed.has(k))continue;try{ro.observe(k);if(observed)observed.add(k);}catch(_){}}}' +
       'if(typeof ResizeObserver!=="undefined"){try{ro=new ResizeObserver(measure);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);watchKids();}catch(_){}}' +
-      'if(typeof MutationObserver!=="undefined"){try{var mo=new MutationObserver(function(){watchKids();bump();});mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,characterData:true});}catch(_){}}' +
+      hideFrameTimeTags.toString() +
+      'hideFrameTimeTags(document.body);' +
+      'if(typeof MutationObserver!=="undefined"){try{var mo=new MutationObserver(function(records){' +
+        'for(const record of records){' +
+          'if(record.type==="characterData")hideFrameTimeTags(record.target);' +
+          'else if(record.type==="childList")for(const child of record.addedNodes)hideFrameTimeTags(child);' +
+        '}' +
+        'watchKids();bump();' +
+      '});mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,characterData:true});}catch(_){}}' +
       'document.addEventListener("transitionend",measure,true);' +
       'document.addEventListener("animationend",measure,true);' +
       'document.addEventListener("toggle",bump,true);' +

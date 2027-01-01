@@ -761,6 +761,7 @@
           content: activeMessageContent(m),
         }));
         const vars = prevVars || (session.chat_metadata && session.chat_metadata.variables) || {};
+        const rules = raw.map((item) => ({ role: 'user', content: item.body }));
         const ctx = {
           char: charName,
           user: userName,
@@ -771,17 +772,14 @@
           is_group: false,
           messages: msgs,
           libraries: await sandbox.cardLibraries(card),
+          worldbooks: T.lorebook?.buildTemplateWorldbooks?.(state.lorebooks, card, rules),
           chat_metadata: session.chat_metadata || {},
           chatVariables: vars,
           globalVariables: (session.chat_metadata && session.chat_metadata.global_variables) || {},
           messageVariables: vars,
           mvuSettings: resolveMvuEffectiveSettings(card, session),
         };
-        const rendered = await sandbox.renderMessages(
-          raw.map((item) => ({ role: 'user', content: item.body })),
-          ctx,
-          { dryRun: true, timeoutMs: 4000 }
-        );
+        const rendered = await sandbox.renderMessages(rules, ctx, { dryRun: true, timeoutMs: 4000 });
         const bodies = Array.isArray(rendered && rendered.messages) ? rendered.messages : [];
         const final = [];
         let len = 0;

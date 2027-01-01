@@ -5,6 +5,73 @@ const assert = require('node:assert/strict');
 
 const sandbox = require('../web/static/theater/template-sandbox.js');
 const pipeline = require('../web/static/theater/prompt-pipeline.js');
+const { buildTemplateWorldbooks } = require('../web/static/theater/lorebook-engine.js');
+
+test('EJS 管线按需读取内嵌停用词条，支持异步脚本、原样输出和转义输出', async () => {
+  const card = { id: 'card', data: { name: '向导', character_book: { name: '地图', entries: [
+    { comment: '控制器', enabled: true, constant: true, content: [
+      '<%_ const source = await getwi("目录"); _%>',
+      '<%= source %>|<%- await getwi("地图", "事件") %>|<%- await getwi(null, "目录") %>',
+    ].join('\n') },
+    { uid: 0, comment: '目录', enabled: false, constant: true, content: '<北门>' },
+    { name: '事件', enabled: false, content: '{{user}}与{{char}}同行' },
+    { comment: '未请求', enabled: false, constant: true, content: '没有触发的资料' },
+  ] } } };
+  const req = await pipeline.buildTheaterRequestAsync({
+    card, session: { messages: [{ role: 'user', content: '继续' }] },
+    settings: { user_name: '旅人' }, dryRun: true, traceTemplates: true,
+  });
+  assert.equal(req.context.ejs.failed, 0);
+  assert.equal(req.context.ejs.rendered, 1);
+  assert.match(req.messages.map(m => m.content).join('\n'), /&lt;北门&gt;\|旅人与向导同行\|<北门>/);
+  assert.doesNotMatch(JSON.stringify(req), /没有触发的资料|await getwi/);
+});
+
+test('getwi 先隔离书库再按主书、附加和公共书查找，不恢复已删除的提取书', async () => {
+  const card = { id: 'one', data: { character_book: { name: '主书', entries: [{ comment: '标题', content: '旧版' }] } } };
+  const entry = (content, comment = '标题') => ({ uid: 0, comment, content, enabled: false });
+  const own = { name: '主书', scope: 'character', source_card_id: 'one',
+    entries: [entry('新版'), { ...entry('已删', '已删'), deleted: true }] };
+  const books = [
+    { name: '主书', source_card_id: 'two', scope: 'global', entries: [entry('同名其他卡')] },
+    { name: '其他', character_ids: ['two'], scope: 'global', entries: [entry('跨卡')] },
+    { name: '公共', scope: 'global', entries: [entry('公共内容'), entry('共享', '通用')] },
+    { name: '关闭', scope: 'global', enabled: false, entries: [entry('不可见')] },
+    { name: '附加', character_ids: ['one'], entries: { 0: entry('附加内容'), 1: entry('补充', '通用') } },
+    own,
+  ];
+  const rows = [
+    { role: 'system', content: '<% setvar("tmp", await getwi("标题")); %>' },
+    { role: 'system', content: '<%- getvar("tmp") %>|<%- await getwi("附加", 0) %>|<%- await getwi("通用") %>|<%- await getWorldInfo("公共", /^标题$/) %>|<%- await getwi("其他","标题") %><%- await getwi("已删") %>' },
+  ];
+  const worldbooks = buildTemplateWorldbooks(books, card, rows);
+  assert.deepEqual(worldbooks.map(b => b.name), ['主书', '附加', '公共']);
+  assert.doesNotMatch(JSON.stringify(worldbooks), /同名其他卡|跨卡|不可见|已删|旧版/);
+  const result = await sandbox.renderMessages(rows, { worldbooks }, { trace: true, dryRun: true });
+  assert.equal(result.stats.failed, 0);
+  assert.deepEqual(result.varChanges, []);
+  assert.equal(result.messages[0].content, '新版|附加内容|补充|公共内容|');
+  assert.deepEqual(Array.from(result.stats.trace[1].missing), ['getwi:其他/标题', 'getwi:已删']);
+  assert.deepEqual(buildTemplateWorldbooks([{ ...own, deleted: true }], card, rows), []);
+  assert.deepEqual(buildTemplateWorldbooks([{ ...own, enabled: false }], card, rows), []);
+  assert.deepEqual(buildTemplateWorldbooks(books, card, [{ content: '<%= user %>' }]), []);
+});
+
+test('异步模板抛错、悬挂或在 await 后死循环都回退，后续模板不接收失败写入', async () => {
+  const rows = [
+    '<% setvar("x", 1); await Promise.reject(Error("异步失败")); %>',
+    '<% setvar("x", 2); await new Promise(() => {}); %>',
+    '<% await getwi("空"); setvar("x", 3); while (true) {} %>',
+    '<%- await Promise.resolve(getvar("x", { defaults: "原值" })) %>',
+  ].map(content => ({ role: 'system', content }));
+  const result = await sandbox.renderMessages(rows, {}, { timeoutMs: 250 });
+  assert.equal(result.stats.failed, 3);
+  assert.equal(result.stats.timedOut, 2);
+  assert.match(result.diagnostics[0], /异步失败/);
+  assert.deepEqual(result.messages.slice(0, 3), rows.slice(0, 3));
+  assert.equal(result.messages[3].content, '原值');
+  assert.deepEqual(result.varChanges, []);
+});
 
 test('S2 EJS 基础语法：脚本块、去空白 <%_ _%>、转义 <%= %>、原样 <%- %> 与注释 <%# %>', async () => {
   const tpl = [

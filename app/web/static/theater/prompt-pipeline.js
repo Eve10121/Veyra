@@ -925,6 +925,7 @@
       is_group: Boolean(opts.isGroup),
       messages: rawMsgs,
       libraries: await sandbox.cardLibraries(card, opts.libraryStorage),
+      worldbooks: globalThis.VeyraTheater?.lorebook?.buildTemplateWorldbooks?.(opts.lorebooks, card, req.messages),
       chat_metadata: meta,
       chatVariables: (meta.variables && typeof meta.variables === 'object') ? meta.variables : {},
       globalVariables: (meta.global_variables && typeof meta.global_variables === 'object') ? meta.global_variables : {},

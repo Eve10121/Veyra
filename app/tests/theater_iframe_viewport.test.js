@@ -228,6 +228,49 @@ async function measureDisplayHeap(cdp) {
   }
 }
 
+async function verifyFrameTimeTags() {
+  const r = window.VeyraTheater.regexRenderer;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox','allow-scripts');
+  const story = '<bbs_start>酉时</bbs_start>正文仍在，酉时出发。<bbs_end>戌时</bbs_end>';
+  const html = `<main id="view"></main><code id="example"></code><div contenteditable id="editor"></div>
+    <script>
+      const raw = getChatMessages(0)[0].message;
+      const view = document.getElementById('view');
+      const example = document.getElementById('example');
+      const editor = document.getElementById('editor');
+      view.textContent = example.textContent = editor.textContent = raw;
+      setTimeout(() => {
+        const first = view.innerText;
+        const added = document.createElement('p');
+        added.textContent = raw;
+        document.body.appendChild(added);
+        view.firstChild.data = '更新后' + raw;
+        const markup = document.createElement('div');
+        markup.innerHTML = '<bbs_start>酉时</bbs_start>第二段<bbs_end>戌时</bbs_end>';
+        document.body.appendChild(markup);
+        setTimeout(() => {
+          parent.postMessage({timeProbe:[first,added.innerText,view.innerText,markup.innerText,
+            example.textContent===raw,editor.textContent===raw,getChatMessages(0)[0].message]},'*');
+        }, 30);
+      }, 30);
+    </script>`;
+  frame.srcdoc = r.buildSandboxedSrcdoc(html,{thSnapshot:{messages:[
+    {role:'assistant',message:story,swipe_id:0,swipes:[story]},
+  ]}});
+  let seen;
+  const collect = e=>{if(e.source===frame.contentWindow && e.data?.timeProbe) seen=e.data.timeProbe;};
+  window.addEventListener('message',collect);
+  try {
+    document.body.appendChild(frame);
+    for(let i=0;i<100 && !seen;i++) await new Promise(resolve=>setTimeout(resolve,20));
+    return seen;
+  } finally {
+    window.removeEventListener('message',collect);
+    frame.remove();
+  }
+}
+
 async function verifyCollapsedFrames() {
   const r = window.VeyraTheater.regexRenderer;
   const group = document.createElement('div');
@@ -647,6 +690,21 @@ test(stressMode ? '长存档连续游玩、重开清理与历史回看' :
       return [...result.messages, ...clean.messages].map(m => m.content);
     })()`);
     assert.deepEqual(workerCheck, ['sample','sample','undefined']);
+    const asyncCheck = await cdp.evalJs(`(async () => {
+      const sb = window.VeyraTheater.templateSandbox;
+      const ctx = {worldbooks: [{name:'guide', entries:[{title:'index',content:'north'}]}]};
+      const read = {role:'system',content:'<%- await getwi("guide", "index") %>'};
+      const loop = {role:'system',content:'<% await getwi("index"); setvar("bad", 1); while(true) {} %>'};
+      const [run, other] = await Promise.all([
+        sb.renderMessages([read, loop, read], ctx, {timeoutMs:500}),
+        sb.renderMessages([read], {}, {timeoutMs:1500, trace:true}),
+      ]);
+      return [run.stats.rendered, run.stats.timedOut, run.varChanges.length,
+        run.messages.map(m => m.content), other.messages.length, other.stats.trace[0].missing];
+    })()`);
+    assert.deepEqual(asyncCheck, [2, 1, 0,
+      ['north', '<% await getwi("index"); setvar("bad", 1); while(true) {} %>', 'north'],
+      0, ['getwi:guide/index']]);
     if (process.env.THEATER_HEAP_PROBE === '1') await measureDisplayHeap(cdp);
     const sandbox = await cdp.evalJs('('+verifySandboxBroadcast.toString()+')()');
     const common = [['message_updated',42,'updated'],['variable_updated',42,'updated']];
@@ -668,6 +726,10 @@ test(stressMode ? '长存档连续游玩、重开清理与历史回看' :
       await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<500});
       const frames=await cdp.evalJs('('+verifyCollapsedFrames.toString()+')()');
       assert.deepEqual(frames,[true,'0px',true,true,true,true]);
+      const times=await cdp.evalJs('('+verifyFrameTimeTags.toString()+')()');
+      const story='正文仍在，酉时出发。';
+      assert.deepEqual(times,[story,story,'更新后'+story,'第二段',true,true,
+        '<bbs_start>酉时</bbs_start>'+story+'<bbs_end>戌时</bbs_end>']);
       const scroll=await cdp.evalJs('('+verifyMvuReplay.toString()+')(true,true)');
       assert.deepEqual(scroll,{gaps:[0,0,0],drift:0,oldDrift:0,visible:true,after:0,hidden:true});
       const imports=await cdp.evalJs('('+require('./theater_card_trust.cjs').toString()+')('+ (width < 500) +')');

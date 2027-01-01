@@ -258,6 +258,45 @@
     return [];
   }
 
+  // Scope before resolving names. An unrelated card may have a book with the same name.
+  function buildTemplateWorldbooks(books, card, messages = []) {
+    if (!messages.some(m => typeof m?.content === 'string' && m.content.includes('<%')
+      && /\b(?:getwi|getWorldInfo)\b/.test(m.content))) return [];
+    const list = Array.isArray(books) ? books : [];
+    const id = String(card?.id || '');
+    const data = card?.data || card;
+    const primary = [], additional = [], shared = [];
+    if (!hasLorebookForCard(list, id) && data?.character_book) primary.push(data.character_book);
+    for (const book of list) {
+      if (!book) continue;
+      const source = String(book.source_card_id || '');
+      const bound = Array.isArray(book.character_ids) ? book.character_ids.map(String) : [];
+      if (id && source === id) primary.push(book);
+      else if (id && bound.includes(id)) additional.push(book);
+      else if (!source && !bound.length && (!book.scope || book.scope === 'global')) shared.push(book);
+    }
+    const result = [];
+    const seen = new Set();
+    for (const book of [...primary, ...additional, ...shared]) {
+      if (book.deleted || book.enabled === false) continue;
+      const name = String(book.name || (book === data?.character_book && data.extensions?.world) || '').trim();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      // Explicit lookups also access data entries with automatic activation turned off.
+      const entries = [];
+      extractedEntries(book).forEach((entry, index) => {
+        if (entry.deleted) return;
+        entries.push({
+          uid: entry.uid ?? entry.id ?? index,
+          title: String(entry.comment || entry.name || '').trim(),
+          content: String(entry.content ?? ''),
+        });
+      });
+      result.push({ name, entries });
+    }
+    return result;
+  }
+
   /**
    * 角色卡内嵌 character_book → 本项目世界书（词条原样保留：comment/keys/secondaryKeys/
    * constant/enabled/position/depth/order/content 及未知字段都不裁剪）。
@@ -953,6 +992,7 @@
     extractCardLorebook,
     hasLorebookForCard,
     findCardsNeedingExtraction,
+    buildTemplateWorldbooks,
     buildWorldbookSnapshot,
     worldbookEntryForSnapshot,
     resolveWorldInfoBudget,
