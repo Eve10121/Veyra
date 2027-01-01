@@ -404,17 +404,6 @@ body .m-nav button.active svg { transform: translateY(-1px); }
 .m-panel > * { flex-shrink: 0; }
 .m-panel > .th-stage { min-height: 0; }
 .mode-theater .m-panel .th-row.is-char .th-dialogue { color: var(--btn-primary-fg); }
-.m-panel .th-row.is-user .th-edit-actions .th-edit-btn.is-primary {
-  color: var(--btn-primary-fg);
-  background: var(--btn-primary-bg);
-  border-color: var(--btn-primary-border);
-  box-shadow: none;
-}
-.m-panel .th-row.is-user .th-edit-actions .th-edit-btn.is-ghost {
-  background: var(--panel);
-  border-color: var(--line);
-  color: var(--text-soft);
-}
 .m-panel button:not([class]), .m-panel .th-head-actions button:not(.primary) {
   font: 500 13.5px var(--font-sans);
   border: 1px solid var(--line-strong);
@@ -554,7 +543,8 @@ body .m-nav button.active svg { transform: translateY(-1px); }
 .mode-theater .panel .th-set-tabs { background: color-mix(in srgb, var(--text) 6%, var(--canvas-bg)); }
 .mode-theater .panel .th-set-tabs .th-set-tab.active { color: var(--ui-ink); }
 .mode-theater .th-stage .th-topbar { border-bottom-color: var(--line); }
-.mode-theater .th-row:not(:has(.th-frame-wrap)) .th-bubble { border-radius: 16px; line-height: 1.72; box-shadow: var(--ui-shadow); }
+.mode-theater .th-row:not(:has(.th-frame-wrap)) .th-bubble { border-radius: 16px; line-height: 1.72; }
+.mode-theater .th-row.is-char:not(:has(.th-frame-wrap)) .th-bubble { box-shadow: var(--ui-shadow); }
 .mode-theater .th-stage .th-composer { border-radius: 18px; box-shadow: var(--ui-shadow); }
 .mode-theater .th-stage .th-composer:focus-within { border-color: var(--ui-border); box-shadow: 0 0 0 3px var(--ui-faint), var(--ui-shadow); }
 .mode-theater .panel .th-set-pane .form-card { overflow-wrap: anywhere; }

@@ -33,8 +33,6 @@
   --line-subtle: color-mix(in srgb, var(--tint) 11%, #eceff4);
   --text: #111827;
   --text-soft: #374151;
-  --user: color-mix(in srgb, var(--accent) 14%, var(--card-bg));
-  --user-border: color-mix(in srgb, var(--accent) 24%, transparent);
   --muted: #536175;
   --good: #15803d;
   --bad: #be123c;
@@ -63,8 +61,6 @@
   --line-subtle: color-mix(in srgb, var(--tint) 11%, #202532);
   --text: #f3f5f9;
   --text-soft: #cbd2df;
-  --user: color-mix(in srgb, var(--accent) 20%, var(--card-bg));
-  --user-border: color-mix(in srgb, var(--accent) 30%, transparent);
   --muted: #adb8cb;
   --good: #34d399;
   --bad: #fb7185;
@@ -79,15 +75,4 @@
   --shadow-card: 0 1px 2px #0005, 0 8px 24px #0004;
   --shadow-sm: 0 4px 14px #0005;
   --shadow-float: 0 16px 40px #0008;
-}
-
-/* 只覆盖离线用户气泡，保留共享剧场里隐藏消息展开后的虚线提示。 */
-.mode-theater .m-panel .th-row.is-user > .th-bubble {
-  background: var(--user);
-  border: 1px solid var(--user-border);
-  color: var(--text);
-  box-shadow: none;
-}
-.mode-theater .m-panel .th-row.is-user.is-hidden-expanded > .th-bubble {
-  border-style: dashed;
 }

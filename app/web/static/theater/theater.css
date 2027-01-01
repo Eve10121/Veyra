@@ -564,10 +564,18 @@ body.mode-theater .app > header {
   border-top-left-radius: 6px;
 }
 
-.th-row.is-user .th-bubble {
-  background: var(--accent-fill);
-  color: var(--on-accent);
+/* 在线与离线剧场共用，独立于伙伴对话的自定义气泡色。 */
+.th-row.is-user > .th-bubble {
+  background: color-mix(in srgb, var(--accent) 14%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--text);
+  box-shadow: none;
   border-top-right-radius: 6px;
+}
+
+:root[data-mode="dark"] .th-row.is-user > .th-bubble {
+  background: color-mix(in srgb, var(--accent) 20%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .th-bubble-body p {
@@ -792,8 +800,7 @@ body.mode-theater .app > header {
   flex-wrap: wrap;
 }
 
-/* 编辑框底部按钮：主按钮白底深蓝字（放在蓝色用户气泡里也一眼能看清），
-   次要按钮用带柔和边框的半透明浅色，主次分明；带 .th-edit-actions 压住 .panel button */
+/* 两侧气泡中的编辑按钮都跟随主题，避免被通用的 .panel button 覆盖。 */
 .th-edit-actions .th-edit-btn {
   min-height: 0;
   border-radius: 9px;
@@ -807,60 +814,38 @@ body.mode-theater .app > header {
 }
 
 .th-edit-actions .th-edit-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, #ffffff 70%, transparent);
+  outline: 2px solid var(--ui-ring, var(--accent));
   outline-offset: 2px;
 }
 
-/* 主按钮：高对比度白底 + 深蓝加粗字 */
-.th-edit-actions .th-edit-btn.is-primary {
-  background: #ffffff;
-  color: #0369a1;
-  font-weight: 700;
-  border-color: #ffffff;
-  box-shadow: 0 1px 2px rgba(2, 6, 23, 0.18);
+.th-row.is-user .th-edit-actions .th-edit-btn.is-ghost {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text-soft);
 }
 
-.th-edit-actions .th-edit-btn.is-primary:hover {
-  background: #f0f9ff;
-  border-color: #f0f9ff;
-}
-
-/* 次要按钮：用户蓝色气泡里用半透明白 + 柔和白边框 */
-.th-edit-actions .th-edit-btn.is-ghost {
-  background: color-mix(in srgb, #ffffff 18%, transparent);
-  color: #ffffff;
-  border-color: color-mix(in srgb, #ffffff 46%, transparent);
-}
-
-.th-edit-actions .th-edit-btn.is-ghost:hover {
-  background: color-mix(in srgb, #ffffff 28%, transparent);
-  border-color: color-mix(in srgb, #ffffff 62%, transparent);
-}
-
-/* 角色（浅色）气泡里换成深色系，避免白字白底 */
 .th-row.is-char .th-edit-actions .th-edit-btn.is-ghost {
   background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text);
   border-color: var(--line-strong);
 }
 
-.th-row.is-char .th-edit-actions .th-edit-btn.is-ghost:hover {
+.th-row .th-edit-actions .th-edit-btn.is-ghost:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text) 12%, transparent);
   border-color: var(--muted);
 }
 
-.th-row.is-char .th-edit-actions .th-edit-btn.is-primary {
-  background: var(--btn-primary-bg, color-mix(in srgb, var(--accent) 18%, var(--card-bg)));
-  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
-  border-color: var(--btn-primary-border, color-mix(in srgb, var(--accent) 30%, transparent));
+#thLog .th-edit-btn.is-primary {
+  font-weight: 700;
+  background: var(--btn-primary-bg);
+  color: var(--ui-ink, var(--btn-primary-fg));
+  border-color: var(--btn-primary-border);
   box-shadow: none;
 }
 
-.th-row.is-char .th-edit-actions .th-edit-btn.is-primary:hover:not(:disabled) {
-  background: var(--btn-primary-bg-hover, color-mix(in srgb, var(--accent) 26%, var(--card-bg)));
-  border-color: var(--btn-primary-border-hover, color-mix(in srgb, var(--accent) 40%, transparent));
-  color: var(--btn-primary-fg, color-mix(in srgb, var(--accent) 52%, var(--text)));
-  box-shadow: none;
+#thLog .th-edit-btn.is-primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-border-hover);
 }
 
 .th-edit-hint {

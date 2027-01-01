@@ -29,7 +29,7 @@ test('联网索引覆盖现有页面，离线入口只保留四个剧场标签�
   for (const html of [online, offline, fs.readFileSync(path.join(mobile, '../index.html'), 'utf8')]) {
     assert.doesNotMatch(html, /sceneToggle|localTheme|lakeside\.jpg|horizon\.svg|palette\.css/);
   }
-  for (const file of ['interface.js', 'interface.css']) {
+  for (const file of ['interface.js', 'interface.css', 'theater.css']) {
     if (/\.(js|css)$/.test(file)) {
       assert.ok(online.includes('/static/theater/' + file));
       assert.ok(offline.includes('./' + file));
@@ -95,18 +95,17 @@ test('离线配色与桌面色相一致，连接页和离线剧场在首屏绘�
   }
 });
 
-test('离线剧场的用户气泡随明暗柔和染色，正文沿用主题文字色', () => {
-  const css = fs.readFileSync(path.join(base, 'offline-theme.css'), 'utf8');
-  for (const [mode, fill, edge] of [['light', 14, 24], ['dark', 20, 30]]) {
-    const block = css.split(':root[data-mode="' + mode + '"]')[1].split('}')[0];
-    assert.ok(block.includes('--user: color-mix(in srgb, var(--accent) ' + fill + '%, var(--card-bg))'));
-    assert.ok(block.includes('--user-border: color-mix(in srgb, var(--accent) ' + edge + '%, transparent)'));
-  }
-  const bubble = css.match(/\.m-panel \.th-row\.is-user > \.th-bubble\s*\{([^}]+)\}/)[1];
-  assert.match(bubble, /background:\s*var\(--user\)/);
+test('在线和离线剧场共用浅染色用户气泡，明暗模式均沿用正文色', () => {
+  const css = fs.readFileSync(path.join(base, 'theater.css'), 'utf8');
+  const bubble = css.match(/^\.th-row\.is-user > \.th-bubble\s*\{([^}]+)\}/m)[1];
+  const dark = css.match(/:root\[data-mode="dark"\] \.th-row\.is-user > \.th-bubble\s*\{([^}]+)\}/)[1];
+  assert.ok(bubble.includes('background: color-mix(in srgb, var(--accent) 14%, var(--card-bg))'));
+  assert.ok(bubble.includes('border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent)'));
+  assert.ok(dark.includes('background: color-mix(in srgb, var(--accent) 20%, var(--card-bg))'));
+  assert.ok(dark.includes('border-color: color-mix(in srgb, var(--accent) 30%, transparent)'));
   assert.match(bubble, /color:\s*var\(--text\)/);
-  assert.match(bubble, /border:\s*1px solid var\(--user-border\)/);
   assert.match(bubble, /box-shadow:\s*none/);
+  assert.doesNotMatch(bubble + dark, /--accent-fill|--on-accent/);
 });
 
 function startAppearance(saved) {
