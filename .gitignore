@@ -1,6 +1,7 @@
 .testtmp/
 __pycache__/
 *.pyc
+comtypes-gen-*.lock
 .acl-recovery/
 .memsearch/
 
