@@ -44,10 +44,33 @@
     const stepStartedAt = new Map();
     // 后台长任务顶部运行条。
     const bgTaskBar = document.getElementById('bgTaskBar');
+    const bgTaskPill = bgTaskBar ? (bgTaskBar.querySelector('.bg-task-pill') || bgTaskBar) : null;
     const bgTasks = new Map();
     let bgTaskTimer = 0;
     let bgTaskLeaveTimer = 0;
     let bgRevision = 0;
+    let bgTaskHeaderObserver = null;
+
+    // 顶栏高度会随断点、安全区和头衔换行变化；把实际高度同步给悬浮胶囊的 top。
+    function syncBgTaskHeaderOffset() {
+      if (!bgTaskBar || typeof bgTaskBar.closest !== 'function') return;
+      const app = bgTaskBar.closest('.app');
+      if (!app) return;
+      const header = app.querySelector(':scope > header');
+      if (!header || typeof header.getBoundingClientRect !== 'function') return;
+      const height = header.getBoundingClientRect().height;
+      if (height > 0) app.style.setProperty('--app-header-h', `${height}px`);
+    }
+    if (bgTaskBar) {
+      syncBgTaskHeaderOffset();
+      const app = typeof bgTaskBar.closest === 'function' ? bgTaskBar.closest('.app') : null;
+      const header = app?.querySelector?.(':scope > header');
+      if (header && typeof ResizeObserver !== 'undefined') {
+        bgTaskHeaderObserver = new ResizeObserver(syncBgTaskHeaderOffset);
+        bgTaskHeaderObserver.observe(header);
+      }
+      window.addEventListener?.('resize', syncBgTaskHeaderOffset, { passive: true });
+    }
 
     function distanceFromBottom() {
       return Math.max(0, log.scrollHeight - log.scrollTop - log.clientHeight);
@@ -121,7 +144,7 @@
     }
 
     function renderBgTaskBar() {
-      if (!bgTaskBar) return;
+      if (!bgTaskBar || !bgTaskPill) return;
       const task = activeBgTask();
       if (!task) {
         if (!bgTaskBar.hidden && !bgTaskLeaveTimer) {
@@ -129,7 +152,7 @@
             bgTaskLeaveTimer = 0;
             bgTaskBar.hidden = true;
             bgTaskBar.classList.remove('is-leaving');
-            bgTaskBar.innerHTML = '';
+            bgTaskPill.innerHTML = '';
             delete bgTaskBar.dataset.taskId;
           };
           if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) finish();
@@ -148,20 +171,20 @@
       const id = String(task.task_id || '');
       if (bgTaskBar.dataset.taskId !== id) {
         bgTaskBar.dataset.taskId = id;
-        bgTaskBar.innerHTML =
+        bgTaskPill.innerHTML =
           '<span class="bg-task-icon" aria-hidden="true">⏳</span>' +
           '<span class="bg-task-title"></span>' +
           '<span class="bg-task-stage"></span>' +
           '<span class="bg-task-time"></span>' +
           '<button type="button" class="bg-task-stop">停止</button>';
       }
-      const titleEl = bgTaskBar.querySelector('.bg-task-title');
-      const stageEl = bgTaskBar.querySelector('.bg-task-stage');
-      const timeEl = bgTaskBar.querySelector('.bg-task-time');
+      const titleEl = bgTaskPill.querySelector('.bg-task-title');
+      const stageEl = bgTaskPill.querySelector('.bg-task-stage');
+      const timeEl = bgTaskPill.querySelector('.bg-task-time');
       if (titleEl) titleEl.textContent = task.title || '后台任务';
       if (stageEl) stageEl.textContent = task.stage || '执行中…';
       if (timeEl) timeEl.textContent = formatBgElapsed(task.started_at, task.elapsed_s);
-      const stop = bgTaskBar.querySelector('.bg-task-stop');
+      const stop = bgTaskPill.querySelector('.bg-task-stop');
       if (stop) {
         stop.dataset.taskId = id;
         stop.title = `停止${task.title || '后台任务'}`;

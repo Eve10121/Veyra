@@ -291,7 +291,7 @@ dialog.img-viewer { width: 100%; height: 100%; max-width: none; max-height: none
 body:not(.mode-theater) :is(.modal-mask, .attach-sheet),
 body:not(.mode-theater) .quick-dialog::backdrop { backdrop-filter: none; }
 body:not(.mode-theater) :is(.app footer .composer, .modal-mask .modal,
-  .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop, #bgTaskBar) {
+  .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop) {
   background: var(--card-bg);
   box-shadow: var(--glass-shadow);
 }
@@ -302,7 +302,7 @@ body:not(.mode-theater) .app > header {
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   body:not(.mode-theater) :is(.app > header, .app footer .composer, .modal-mask .modal,
-    .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop, #bgTaskBar) {
+    .quick-dialog, .attach-sheet-panel, .msg-menu, .mode-menu, .more-menu, .cp-pop) {
     background-color: color-mix(in srgb, var(--glass-base, var(--card-bg)) 84%, transparent);
     -webkit-backdrop-filter: var(--glass-blur);
     backdrop-filter: var(--glass-blur);

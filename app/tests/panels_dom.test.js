@@ -1984,11 +1984,15 @@ async function runAllPanelTests() {
     const bar = doc.createElement('div');
     bar.id = 'bgTaskBar';
     bar.hidden = true;
+    const pill = doc.createElement('div');
+    pill.className = 'bg-task-pill';
+    bar.appendChild(pill);
     doc.body.appendChild(bar);
     const { handleBgTaskEvent } = env.win.VeyraFeatures.messageRender({ log: doc.createElement('div') });
     const task = { task_id: '42', status: 'running', title: '日常队列（游戏甲）' };
     handleBgTaskEvent({ action: 'start', task });
-    ok(!bar.hidden && bar.querySelector('.bg-task-title').textContent === task.title, 'queue start shows chat bar');
+    ok(!bar.hidden && pill.querySelector('.bg-task-title').textContent === task.title,
+      'queue start renders inside the task bar inner pill');
     handleBgTaskEvent({ action: 'update', task: { ...task, stage: '正在执行 1/1：游戏甲' } });
     ok(bar.querySelector('.bg-task-stage').textContent === '正在执行 1/1：游戏甲', 'queue updates chat bar stage');
     const originalFetch = env.sandbox.fetch;
@@ -2014,7 +2018,8 @@ async function runAllPanelTests() {
     env.win.matchMedia = query => ({ matches: query.includes('reduced-motion') });
     handleBgTaskEvent({ action: 'started', task });
     handleBgTaskEvent({ action: 'finished', task });
-    ok(bar.hidden && !bar.classList.contains('is-leaving'), 'reduced motion dismisses the task bar immediately');
+    ok(bar.hidden && !bar.classList.contains('is-leaving') && !pill.textContent,
+      'reduced motion dismisses the task bar immediately and clears the inner pill');
     env.win.matchMedia = matchMedia;
 
     // 服务重启后旧序号已失效，恢复快照期间到达的实时消息也不能被丢弃。
