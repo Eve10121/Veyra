@@ -1480,19 +1480,28 @@ body.mode-theater .app > header {
 
 .th-lb-card-row2 {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 10px;
   flex-wrap: wrap;
   padding-top: 8px;
   border-top: 1px solid var(--line-subtle);
 }
 
-.th-lb-num {
+/* 覆盖 .panel label 的竖排输入框规则：标签在上、输入框在下，整行按底边对齐。 */
+.th-lb-card-row2 .th-lb-num {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
+  margin: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.th-lb-num-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  white-space: nowrap;
 }
 
 .th-lb-num input {
@@ -1504,6 +1513,12 @@ body.mode-theater .app > header {
   color: var(--text);
   font-size: 12.5px;
   font-family: var(--font-mono);
+}
+
+.th-lb-card-row2 > .th-btn-sm,
+.th-lb-card-row2 .th-lb-num input {
+  height: var(--h-md);
+  min-height: var(--h-md);
 }
 
 .th-lb-num-hint {
@@ -2071,6 +2086,66 @@ body.mode-theater .app > header {
   background-color: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 19.5A2.5 2.5 0 0 1 6.5 17H20'/%3E%3Cpath d='M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 19.5A2.5 2.5 0 0 1 6.5 17H20'/%3E%3Cpath d='M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* 电脑端顶栏操作行：扩展入口（如「柏宝书」）与原生 .th-btn-sm 共用同一套尺寸和排版。 */
+@media (min-width: 681px) {
+  .th-topbar-actions .th-btn-sm,
+  .th-topbar-actions .th-st-ext-menu > * {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: var(--h-md);
+    min-height: var(--h-md);
+    font-size: 13.5px;
+    line-height: inherit;
+  }
+  .th-topbar-actions .th-st-ext-menu > * {
+    padding: 0 15px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--card-bg);
+    color: var(--text);
+    font-family: inherit;
+    font-weight: 500;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  .th-topbar-actions .th-st-ext-menu > *:hover {
+    background: color-mix(in srgb, var(--accent) 8%, var(--card-bg));
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: var(--text);
+  }
+  :root[data-mode="dark"] .th-topbar-actions .th-st-ext-menu > * {
+    background: var(--panel-2);
+    border-color: var(--line);
+  }
+  :root[data-mode="dark"] .th-topbar-actions .th-st-ext-menu > *:hover {
+    background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+    border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  }
+  .th-topbar-actions .th-st-ext-menu > * > a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    text-decoration: none;
+  }
+  .th-topbar-actions .th-st-ext-menu .fa-solid,
+  .th-topbar-actions .th-st-ext-menu .fas {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+  }
 }
 
 .th-ext-install-row {

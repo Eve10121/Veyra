@@ -6591,12 +6591,13 @@
             '<div class="th-lb-card-row2">' +
               `<button type="button" class="th-btn-sm" data-lb-act="scope">${book.scope === 'character' ? '改为全局' : '仅绑角色'}</button>` +
               '<button type="button" class="th-btn-sm danger" data-lb-act="del">删除当前世界书</button>' +
-              '<label class="th-lb-num">扫描深度' +
+              '<label class="th-lb-num">' +
+                '<span class="th-lb-num-label">扫描深度</span>' +
                 `<input type="number" min="0" max="64" step="1" data-lb-field="scan_depth" value="${Number.isFinite(Number(book.scan_depth)) ? Number(book.scan_depth) : 4}" />` +
               '</label>' +
-              '<label class="th-lb-num">Token 预算' +
+              '<label class="th-lb-num">' +
+                '<span class="th-lb-num-label">Token 预算<span class="th-lb-num-hint">（0 = 不限制）</span></span>' +
                 `<input type="number" min="0" max="1000000" step="256" data-lb-field="token_budget" value="${budgetValue}" />` +
-                '<span class="th-lb-num-hint">0 = 不限制</span>' +
               '</label>' +
             '</div>' +
           '</section>' +
